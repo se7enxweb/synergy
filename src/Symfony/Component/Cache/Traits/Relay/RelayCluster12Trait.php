@@ -82,7 +82,7 @@ if (version_compare(phpversion('relay'), '0.12.0', '>=')) {
             return $this->initializeLazyObject()->vrandmember(...\func_get_args());
         }
 
-        public function vrange($key, $end, $start, $count = -1): \Relay\Cluster|array|bool
+        public function vrange($key, $min, $max, $count = -1): \Relay\Cluster|array|false
         {
             return $this->initializeLazyObject()->vrange(...\func_get_args());
         }
