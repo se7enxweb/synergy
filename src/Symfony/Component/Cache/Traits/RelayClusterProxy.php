@@ -19,6 +19,7 @@ use Symfony\Component\Cache\Traits\Relay\RelayCluster12Trait;
 use Symfony\Component\Cache\Traits\Relay\RelayCluster20Trait;
 use Symfony\Component\Cache\Traits\Relay\RelayCluster21Trait;
 use Symfony\Component\Cache\Traits\Relay\RelayCluster30Trait;
+use Symfony\Component\Cache\Traits\Relay\RelayCluster40Trait;
 use Symfony\Component\VarExporter\LazyObjectInterface;
 use Symfony\Contracts\Service\ResetInterface;
 
@@ -41,6 +42,7 @@ class RelayClusterProxy extends Cluster implements ResetInterface, LazyObjectInt
     use RelayCluster20Trait;
     use RelayCluster21Trait;
     use RelayCluster30Trait;
+    use RelayCluster40Trait;
 
     public function __construct(
         ?string $name,
