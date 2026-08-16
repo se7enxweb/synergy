@@ -1093,7 +1093,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
      */
     private function createService(Definition $definition, array &$inlineServices, bool $isConstructorArgument = false, ?string $id = null, bool|object $tryProxy = true): mixed
     {
-        if (null === $id && isset($inlineServices[$h = spl_object_hash($definition)])) {
+        if (null === $id && isset($inlineServices[$h = "\0".spl_object_id($definition)])) {
             return $inlineServices[$h];
         }
 
@@ -1123,7 +1123,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
             if (\is_array($callable) && (
                 'Closure' !== $class
                 || $callable[0] instanceof Reference
-                || $callable[0] instanceof Definition && !isset($inlineServices[spl_object_hash($callable[0])])
+                || $callable[0] instanceof Definition && !isset($inlineServices["\0".spl_object_id($callable[0])])
             )) {
                 $initializer = function () use ($callable, &$inlineServices) {
                     return $this->doResolveServices($callable[0], $inlineServices);
@@ -1790,7 +1790,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
 
     private function shareService(Definition $definition, mixed $service, ?string $id, array &$inlineServices): void
     {
-        $inlineServices[$id ?? spl_object_hash($definition)] = $service;
+        $inlineServices[$id ?? "\0".spl_object_id($definition)] = $service;
 
         if (null !== $id && $definition->isShared()) {
             if ($definition->isPrivate() && $this->isCompiled()) {

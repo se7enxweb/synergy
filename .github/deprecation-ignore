@@ -20,3 +20,6 @@
 %^Since web-token/jwt-framework 4\.3\.0: The method "Jose\\Component\\Encryption\\JWEDecrypter::decryptUsingKeySet\(\)" is deprecated and will be removed in 5\.0\.0\. Please use "Jose\\Component\\Encryption\\JWEDecrypter::decrypt\(\)" instead: it returns a "Jose\\Component\\Encryption\\DecryptionResult" object that carries the decrypted JWE and the key instead of replacing the variables of the caller\.%
 %^Since web-token/jwt-framework 4\.3\.0: The method "Jose\\Component\\Signature\\JWSBuilder::create\(\)" is deprecated and will be removed in 5\.0\.0\. The builder is immutable, hence there is no state to reset: remove the call, or build a new object with "new Jose\\Component\\Signature\\JWSBuilder\(\$algorithmManager\)"\.%
 %^Since web-token/jwt-framework 4\.3\.0: The method "Jose\\Component\\Signature\\JWSVerifier::verifyWithKeySet\(\)" is deprecated and will be removed in 5\.0\.0\. Please use "Jose\\Component\\Signature\\JWSVerifier::verify\(\)" instead: it returns a "Jose\\Component\\Signature\\VerificationResult" object that carries the key instead of writing it into a variable of the caller\.%
+
+# PHP 8.6: our own code uses spl_object_id(), but masterminds/html5, Doctrine and PHPUnit still call this.
+%^Function spl_object_hash\(\) is deprecated since 8\.6, consider using spl_object_id\(\) instead%
