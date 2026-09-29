@@ -72,11 +72,6 @@ if (version_compare(phpversion('relay'), '0.12.0', '>=')) {
             return $this->initializeLazyObject()->vismember(...\func_get_args());
         }
 
-        public function vlinks($key, $element, $withscores): \Relay\Cluster|array|false
-        {
-            return $this->initializeLazyObject()->vlinks(...\func_get_args());
-        }
-
         public function vrandmember($key, $count = 0): \Relay\Cluster|array|false|string
         {
             return $this->initializeLazyObject()->vrandmember(...\func_get_args());
