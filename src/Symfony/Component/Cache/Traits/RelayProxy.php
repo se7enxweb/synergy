@@ -34,6 +34,7 @@ use Symfony\Component\Cache\Traits\Relay\Relay50Trait;
 use Symfony\Component\Cache\Traits\Relay\Relay502Trait;
 use Symfony\Component\Cache\Traits\Relay\Relay61Trait;
 use Symfony\Component\Cache\Traits\Relay\Relay62Trait;
+use Symfony\Component\Cache\Traits\Relay\Relay63Trait;
 use Symfony\Component\Cache\Traits\Relay\SwapdbTrait;
 use Symfony\Component\VarExporter\LazyObjectInterface;
 use Symfony\Contracts\Service\ResetInterface;
@@ -75,6 +76,7 @@ class RelayProxy extends \Relay\Relay implements ResetInterface, LazyObjectInter
     use Relay502Trait;
     use Relay61Trait;
     use Relay62Trait;
+    use Relay63Trait;
     use SwapdbTrait;
 
     public function close(): bool
@@ -292,11 +294,6 @@ class RelayProxy extends \Relay\Relay implements ResetInterface, LazyObjectInter
         return $this->initializeLazyObject()->dbsize(...\func_get_args());
     }
 
-    public function replicaof($host = null, $port = 0): \Relay\Relay|bool
-    {
-        return $this->initializeLazyObject()->replicaof(...\func_get_args());
-    }
-
     public function waitaof($numlocal, $numremote, $timeout): \Relay\Relay|array|false
     {
         return $this->initializeLazyObject()->waitaof(...\func_get_args());
@@ -457,11 +454,6 @@ class RelayProxy extends \Relay\Relay implements ResetInterface, LazyObjectInter
         return $this->initializeLazyObject()->getbit(...\func_get_args());
     }
 
-    public function bitcount($key, $start = 0, $end = -1, $by_bit = false): \Relay\Relay|false|int
-    {
-        return $this->initializeLazyObject()->bitcount(...\func_get_args());
-    }
-
     public function bitfield($key, ...$args): \Relay\Relay|array|false
     {
         return $this->initializeLazyObject()->bitfield(...\func_get_args());
@@ -480,11 +472,6 @@ class RelayProxy extends \Relay\Relay implements ResetInterface, LazyObjectInter
     public function bitop($operation, $dstkey, $srckey, ...$other_keys): \Relay\Relay|false|int
     {
         return $this->initializeLazyObject()->bitop(...\func_get_args());
-    }
-
-    public function bitpos($key, $bit, $start = null, $end = null, $bybit = false): \Relay\Relay|false|int
-    {
-        return $this->initializeLazyObject()->bitpos(...\func_get_args());
     }
 
     public function setbit($key, $pos, $val): \Relay\Relay|false|int
