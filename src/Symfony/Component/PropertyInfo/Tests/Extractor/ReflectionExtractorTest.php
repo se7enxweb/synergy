@@ -37,6 +37,7 @@ use Symfony\Component\PropertyInfo\Tests\Fixtures\DummyWithStaticConstructorAndA
 use Symfony\Component\PropertyInfo\Tests\Fixtures\DummyWithStaticMutator;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\FalseAccessorDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\HookedProperties;
+use Symfony\Component\PropertyInfo\Tests\Fixtures\LoneAdderDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\MultiParameterAdderDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\MultiParameterAdderParentDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\MultiParameterAdderValue;
@@ -1411,6 +1412,29 @@ class ReflectionExtractorTest extends TestCase
         $this->assertSame('addItem', $this->extractor->getWriteInfo(MutatorPrefixesDummy::class, 'item')->getAdderInfo()->getName());
     }
 
+    #[DataProvider('provideLoneAdderTypes')]
+    public function testLoneAdderDoesNotTurnTheTypeIntoAListWhenTheWriteTargetCannotHoldOne(string $property, Type $type)
+    {
+        $this->assertEquals($type, $this->extractor->getType(LoneAdderDummy::class, $property));
+    }
+
+    public static function provideLoneAdderTypes(): iterable
+    {
+        yield 'scalar setter' => ['points', Type::int()];
+        yield 'object setter and remover' => ['parents', Type::nullable(Type::object(Dummy::class))];
+        yield 'adder and remover with a plural name' => ['coins', Type::int()];
+        yield 'scalar setter and constructor argument' => ['stocks', Type::int()];
+        yield 'public property' => ['credits', Type::int()];
+        yield 'array setter' => ['items', Type::list(Type::object(Dummy::class))];
+        yield 'traversable setter' => ['children', Type::list(Type::object(Dummy::class))];
+        yield 'untyped setter' => ['values', Type::list(Type::int())];
+        yield 'union setter' => ['tags', Type::list(Type::string())];
+        yield 'variadic setter' => ['dummies', Type::list(Type::object(Dummy::class))];
+        yield 'public array property' => ['labels', Type::list(Type::string())];
+        yield 'magic setter' => ['photos', Type::list(Type::string())];
+        yield 'adder and remover' => ['votes', Type::list(Type::int())];
+    }
+
     public function testGetWriteInfoPrefersTheSetterForASingularPropertyNextToItsPluralProperty()
     {
         $writeInfo = $this->extractor->getWriteInfo(DummyWithSingularAndPlural::class, 'network');
@@ -1453,5 +1477,22 @@ class ReflectionExtractorTest extends TestCase
         $this->assertSame(PropertyWriteInfo::TYPE_ADDER_AND_REMOVER, $writeInfo->getType());
         $this->assertSame('addStaff', $writeInfo->getAdderInfo()->getName());
         $this->assertSame('removeStaff', $writeInfo->getRemoverInfo()->getName());
+    }
+
+    public function testCachesSizeLimit()
+    {
+        $extractor = new ReflectionExtractor();
+        $readInfo = $extractor->getReadInfo(DummyWithSingularAndPlural::class, 'network');
+
+        for ($i = 0; $i < 2000; ++$i) {
+            $this->assertNull($extractor->getReadInfo(\stdClass::class, 'unknown'.$i));
+            $this->assertSame(PropertyWriteInfo::TYPE_NONE, $extractor->getWriteInfo(\stdClass::class, 'unknown'.$i)->getType());
+        }
+
+        [$readInfoCache, $accessorsAttributes] = \Closure::bind(fn () => [self::$readInfoCache, $this->accessorsAttributes], $extractor, ReflectionExtractor::class)();
+
+        $this->assertLessThanOrEqual(1001, \count($readInfoCache));
+        $this->assertLessThanOrEqual(1001, \count($accessorsAttributes));
+        $this->assertEquals($readInfo, $extractor->getReadInfo(DummyWithSingularAndPlural::class, 'network'));
     }
 }

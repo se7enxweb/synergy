@@ -174,7 +174,7 @@
         "php-http/httplug": "^1.0|^2.0",
         "phpdocumentor/reflection-docblock": "^5.2|^6.0",
         "phpstan/phpdoc-parser": "^1.0|^2.0",
-        "predis/predis": "^1.1|^2.0",
+        "predis/predis": "^1.1|^2.0|^3.0",
         "psr/http-client": "^1.0",
         "psr/simple-cache": "^1.0|^2.0|^3.0",
         "revolt/event-loop": "^1.0",
@@ -277,11 +277,11 @@
             "type": "package",
             "package": {
                 "name": "jsonpath-standard/jsonpath-compliance-test-suite",
-                "version": "2026.12.02",
+                "version": "2026.12.09",
                 "source": {
                     "type": "git",
                     "url": "https://github.com/jsonpath-standard/jsonpath-compliance-test-suite.git",
-                    "reference": "e066b042b4ac29fc2677179781b5c07d9aa13da9"
+                    "reference": "9c3681e0822c4ac3c806c5c9b07c3737bc7d82be"
                 }
             }
         },

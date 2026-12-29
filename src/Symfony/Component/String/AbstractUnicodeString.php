@@ -361,7 +361,13 @@ abstract class AbstractUnicodeString extends AbstractString
             $replace = 'preg_replace';
         }
 
-        set_error_handler(static fn ($t, $m) => throw new InvalidArgumentException($m));
+        $previous = set_error_handler(static function ($type, $msg, $file, $line) use (&$previous) {
+            if (\E_WARNING === $type && __FILE__ === $file) {
+                throw new InvalidArgumentException($msg);
+            }
+
+            return $previous ? $previous($type, $msg, $file, $line) : false;
+        });
 
         try {
             if (null === $string = $replace($fromRegexp.'u', $to, $this->string)) {
@@ -418,7 +424,8 @@ abstract class AbstractUnicodeString extends AbstractString
 
         $limit = $allWords ? -1 : 1;
 
-        $str->string = preg_replace_callback('/\b./u', static fn (array $m): string => mb_convert_case($m[0], \MB_CASE_TITLE, 'UTF-8'), $str->string, $limit);
+        // As with MB_CASE_TITLE, an apostrophe inside a word doesn't start a new one: "don't" gives "Don't"
+        $str->string = preg_replace_callback('/(?<![\p{L}\p{M}][\'\x{2019}])\b./u', static fn (array $m): string => mb_convert_case($m[0], \MB_CASE_TITLE, 'UTF-8'), $str->string, $limit);
 
         return $str;
     }
@@ -504,7 +511,7 @@ abstract class AbstractUnicodeString extends AbstractString
             $prefix = $prefix->string;
         }
 
-        $prefix = implode('|', array_map('preg_quote', (array) $prefix));
+        $prefix = implode('|', \array_map('preg_quote', (array) $prefix));
         $str->string = preg_replace("{^(?:$prefix)}iuD", '', $this->string);
 
         return $str;
@@ -543,7 +550,7 @@ abstract class AbstractUnicodeString extends AbstractString
             $suffix = $suffix->string;
         }
 
-        $suffix = implode('|', array_map('preg_quote', (array) $suffix));
+        $suffix = implode('|', \array_map('preg_quote', (array) $suffix));
         $str->string = preg_replace("{(?:$suffix)$}iuD", '', $this->string);
 
         return $str;
@@ -608,10 +615,6 @@ abstract class AbstractUnicodeString extends AbstractString
             $s = str_replace(["\r\n", "\r"], "\n", $s);
         }
 
-        if (!$ignoreAnsiDecoration) {
-            $s = preg_replace('/[\p{Cc}\x7F]++/u', '', $s);
-        }
-
         foreach (explode("\n", $s) as $s) {
             if ($ignoreAnsiDecoration) {
                 $s = preg_replace('/(?:\x1B(?:
@@ -619,6 +622,8 @@ abstract class AbstractUnicodeString extends AbstractString
                     | [P\]X^_] .*? \x1B\\\\
                     | [\x20-\x2F]*+ [\x30-\x7E]?
                 )|[\p{Cc}\x7F]++)/xu', '', $s);
+            } else {
+                $s = preg_replace('/[\p{Cc}\x7F]++/u', '', $s);
             }
 
             $lineWidth = $this->wcswidth($s);

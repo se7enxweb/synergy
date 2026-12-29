@@ -53,6 +53,15 @@ class TransportResponseTraitTest extends TestCase
     }
 
     #[DataProvider('provideClients')]
+    public function testAllTheMembersOfAGzipBodyAreDecoded(string $clientClass)
+    {
+        $client = $this->createClient($clientClass);
+
+        $this->assertSame('first second ', $client->request('GET', $this->url('/members'))->getContent());
+        $this->assertSame('first second ', $client->request('GET', $this->url('/split-members'))->getContent());
+    }
+
+    #[DataProvider('provideClients')]
     public function testHighlyCompressedErrorBodyStaysReadableWhenTheResponseIsDiscarded(string $clientClass)
     {
         $client = $this->createClient($clientClass);
@@ -66,6 +75,15 @@ class TransportResponseTraitTest extends TestCase
         }
 
         $this->assertSame(json_encode(array_fill(0, 1500, array_fill(0, 1500, 0))), $e->getResponse()->getContent(false));
+    }
+
+    #[DataProvider('provideClients')]
+    public function testNamesOfTheGzipContentCoding(string $clientClass)
+    {
+        $client = $this->createClient($clientClass);
+
+        $this->assertSame('foo', $client->request('GET', $this->url('/content-encoding?GZIP'))->getContent());
+        $this->assertSame('foo', $client->request('GET', $this->url('/content-encoding?x-gzip'))->getContent());
     }
 
     public function testManyTinyChunksAreReadInLinearTime()

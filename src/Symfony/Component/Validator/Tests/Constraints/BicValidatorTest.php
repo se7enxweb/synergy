@@ -125,6 +125,37 @@ class BicValidatorTest extends ConstraintValidatorTestCase
             ->assertRaised();
     }
 
+    #[DataProvider('getIbanSpellings')]
+    public function testValidComparisonToValueWithOtherIbanSpellings(string $iban)
+    {
+        $this->validator->validate('SOGEFRPP', new Bic(iban: $iban));
+
+        $this->assertNoViolation();
+    }
+
+    #[DataProvider('getIbanSpellings')]
+    public function testInvalidComparisonToValueWithOtherIbanSpellings(string $iban)
+    {
+        $constraint = new Bic(iban: $iban, ibanMessage: 'Constraint Message');
+
+        $this->validator->validate('UNCRIT2B912', $constraint);
+
+        $this->buildViolation('Constraint Message')
+            ->setParameter('{{ value }}', '"UNCRIT2B912"')
+            ->setParameter('{{ iban }}', $iban)
+            ->setCode(Bic::INVALID_IBAN_COUNTRY_CODE_ERROR)
+            ->assertRaised();
+    }
+
+    public static function getIbanSpellings(): iterable
+    {
+        yield 'lowercase' => ['fr1420041010050500013m02606'];
+        yield 'mixed case with spaces' => ['Fr14 2004 1010 0505 0001 3m02 606'];
+        yield 'leading space' => [' FR1420041010050500013M02606'];
+        yield 'leading non-breaking space' => ["\xc2\xa0FR14 2004 1010 0505 0001 3M02 606"];
+        yield 'leading narrow non-breaking space' => ["\xe2\x80\xafFR14 2004 1010 0505 0001 3M02 606"];
+    }
+
     public function testInvalidComparisonToValueFromAttribute()
     {
         $classMetadata = new ClassMetadata(BicDummy::class);
@@ -155,7 +186,7 @@ class BicValidatorTest extends ConstraintValidatorTestCase
     public function testThrowsConstraintExceptionIfBothValueAndPropertyPath()
     {
         $this->expectException(ConstraintDefinitionException::class);
-        $this->expectExceptionMessage('The "iban" and "ibanPropertyPath" options of the Iban constraint cannot be used at the same time');
+        $this->expectExceptionMessage('The "iban" and "ibanPropertyPath" options of the Bic constraint cannot be used at the same time');
         new Bic(
             iban: 'value',
             ibanPropertyPath: 'propertyPath',
@@ -165,7 +196,7 @@ class BicValidatorTest extends ConstraintValidatorTestCase
     public function testThrowsConstraintExceptionIfBothValueAndPropertyPathNamed()
     {
         $this->expectException(ConstraintDefinitionException::class);
-        $this->expectExceptionMessage('The "iban" and "ibanPropertyPath" options of the Iban constraint cannot be used at the same time');
+        $this->expectExceptionMessage('The "iban" and "ibanPropertyPath" options of the Bic constraint cannot be used at the same time');
 
         eval('new \Symfony\Component\Validator\Constraints\Bic(iban: "value", ibanPropertyPath: "propertyPath");');
     }

@@ -17,6 +17,7 @@ use Amp\Sync\Channel;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Log\LoggerInterface;
@@ -94,6 +95,7 @@ use Symfony\Component\Messenger\Transport\Receiver\QueueReceiverInterface;
 use Symfony\Component\Messenger\Transport\Receiver\ReceiverInterface;
 use Symfony\Component\Messenger\Transport\Sender\SenderInterface;
 use Symfony\Component\Messenger\Worker;
+use Symfony\Component\RateLimiter\Policy\TokenBucketLimiter;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Reservation;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
@@ -376,7 +378,7 @@ class WorkerTest extends TestCase
         $messageExecutionStrategy->shutdown();
 
         $this->assertSame(0, $receiver->getRejectCount());
-        $this->assertSame([1, 1], array_map(static fn (Envelope $envelope) => $envelope->last(HandledStamp::class)?->getResult(), $receiver->getAcknowledgedEnvelopes()));
+        $this->assertSame([1, 1], \array_map(static fn (Envelope $envelope) => $envelope->last(HandledStamp::class)?->getResult(), $receiver->getAcknowledgedEnvelopes()));
     }
 
     public function testParallelExecutionSendsTheNextMessageToAnotherChildOnceTheResetOfServicesFails()
@@ -401,7 +403,7 @@ class WorkerTest extends TestCase
         $messageExecutionStrategy->shutdown();
 
         $this->assertSame(0, $receiver->getRejectCount());
-        $this->assertSame([1, 1], array_map(static fn (Envelope $envelope) => $envelope->last(HandledStamp::class)?->getResult(), $receiver->getAcknowledgedEnvelopes()));
+        $this->assertSame([1, 1], \array_map(static fn (Envelope $envelope) => $envelope->last(HandledStamp::class)?->getResult(), $receiver->getAcknowledgedEnvelopes()));
     }
 
     public function testParallelExecutionFailsTheMessagesOfAChildWhoseTaskFailed()
@@ -459,7 +461,7 @@ class WorkerTest extends TestCase
         $worker->run();
         $messageExecutionStrategy->shutdown();
 
-        $this->assertSame([2, 2], array_map(static fn (Envelope $envelope) => $envelope->last(HandledStamp::class)?->getResult(), $receiver->getAcknowledgedEnvelopes()));
+        $this->assertSame([2, 2], \array_map(static fn (Envelope $envelope) => $envelope->last(HandledStamp::class)?->getResult(), $receiver->getAcknowledgedEnvelopes()));
     }
 
     public function testParallelExecutionRemembersBatchingKeysAfterThePreviousBatchWasFlushed()
@@ -666,7 +668,7 @@ class WorkerTest extends TestCase
         $this->assertInstanceOf(HandlerFailedException::class, $throwable);
         $this->assertNull($throwable->getEnvelope()?->last(NoAutoAckStamp::class));
         $this->assertSame([], $throwable->getEnvelope()->all(HandledStamp::class));
-        $this->assertSame(['Parallel handler failed.'], array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($throwable->getWrappedExceptions())));
+        $this->assertSame(['Parallel handler failed.'], \array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($throwable->getWrappedExceptions())));
     }
 
     public function testParallelExecutionSendsNonSendableStampsAndAcknowledgesWithTheParentInstances()
@@ -1085,6 +1087,24 @@ class WorkerTest extends TestCase
         $worker->run(['sleep' => 20000000, 'time_limit' => 60]);
 
         $this->assertEquals(new \DateTimeImmutable('2023-03-19 14:01:00+00:00'), $clock->now());
+    }
+
+    public function testTimeLimitStopsTheWorkerBetweenMessagesFromOneReceiver()
+    {
+        $clock = new MockClock();
+        $receiver = new DummyReceiver([[
+            new Envelope(new DummyMessage('first')),
+            new Envelope(new DummyMessage('second')),
+        ]]);
+        $dispatcher = new EventDispatcher();
+        $dispatcher->addListener(WorkerRunningEvent::class, static function () use ($clock) {
+            $clock->sleep(1);
+        });
+
+        $worker = new Worker([$receiver], new MessageBus(), $dispatcher, null, null, $clock);
+        $worker->run(['time_limit' => 1]);
+
+        $this->assertSame(1, $receiver->getAcknowledgeCount());
     }
 
     public function testWorkerLogsWhenStoppedDueToTimeLimit()
@@ -1706,6 +1726,89 @@ class WorkerTest extends TestCase
         ], $logs);
     }
 
+    #[RequiresPhpExtension('pcntl')]
+    #[TestWith([false, '2 seconds', 1.9, 30])]
+    #[TestWith([true, '1 hour', 0, 30])]
+    public function testOnlySignalsThatStopTheWorkerEndTheRateLimitWait(bool $stop, string $interval, float $minDuration, float $maxDuration)
+    {
+        ClockMock::withClockMock(false);
+
+        $receiver = new DummyReceiver([[new Envelope(new DummyMessage('message1')), new Envelope(new DummyMessage('message2'))]]);
+
+        $bus = $this->createStub(MessageBusInterface::class);
+        $bus->method('dispatch')->willReturnArgument(0);
+
+        $start = 0;
+        $eventDispatcher = new EventDispatcher();
+        $eventDispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(2));
+        $eventDispatcher->addListener(WorkerRateLimitedEvent::class, static function () use (&$start) {
+            $start = microtime(true);
+            exec(\sprintf('(sleep 0.2; kill -USR1 %d) > /dev/null 2>&1 &', getmypid()));
+        });
+
+        $rateLimitFactory = new RateLimiterFactory([
+            'id' => 'bus',
+            'policy' => 'fixed_window',
+            'limit' => 1,
+            'interval' => $interval,
+        ], new InMemoryStorage());
+
+        $worker = new Worker(['bus' => $receiver], $bus, $eventDispatcher, null, ['bus' => $rateLimitFactory]);
+
+        $signals = 0;
+        $asyncSignals = pcntl_async_signals(true);
+        $handler = pcntl_signal_get_handler(\SIGUSR1);
+        pcntl_signal(\SIGUSR1, static function () use ($worker, $stop, &$signals) {
+            ++$signals;
+
+            if ($stop) {
+                $worker->stop();
+            }
+        });
+
+        try {
+            $worker->run();
+            $duration = microtime(true) - $start;
+        } finally {
+            pcntl_signal(\SIGUSR1, $handler);
+            pcntl_async_signals($asyncSignals);
+        }
+
+        $this->assertSame(1, $signals);
+        $this->assertSame(2, $receiver->getAcknowledgeCount());
+        $this->assertGreaterThanOrEqual($minDuration, $duration);
+        $this->assertLessThan($maxDuration, $duration);
+    }
+
+    public function testWorkerReachesTheConfiguredRateLimit()
+    {
+        $receiver = new DummyReceiver([array_fill(0, 6, new Envelope(new DummyMessage('message')))]);
+
+        $bus = $this->createStub(MessageBusInterface::class);
+        $bus->method('dispatch')->willReturnArgument(0);
+
+        $eventDispatcher = new EventDispatcher();
+        $eventDispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(6));
+
+        $rateLimitFactory = new RateLimiterFactory([
+            'id' => 'bus',
+            'policy' => 'token_bucket',
+            'limit' => 2,
+            'rate' => ['interval' => '1 minute', 'amount' => 2],
+        ], new InMemoryStorage());
+
+        ClockMock::register(Reservation::class);
+        ClockMock::register(InMemoryStorage::class);
+        ClockMock::register(TokenBucketLimiter::class);
+
+        $start = microtime(true);
+        $worker = new Worker(['bus' => $receiver], $bus, $eventDispatcher, null, ['bus' => $rateLimitFactory], new MockClock());
+        $worker->run();
+
+        $this->assertSame(6, $receiver->getAcknowledgeCount());
+        $this->assertEqualsWithDelta(120, microtime(true) - $start, 1);
+    }
+
     public function testWorkerShouldLogOnStop()
     {
         $logger = $this->createMock(LoggerInterface::class);
@@ -1776,7 +1879,7 @@ class WorkerTest extends TestCase
         };
 
         $batchHandler = $this->createBatchHandler(static function (array $jobs) use ($transaction) {
-            $transaction->log[] = 'process '.implode(',', array_map(static fn (array $job) => $job[0]->getMessage(), $jobs));
+            $transaction->log[] = 'process '.implode(',', \array_map(static fn (array $job) => $job[0]->getMessage(), $jobs));
 
             foreach ($jobs as [, $ack]) {
                 $ack->ack();
@@ -1843,7 +1946,7 @@ class WorkerTest extends TestCase
         $worker = new Worker([$receiver], $bus, $dispatcher, null, null, new MockClock());
         $worker->run();
 
-        $messages = static fn (array $envelopes) => array_map(static fn (Envelope $envelope) => $envelope->getMessage()->getMessage(), $envelopes);
+        $messages = static fn (array $envelopes) => \array_map(static fn (Envelope $envelope) => $envelope->getMessage()->getMessage(), $envelopes);
 
         $this->assertSame(['Hey', 'Bob', 'Joe'], $transaction->committed);
         $this->assertSame(['Hey', 'Bob'], $messages($receiver->getAcknowledgedEnvelopes()));
@@ -1873,7 +1976,7 @@ class WorkerTest extends TestCase
         $dispatcher = new EventDispatcher();
         $dispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(3));
         $dispatcher->addListener(WorkerMessageFailedEvent::class, static function (WorkerMessageFailedEvent $event) use (&$failures) {
-            $failures[$event->getEnvelope()->getMessage()->getMessage()] = array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $event->getEnvelope()->all(HandledStamp::class));
+            $failures[$event->getEnvelope()->getMessage()->getMessage()] = \array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $event->getEnvelope()->all(HandledStamp::class));
         });
 
         $worker = new Worker([$receiver], $bus, $dispatcher, null, null, new MockClock());
@@ -1968,7 +2071,7 @@ class WorkerTest extends TestCase
         $worker->run();
 
         $this->assertSame(0, $receiver->getAcknowledgeCount());
-        $this->assertSame(['Hey', 'Bob', 'Joe'], array_map(static fn (Envelope $envelope) => $envelope->getMessage()->getMessage(), $receiver->getRejectedEnvelopes()));
+        $this->assertSame(['Hey', 'Bob', 'Joe'], \array_map(static fn (Envelope $envelope) => $envelope->getMessage()->getMessage(), $receiver->getRejectedEnvelopes()));
     }
 
     public function testBatchHandlerWithoutTheTraitStillFlushesWhenItWants()
@@ -1993,7 +2096,7 @@ class WorkerTest extends TestCase
         };
 
         $batchHandler = $this->createSynchronousBatchHandler(2, static function (array $jobs) use ($transaction) {
-            $transaction->log[] = 'process '.implode(',', array_map(static fn (array $job) => $job[0]->getMessage(), $jobs));
+            $transaction->log[] = 'process '.implode(',', \array_map(static fn (array $job) => $job[0]->getMessage(), $jobs));
 
             foreach ($jobs as [, $ack]) {
                 $ack->ack();
@@ -2124,7 +2227,7 @@ class WorkerTest extends TestCase
         $worker->run();
 
         $this->assertSame(0, $receiver->getAcknowledgeCount());
-        $this->assertSame(['Hey', 'Bob'], array_map(static fn (Envelope $envelope) => $envelope->getMessage()->getMessage(), $receiver->getRejectedEnvelopes()));
+        $this->assertSame(['Hey', 'Bob'], \array_map(static fn (Envelope $envelope) => $envelope->getMessage()->getMessage(), $receiver->getRejectedEnvelopes()));
     }
 
     public function testMultipleBatchHandlersAcknowledgeTheMessageOnce()
@@ -2191,11 +2294,11 @@ class WorkerTest extends TestCase
             } else {
                 $envelope = $handled[0];
             }
-            $results = array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $envelope->all(HandledStamp::class));
+            $results = \array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $envelope->all(HandledStamp::class));
             $this->assertSame(!$firstFails, \in_array((new HandlerDescriptor($first, ['alias' => 'first']))->getName(), $results, true), $case);
             $this->assertSame(!$secondFails, \in_array((new HandlerDescriptor($second, ['alias' => 'second']))->getName(), $results, true), $case);
             $this->assertCount(2 - (int) $firstFails - (int) $secondFails, $results, $case);
-            $this->assertSame(array_fill(0, \count($results), 'Hey'), array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $envelope->all(HandledStamp::class)), $case);
+            $this->assertSame(array_fill(0, \count($results), 'Hey'), \array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $envelope->all(HandledStamp::class)), $case);
         }
     }
 
@@ -2312,7 +2415,7 @@ class WorkerTest extends TestCase
         $this->assertSame(0, $receiver->getAcknowledgeCount());
         $this->assertSame(['Hey', 'Bob'], array_keys($failures));
         $this->assertCount(2, $failures['Hey']->getWrappedExceptions());
-        $this->assertSame(['handler result'], array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $failures['Hey']->getEnvelope()->all(HandledStamp::class)));
+        $this->assertSame(['handler result'], \array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $failures['Hey']->getEnvelope()->all(HandledStamp::class)));
     }
 
     public function testEveryPendingBatchHandlerIsFlushed()
@@ -2338,9 +2441,48 @@ class WorkerTest extends TestCase
         (new Worker(['one' => $one, 'two' => $two], $bus, $dispatcher, null, null, new MockClock()))->run();
 
         $this->assertSame(1, $one->getAcknowledgeCount());
-        $this->assertSame(['One', 'One'], array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $one->getAcknowledgedEnvelopes()[0]->all(HandledStamp::class)));
+        $this->assertSame(['One', 'One'], \array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $one->getAcknowledgedEnvelopes()[0]->all(HandledStamp::class)));
         $this->assertSame(1, $two->getAcknowledgeCount());
-        $this->assertSame(['Two'], array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $two->getAcknowledgedEnvelopes()[0]->all(HandledStamp::class)));
+        $this->assertSame(['Two'], \array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $two->getAcknowledgedEnvelopes()[0]->all(HandledStamp::class)));
+    }
+
+    public function testMessageStaysPendingForEachBatchHandlerWhileWorkerIsIdle()
+    {
+        $first = new DummyBatchHandler(batchSize: 3, idleTimeout: 10);
+        $second = new class implements BatchHandlerInterface {
+            use BatchHandlerTrait;
+
+            public function __invoke(DummyMessage|SecondHandlerDummyMessage $message, ?Acknowledger $ack = null)
+            {
+                return $this->handle($message, $ack);
+            }
+
+            private function getBatchSize(): int
+            {
+                return 3;
+            }
+
+            private function process(array $jobs): void
+            {
+                foreach ($jobs as [, $ack]) {
+                    $ack->ack();
+                }
+            }
+        };
+        $receiver = new DummyReceiver([
+            [new Envelope($message = new DummyMessage('Hey'))],
+            [],
+            [new Envelope(new SecondHandlerDummyMessage('Bob'))],
+        ]);
+        $bus = new MessageBus([new HandleMessageMiddleware(new HandlersLocator([
+            DummyMessage::class => [new HandlerDescriptor($first, ['alias' => 'first']), new HandlerDescriptor($second, ['alias' => 'second'])],
+            SecondHandlerDummyMessage::class => [new HandlerDescriptor($second, ['alias' => 'second'])],
+        ]))]);
+
+        (new Worker([$receiver], $bus, $this->createStoppingDispatcher(4), null, null, new MockClock()))->run();
+
+        $this->assertSame([$message], $first->processedMessages);
+        $this->assertSame(2, $receiver->getAcknowledgeCount());
     }
 
     public function testBatchHandlerCannotAcknowledgeAMessageWhoseDispatchFailed()
@@ -2462,7 +2604,7 @@ class WorkerTest extends TestCase
         $this->assertSame(1, $receiver->getAcknowledgeCount());
         $this->assertSame(1, $receiver->getRejectCount());
         $this->assertCount(1, $failures);
-        $this->assertSame(['batch result'], array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $failures[0]->all(HandledStamp::class)));
+        $this->assertSame(['batch result'], \array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $failures[0]->all(HandledStamp::class)));
     }
 
     public function testBatchHandlerNackJoinsTheFailureOfTheMessage()
@@ -2501,8 +2643,8 @@ class WorkerTest extends TestCase
         $this->assertSame(0, $receiver->getAcknowledgeCount());
         $this->assertSame(1, $receiver->getRejectCount());
         $this->assertCount(1, $failures);
-        $this->assertSame(['Handler failed.', 'Batch failed.'], array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures[0]->getWrappedExceptions())));
-        $this->assertSame(['Closure@before'], array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $failures[0]->getEnvelope()->all(HandledStamp::class)));
+        $this->assertSame(['Handler failed.', 'Batch failed.'], \array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures[0]->getWrappedExceptions())));
+        $this->assertSame(['Closure@before'], \array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $failures[0]->getEnvelope()->all(HandledStamp::class)));
     }
 
     public function testFailedFlushJoinsTheFailureOfTheMessage()
@@ -2544,7 +2686,7 @@ class WorkerTest extends TestCase
         $this->assertSame(0, $receiver->getAcknowledgeCount());
         $this->assertSame(1, $receiver->getRejectCount());
         $this->assertCount(1, $failures);
-        $this->assertSame(['Handler failed.', 'Flush failed.'], array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures[0]->getWrappedExceptions())));
+        $this->assertSame(['Handler failed.', 'Flush failed.'], \array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures[0]->getWrappedExceptions())));
         $this->assertSame([], $failures[0]->getEnvelope()->all(HandledStamp::class));
     }
 
@@ -2598,7 +2740,7 @@ class WorkerTest extends TestCase
 
         $this->assertSame([], $failures['Hey']->getEnvelope()->all(HandledStamp::class));
         $this->assertStringContainsString('was flushed during the dispatch of another message, and that dispatch failed.', $failures['Hey']->getMessage());
-        $this->assertSame(['Batch failed.'], array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures['Joe']->getWrappedExceptions())));
+        $this->assertSame(['Batch failed.'], \array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures['Joe']->getWrappedExceptions())));
     }
 
     public function testAcksSentDuringAFailedFlushBecomeFailures()
@@ -2633,7 +2775,7 @@ class WorkerTest extends TestCase
         $worker->run();
 
         $this->assertSame(1, $receiver->getAcknowledgeCount());
-        $this->assertSame(['Ho'], array_map(static fn (Envelope $envelope) => $envelope->getMessage()->getMessage(), $receiver->getRejectedEnvelopes()));
+        $this->assertSame(['Ho'], \array_map(static fn (Envelope $envelope) => $envelope->getMessage()->getMessage(), $receiver->getRejectedEnvelopes()));
     }
 
     public function testBatchFlushedForAFailedMessageRunsAgainWhenTheFlushFails()
@@ -2689,7 +2831,7 @@ class WorkerTest extends TestCase
 
         $this->assertSame(0, $receiver->getAcknowledgeCount());
         $this->assertSame(['Hey', 'Bob'], array_keys($failures));
-        $this->assertSame(['Handler failed.', 'Flush dispatch failed.'], array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures['Bob']->getWrappedExceptions())));
+        $this->assertSame(['Handler failed.', 'Flush dispatch failed.'], \array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures['Bob']->getWrappedExceptions())));
         $this->assertSame([], $failures['Bob']->getEnvelope()->all(HandledStamp::class));
     }
 
@@ -2723,8 +2865,8 @@ class WorkerTest extends TestCase
         $this->assertSame(0, $receiver->getAcknowledgeCount());
         $this->assertSame(1, $receiver->getRejectCount());
         $this->assertCount(1, $failures);
-        $this->assertSame(['Batch failed.'], array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures[0]->getWrappedExceptions())));
-        $this->assertSame(['handler result'], array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $failures[0]->getEnvelope()->all(HandledStamp::class)));
+        $this->assertSame(['Batch failed.'], \array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures[0]->getWrappedExceptions())));
+        $this->assertSame(['handler result'], \array_map(static fn (HandledStamp $stamp) => $stamp->getResult(), $failures[0]->getEnvelope()->all(HandledStamp::class)));
     }
 
     public function testFailedFlushDropsTheHandledStampOfTheBatchHandlersThatFailed()
@@ -2763,9 +2905,9 @@ class WorkerTest extends TestCase
 
         $this->assertSame(1, $receiver->getRejectCount());
         $this->assertCount(1, $failures);
-        $this->assertSame(['Flush failed.'], array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures[0]->getWrappedExceptions())));
-        $this->assertSame(['handler'], array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $failures[0]->getEnvelope()->all(HandledStamp::class)));
-        $this->assertSame(['handler'], array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $receiver->getRejectedEnvelopes()[0]->all(HandledStamp::class)));
+        $this->assertSame(['Flush failed.'], \array_map(static fn (\Throwable $e) => $e->getMessage(), array_values($failures[0]->getWrappedExceptions())));
+        $this->assertSame(['handler'], \array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $failures[0]->getEnvelope()->all(HandledStamp::class)));
+        $this->assertSame(['handler'], \array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $receiver->getRejectedEnvelopes()[0]->all(HandledStamp::class)));
     }
 
     public function testFailedFlushRejectsTheMessageWhenNoBatchHandlerReported()
@@ -3047,7 +3189,7 @@ class WorkerTest extends TestCase
         $this->assertNotNull($flushedAtLoop, 'Batch should have been flushed after inactivity timeout');
         $this->assertGreaterThanOrEqual(30, $flushedAtLoop);
         $this->assertLessThanOrEqual(33, $flushedAtLoop);
-        $this->assertSame(['batch'], array_map(static fn ($m) => $m->getMessage(), $batchHandler->processedMessages));
+        $this->assertSame(['batch'], \array_map(static fn ($m) => $m->getMessage(), $batchHandler->processedMessages));
     }
 
     public function testFlushRemovesNoAutoAckStampOnException()

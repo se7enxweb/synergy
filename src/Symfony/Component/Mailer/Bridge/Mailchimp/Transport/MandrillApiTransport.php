@@ -67,11 +67,24 @@ class MandrillApiTransport extends AbstractApiTransport implements RemoteTemplat
         }
 
         if (200 !== $statusCode) {
-            if ('error' === ($result['status'] ?? false)) {
-                throw new HttpTransportException('Unable to send an email: '.$result['message'].\sprintf(' (code %d).', $result['code']), $response);
+            throw new HttpTransportException('Unable to send an email: '.($result['message'] ?? $response->getContent(false)).\sprintf(' (code %d).', $result['code'] ?? $statusCode), $response);
+        }
+
+        $failures = [];
+        foreach ($result as $recipient) {
+            $reason = 'invalid' === ($recipient['status'] ?? null) ? 'invalid' : ($recipient['reject_reason'] ?? 'rejected');
+
+            // Recipients who bounced, complained or unsubscribed must not get the email from another provider
+            if (!\in_array($recipient['status'] ?? null, ['rejected', 'invalid'], true) || \in_array($reason, ['hard-bounce', 'soft-bounce', 'spam', 'unsub', 'custom'], true)) {
+                $failures = [];
+                break;
             }
 
-            throw new HttpTransportException(\sprintf('Unable to send an email (code %d).', $result['code']), $response);
+            $failures[$reason] = $reason;
+        }
+
+        if ($failures) {
+            throw new HttpTransportException(\sprintf('Unable to send an email: Mandrill rejected all recipients (%s).', implode(', ', $failures)), $response);
         }
 
         $firstRecipient = reset($result);
@@ -182,13 +195,11 @@ class MandrillApiTransport extends AbstractApiTransport implements RemoteTemplat
 
     private function getRecipientsPayload(Email $email, Envelope $envelope): array
     {
-        $getAddress = static function (Address $address) {
-            return $address->getAddress();
-        };
+        $getAddress = static fn (Address $address) => $address->getAddress();
         // Envelope::setRecipients() copies the addresses, so they are also compared by value, except "To" addresses
-        $to = array_map($getAddress, $email->getTo());
-        $bcc = array_diff(array_map($getAddress, $email->getBcc()), $to);
-        $cc = array_diff(array_map($getAddress, $email->getCc()), $to);
+        $to = \array_map($getAddress, $email->getTo());
+        $bcc = array_diff(\array_map($getAddress, $email->getBcc()), $to);
+        $cc = array_diff(\array_map($getAddress, $email->getCc()), $to);
 
         $recipients = [];
         foreach ($envelope->getRecipients() as $recipient) {

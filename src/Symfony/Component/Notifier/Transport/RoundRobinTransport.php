@@ -15,8 +15,10 @@ use Symfony\Component\Clock\Clock;
 use Symfony\Component\Notifier\Exception\LogicException;
 use Symfony\Component\Notifier\Exception\RuntimeException;
 use Symfony\Component\Notifier\Exception\TransportExceptionInterface;
+use Symfony\Component\Notifier\Exception\TransportGroupException;
 use Symfony\Component\Notifier\Message\MessageInterface;
 use Symfony\Component\Notifier\Message\SentMessage;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface as HttpClientExceptionInterface;
 
 /**
  * Uses several Transports using a round robin algorithm.
@@ -29,6 +31,14 @@ class RoundRobinTransport implements TransportInterface
      * @var \SplObjectStorage<TransportInterface, float>
      */
     private \SplObjectStorage $deadTransports;
+
+    /**
+     * The transports that were already tried for the message being sent.
+     *
+     * @var \SplObjectStorage<TransportInterface, true>
+     */
+    private \SplObjectStorage $triedTransports;
+
     private array $transports = [];
     private int $retryPeriod;
     private int $cursor = -1;
@@ -42,14 +52,15 @@ class RoundRobinTransport implements TransportInterface
             throw new LogicException(\sprintf('"%s" must have at least one transport configured.', static::class));
         }
 
-        $this->transports = $transports;
+        $this->transports = array_values($transports);
         $this->deadTransports = new \SplObjectStorage();
+        $this->triedTransports = new \SplObjectStorage();
         $this->retryPeriod = $retryPeriod;
     }
 
     public function __toString(): string
     {
-        return implode(' '.$this->getNameSymbol().' ', array_map('strval', $this->transports));
+        return implode(' '.$this->getNameSymbol().' ', \array_map('strval', $this->transports));
     }
 
     public function supports(MessageInterface $message): bool
@@ -69,15 +80,34 @@ class RoundRobinTransport implements TransportInterface
             throw new LogicException(\sprintf('None of the configured Transports of "%s" supports the given message.', static::class));
         }
 
-        while ($transport = $this->getNextTransport($message)) {
+        $triedTransports = $this->triedTransports = new \SplObjectStorage();
+
+        if (!$transport = $this->getNextTransport($message)) {
+            foreach ($this->transports as $deadTransport) {
+                if ($deadTransport->supports($message)) {
+                    unset($this->deadTransports[$deadTransport]);
+                }
+            }
+            $transport = $this->getNextTransport($message);
+        }
+
+        for (; $transport; $transport = $this->getNextTransport($message)) {
+            $this->triedTransports[$transport] = true;
+
             try {
                 return $transport->send($message);
-            } catch (TransportExceptionInterface) {
+            } catch (TransportExceptionInterface|HttpClientExceptionInterface|RuntimeException $e) {
+                if (!$e instanceof TransportExceptionInterface && !$e instanceof HttpClientExceptionInterface && !$e->getPrevious() instanceof HttpClientExceptionInterface) {
+                    throw $e;
+                }
+
                 $this->deadTransports[$transport] = $this->now();
+                // A nested send can replace the set of transports tried for this message.
+                $this->triedTransports = $triedTransports;
             }
         }
 
-        throw new RuntimeException('All transports failed.');
+        throw new TransportGroupException('All transports failed.');
     }
 
     /**
@@ -98,7 +128,7 @@ class RoundRobinTransport implements TransportInterface
                     break;
                 }
 
-                if (($this->now() - $this->deadTransports[$transport]) > $this->retryPeriod) {
+                if (!$this->triedTransports->offsetExists($transport) && ($this->now() - $this->deadTransports[$transport]) > $this->retryPeriod) {
                     unset($this->deadTransports[$transport]);
 
                     break;
@@ -117,7 +147,7 @@ class RoundRobinTransport implements TransportInterface
 
     protected function isTransportDead(TransportInterface $transport): bool
     {
-        return $this->deadTransports->offsetExists($transport);
+        return $this->deadTransports->offsetExists($transport) || $this->triedTransports->offsetExists($transport);
     }
 
     protected function getInitialCursor(): int

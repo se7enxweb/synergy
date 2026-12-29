@@ -30,9 +30,11 @@ use AsyncAws\Sqs\ValueObject\Message;
 use AsyncAws\Sqs\ValueObject\MessageAttributeValue;
 use Composer\InstalledVersions;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use Symfony\Bridge\PhpUnit\ClockMock;
 use Symfony\Component\HttpClient\Chunk\ErrorChunk;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
@@ -108,6 +110,15 @@ class ConnectionTest extends TestCase
         $this->assertEquals(
             new Connection(['queue_name' => 'queue'], new SqsClient(['region' => 'eu-west-1', 'accessKeyId' => null, 'accessKeySecret' => null], null, $httpClient)),
             Connection::fromDsn('sqs://default/queue', [], $httpClient)
+        );
+    }
+
+    public function testZeroQueueNameInDsn()
+    {
+        $httpClient = new MockHttpClient();
+        $this->assertEquals(
+            Connection::fromDsn('sqs://default', ['queue_name' => '0'], $httpClient),
+            Connection::fromDsn('sqs://default/0', [], $httpClient)
         );
     }
 
@@ -456,6 +467,120 @@ class ConnectionTest extends TestCase
         $this->assertSame(['ApproximateReceiveCount' => '3', 'SentTimestamp' => '1638000000000'], $message[0]['system_attributes']);
     }
 
+    public function testSendPacksReservedAttributeNamesRegardlessOfCase()
+    {
+        $client = $this->createMock(SqsClient::class);
+        $client->expects($this->once())->method('sendMessage')->willReturnCallback(function ($request) {
+            $attributes = $request['MessageAttributes'];
+            $this->assertSame(['aws.trace' => 'a', 'AmAzOn.event' => 'b'], json_decode($attributes['X-Symfony-Messenger']->getStringValue(), true));
+            $this->assertSame('c', $attributes['awsx.trace']->getStringValue());
+            $this->assertCount(2, $attributes);
+
+            return ResultMockFactory::create(SendMessageResult::class);
+        });
+
+        $connection = new Connection(['auto_setup' => false], $client, 'https://sqs.us-east-2.amazonaws.com/123456789012/MyQueue');
+        $connection->send('foo', ['aws.trace' => 'a', 'AmAzOn.event' => 'b', 'awsx.trace' => 'c']);
+    }
+
+    public function testSendPreservesEmptyHeadersWithoutCreatingEmptyAttributes()
+    {
+        $client = $this->createMock(SqsClient::class);
+        $client->expects($this->once())->method('sendMessage')->willReturnCallback(function ($request) {
+            $attributes = $request['MessageAttributes'];
+            $this->assertArrayNotHasKey('optional', $attributes);
+            $this->assertSame(['optional' => ''], json_decode($attributes['X-Symfony-Messenger']->getStringValue(), true));
+            $this->assertSame('0', $attributes['count']->getStringValue());
+
+            return ResultMockFactory::create(SendMessageResult::class);
+        });
+
+        $connection = new Connection(['auto_setup' => false], $client, 'https://sqs.us-east-2.amazonaws.com/123456789012/MyQueue');
+        $connection->send('foo', ['optional' => '', 'count' => '0']);
+    }
+
+    public function testInvalidPackedHeaderStopsTheSend()
+    {
+        $client = $this->createMock(SqsClient::class);
+        $client->expects($this->never())->method('sendMessage');
+        $connection = new Connection(['auto_setup' => false], $client, 'https://sqs.us-east-2.amazonaws.com/123456789012/MyQueue');
+
+        $this->expectException(TransportException::class);
+        $connection->send('foo', ['trace:id' => "\xFF", 'message:type' => 'order']);
+    }
+
+    public function testSendPacksExcessHeadersIntoTheMessengerAttribute()
+    {
+        $headers = [];
+        for ($i = 1; $i <= 11; ++$i) {
+            $headers['header'.$i] = 'value'.$i;
+        }
+        $headers['AWS.reserved'] = 'extra';
+
+        $client = $this->createMock(SqsClient::class);
+        $client->expects($this->once())->method('sendMessage')->willReturnCallback(static function ($request) use (&$attributes) {
+            $attributes = $request['MessageAttributes'];
+
+            return ResultMockFactory::create(SendMessageResult::class);
+        });
+
+        $connection = new Connection(['auto_setup' => false], $client, 'https://sqs.us-east-2.amazonaws.com/123456789012/MyQueue');
+        $connection->send('foo', $headers);
+        $this->assertCount(10, $attributes);
+
+        $client->method('receiveMessage')->willReturn(ResultMockFactory::create(ReceiveMessageResult::class, ['Messages' => [
+            new Message(['MessageId' => '1', 'ReceiptHandle' => 'a', 'Body' => 'foo', 'MessageAttributes' => $attributes]),
+        ]]));
+
+        $this->assertEquals($headers, $connection->get()[0]['headers']);
+    }
+
+    #[Group('time-sensitive')]
+    public function testGetDoesNotHandOutExpiredBufferedReceipts()
+    {
+        ClockMock::register(Connection::class);
+        $client = $this->createMock(SqsClient::class);
+        $client->expects($this->exactly(2))->method('receiveMessage')->willReturn(
+            ResultMockFactory::create(ReceiveMessageResult::class, ['Messages' => [
+                new Message(['ReceiptHandle' => 'first', 'Body' => 'foo']),
+                new Message(['ReceiptHandle' => 'expired', 'Body' => 'bar']),
+            ]]),
+            ResultMockFactory::create(ReceiveMessageResult::class, ['Messages' => [
+                new Message(['ReceiptHandle' => 'fresh', 'Body' => 'bar']),
+            ]]),
+        );
+        $connection = new Connection(['auto_setup' => false, 'visibility_timeout' => 30], $client, 'https://sqs.us-east-2.amazonaws.com/123456789012/MyQueue');
+
+        $this->assertSame('first', $connection->get()[0]['id']);
+        ClockMock::sleep(31);
+        $this->assertSame('fresh', $connection->get()[0]['id']);
+    }
+
+    #[Group('time-sensitive')]
+    public function testExpiredReceiptsAreDroppedPerBatch()
+    {
+        ClockMock::register(Connection::class);
+        $client = $this->createMock(SqsClient::class);
+        $client->expects($this->exactly(2))->method('receiveMessage')->willReturn(
+            ResultMockFactory::create(ReceiveMessageResult::class, ['Messages' => [
+                new Message(['ReceiptHandle' => 'a1', 'Body' => 'foo']),
+                new Message(['ReceiptHandle' => 'a2', 'Body' => 'foo']),
+                new Message(['ReceiptHandle' => 'a3', 'Body' => 'foo']),
+            ]]),
+            ResultMockFactory::create(ReceiveMessageResult::class, ['Messages' => [
+                new Message(['ReceiptHandle' => 'b1', 'Body' => 'foo']),
+                new Message(['ReceiptHandle' => 'b2', 'Body' => 'foo']),
+            ]]),
+        );
+        $connection = new Connection(['auto_setup' => false, 'visibility_timeout' => 30], $client, 'https://sqs.us-east-2.amazonaws.com/123456789012/MyQueue');
+
+        $this->assertSame(['a1'], array_column($connection->get(), 'id'));
+        ClockMock::sleep(20);
+        $this->assertSame(['a2', 'a3', 'b1'], array_column($connection->get(3), 'id'));
+        ClockMock::sleep(15);
+        $this->assertSame(['b2'], array_column($connection->get(), 'id'));
+    }
+
     public function testGetIgnoresMessengerHeadersThatAreNotAJsonObject()
     {
         $client = $this->createMock(SqsClient::class);
@@ -610,6 +735,83 @@ class ConnectionTest extends TestCase
 
         $this->assertNotNull($connection->get());
         $this->assertSame(2, $httpClient->getRequestsCount());
+    }
+
+    #[Group('time-sensitive')]
+    public function testGetSendsANewRequestWhenTheLongPollIsNeverAnswered()
+    {
+        ClockMock::register(Connection::class);
+
+        $httpClient = $this->createClientThatNeverAnswersTheFirstRequest();
+        $client = new SqsClient(['region' => 'eu-west-1', 'accessKeyId' => 'key', 'accessKeySecret' => 'secret'], null, $httpClient);
+        $connection = new Connection(['queue_name' => 'queue', 'auto_setup' => false, 'wait_time' => 20], $client, 'https://sqs.eu-west-1.amazonaws.com/123456789012/queue');
+
+        $this->assertNull($connection->get());
+
+        ClockMock::sleep(25);
+        $this->assertNull($connection->get());
+        $this->assertCount(1, $httpClient->responses);
+        $this->assertFalse($httpClient->responses[0]->getInfo('canceled'));
+
+        ClockMock::sleep(10);
+        $this->assertNull($connection->get());
+        $this->assertCount(1, $httpClient->responses);
+        $this->assertTrue($httpClient->responses[0]->getInfo('canceled'));
+
+        $this->assertNotNull($connection->get());
+        $this->assertCount(2, $httpClient->responses);
+    }
+
+    #[Group('time-sensitive')]
+    public function testGetReadsALongPollAnsweredWhileTheWorkerWasBusy()
+    {
+        ClockMock::register(Connection::class);
+
+        $httpClient = $this->createClientThatNeverAnswersTheFirstRequest();
+        $client = new SqsClient(['region' => 'eu-west-1', 'accessKeyId' => 'key', 'accessKeySecret' => 'secret'], null, $httpClient);
+        $connection = new Connection(['queue_name' => 'queue', 'auto_setup' => false, 'wait_time' => 20], $client, 'https://sqs.eu-west-1.amazonaws.com/123456789012/queue');
+
+        $this->assertNull($connection->get());
+
+        ClockMock::sleep(3600);
+        $httpClient->answerFirstRequest = true;
+
+        $this->assertNotNull($connection->get());
+        $this->assertCount(1, $httpClient->responses);
+    }
+
+    private function createClientThatNeverAnswersTheFirstRequest(): HttpClientInterface
+    {
+        return new class(new MockHttpClient(fn () => $this->getMockedReceiveMessageResponse())) implements HttpClientInterface {
+            /** @var ResponseInterface[] */
+            public array $responses = [];
+            public bool $answerFirstRequest = false;
+
+            public function __construct(private HttpClientInterface $client)
+            {
+            }
+
+            public function request(string $method, string $url, array $options = []): ResponseInterface
+            {
+                return $this->responses[] = $this->client->request($method, $url, $options);
+            }
+
+            public function stream($responses, ?float $timeout = null): ResponseStreamInterface
+            {
+                if ($responses !== $this->responses[0] || $this->answerFirstRequest) {
+                    return $this->client->stream($responses, $timeout);
+                }
+
+                return new ResponseStream((static function () use ($responses) {
+                    yield $responses => new ErrorChunk(0, 'Idle timeout reached');
+                })());
+            }
+
+            public function withOptions(array $options): static
+            {
+                return $this;
+            }
+        };
     }
 
     /**

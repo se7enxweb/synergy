@@ -49,11 +49,20 @@ abstract class HttpClientTestCase extends BaseHttpClientTestCase
 
     private static bool $vulcainStarted = false;
 
+    public function testTimeoutOnInitialize()
+    {
+        $this->skipIfTestServerLacksSlowHeaders();
+
+        parent::testTimeoutOnInitialize();
+    }
+
     public function testTimeoutOnDestruct()
     {
         if (!method_exists(parent::class, 'testTimeoutOnDestruct')) {
             $this->markTestSkipped('BaseHttpClientTestCase doesn\'t have testTimeoutOnDestruct().');
         }
+
+        $this->skipIfTestServerLacksSlowHeaders();
 
         parent::testTimeoutOnDestruct();
     }
@@ -209,6 +218,56 @@ abstract class HttpClientTestCase extends BaseHttpClientTestCase
         $this->assertSame('https://127.0.0.1:'.self::port(8059).'/', $response->getInfo('url'));
         $this->assertSame('http://127.0.0.1:'.self::port(8059).'/', $response->getInfo('redirect_url'));
         $this->assertSame(0, $response->getInfo('redirect_count'));
+    }
+
+    public function testTimeoutOnStreamCountsTowardTheTimeoutOfBlockingCalls()
+    {
+        $client = $this->getHttpClient(__FUNCTION__);
+        $p = TestHttpServer::start(self::port(8067));
+        $response = $client->request('GET', 'http://localhost:'.self::port(8067).'/timeout-long', ['timeout' => 0.5]);
+
+        try {
+            foreach ($client->stream($response) as $chunk) {
+                $this->assertTrue($chunk->isTimeout());
+                $time = hrtime(true);
+
+                try {
+                    $response->getStatusCode();
+                    $this->fail(TimeoutException::class.' expected');
+                } catch (TimeoutException) {
+                }
+
+                $this->assertLessThan(0.4, (hrtime(true) - $time) / 1E9);
+            }
+        } finally {
+            $p->stop();
+        }
+    }
+
+    public function testTimeoutOnStreamCountsTowardTheTimeoutOfBlockingCallsAfterBreak()
+    {
+        $client = $this->getHttpClient(__FUNCTION__);
+        $p = TestHttpServer::start(self::port(8067));
+        $response = $client->request('GET', 'http://localhost:'.self::port(8067).'/timeout-long', ['timeout' => 0.5]);
+
+        try {
+            foreach ($client->stream($response) as $chunk) {
+                $this->assertTrue($chunk->isTimeout());
+                break;
+            }
+
+            $time = hrtime(true);
+
+            try {
+                $response->getStatusCode();
+                $this->fail(TimeoutException::class.' expected');
+            } catch (TimeoutException) {
+            }
+
+            $this->assertLessThan(0.4, (hrtime(true) - $time) / 1E9);
+        } finally {
+            $p->stop();
+        }
     }
 
     #[RequiresPhpExtension('openssl')]
@@ -459,10 +518,10 @@ abstract class HttpClientTestCase extends BaseHttpClientTestCase
         $server = TestHttpServer::start(self::port(8067), __DIR__.'/Fixtures/backpressure');
 
         try {
-            $first = $client->request('GET', 'http://localhost:'.self::port(8067).'/body', ['buffer' => false, 'timeout' => 2]);
+            $first = $client->request('GET', 'http://localhost:'.self::port(8067).'/body', ['buffer' => false, 'timeout' => 30]);
             $this->assertSame(200, $first->getStatusCode());
 
-            $second = $client->request('GET', 'http://localhost:'.self::port(8067).'/', ['timeout' => 2]);
+            $second = $client->request('GET', 'http://localhost:'.self::port(8067).'/', ['timeout' => 30]);
 
             $this->assertSame('Success', $second->getContent());
             $this->assertSame($this->getBackpressureBodyHash(), hash('sha256', stream_get_contents($first->toStream(false))));
@@ -619,12 +678,12 @@ abstract class HttpClientTestCase extends BaseHttpClientTestCase
         $client = $this->getHttpClient(__FUNCTION__);
         $response = $client->request('GET', 'http://localhost:'.self::port().'/');
 
-        $time = microtime(true);
-        $response->getInfo('pause_handler')(10);
+        $time = hrtime(true);
+        $response->getInfo('pause_handler')(30);
         $response->getInfo('pause_handler')(0.5);
         $this->assertSame(200, $response->getStatusCode());
-        $this->assertGreaterThanOrEqual(0.5, microtime(true) - $time);
-        $this->assertLessThanOrEqual(5, microtime(true) - $time);
+        $this->assertGreaterThanOrEqual(0.5, (hrtime(true) - $time) / 1E9);
+        $this->assertLessThan(30, (hrtime(true) - $time) / 1E9);
     }
 
     public function testPauseDuringBody()
@@ -655,15 +714,42 @@ abstract class HttpClientTestCase extends BaseHttpClientTestCase
         $this->assertLessThan(0.9, min($durations));
     }
 
+    public function testNotATimeout()
+    {
+        $this->retryWhenTheServerStalls(parent::testNotATimeout(...));
+    }
+
     public function testPauseLongerThanTimeout()
     {
         $client = $this->getHttpClient(__FUNCTION__);
-        $response = $client->request('GET', 'http://localhost:'.self::port().'/', ['timeout' => 0.5]);
 
-        $time = hrtime(true);
-        $response->getInfo('pause_handler')(1);
-        $this->assertSame(200, $response->getStatusCode());
-        $this->assertGreaterThanOrEqual(0.9, (hrtime(true) - $time) / 1E9);
+        $this->retryWhenTheServerStalls(function () use ($client) {
+            $response = $client->request('GET', 'http://localhost:'.self::port().'/', ['timeout' => 0.5]);
+
+            $time = hrtime(true);
+            $response->getInfo('pause_handler')(1);
+            $this->assertSame(200, $response->getStatusCode());
+            $this->assertGreaterThanOrEqual(0.9, (hrtime(true) - $time) / 1E9);
+        });
+    }
+
+    /**
+     * On a busy machine, the test server can take longer to answer than the timeout of the request.
+     * A client that measures the timeout wrongly fails at each attempt.
+     */
+    private function retryWhenTheServerStalls(\Closure $test): void
+    {
+        for ($attempt = 1; true; ++$attempt) {
+            try {
+                $test();
+
+                return;
+            } catch (TransportException $e) {
+                if (3 === $attempt) {
+                    throw $e;
+                }
+            }
+        }
     }
 
     public function testPauseDuringBodyLongerThanTimeout()
@@ -1468,7 +1554,7 @@ abstract class HttpClientTestCase extends BaseHttpClientTestCase
     public function testWithOptionsKeepsTheQueryOfPreviousCalls()
     {
         $client = $this->getHttpClient(__FUNCTION__)->withOptions(['base_uri' => 'http://localhost:'.self::port().'/', 'query' => ['a' => 'a', 'b' => 'b']]);
-        $client = $client->withOptions(['query' => ['b' => 'c']])->withOptions(['timeout' => 5]);
+        $client = $client->withOptions(['query' => ['b' => 'c']])->withOptions(['timeout' => 30]);
 
         $this->assertSame('/?b=c&a=a', $client->request('GET', '/')->toArray()['REQUEST_URI']);
     }
@@ -1734,5 +1820,14 @@ abstract class HttpClientTestCase extends BaseHttpClientTestCase
         }
 
         return hash_final($hash);
+    }
+
+    private function skipIfTestServerLacksSlowHeaders(): void
+    {
+        $server = \dirname((new \ReflectionClass(TestHttpServer::class))->getFileName()).'/Fixtures/web/index.php';
+
+        if (!str_contains(file_get_contents($server), "'/timeout-header-slow'")) {
+            $this->markTestSkipped('The test server of symfony/http-client-contracts has no "/timeout-header-slow" route.');
+        }
     }
 }

@@ -41,7 +41,7 @@ final class RedlinkTransport extends AbstractTransport
 
     public function supports(MessageInterface $message): bool
     {
-        return $message instanceof SmsMessage;
+        return $message instanceof SmsMessage && (null === $message->getOptions() || $message->getOptions() instanceof RedlinkOptions);
     }
 
     public function __toString(): string
@@ -93,7 +93,7 @@ final class RedlinkTransport extends AbstractTransport
 
             $errorMessage = $content['errors'][0]['message'] ?? '';
 
-            throw new TransportException(\sprintf('Unable to send the SMS: '.$errorMessage.'. UniqId: (%s).', $requestUniqueIdentifier), $response);
+            throw new TransportException(\sprintf('Unable to send the SMS: "%s". UniqId: (%s).', $errorMessage, $requestUniqueIdentifier), $response);
         }
 
         $messageId = $content['data'][0]['externalId'] ?? '';

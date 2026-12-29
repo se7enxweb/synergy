@@ -50,6 +50,29 @@ class PdoAdapterTest extends AbstractPdoAdapterTestCase
 
     #[RequiresPhpExtension('pdo_pgsql')]
     #[Group('integration')]
+    public function testReconnectsAfterPostgreSQLEndedTheConnection()
+    {
+        if (!$host = getenv('POSTGRES_HOST')) {
+            $this->markTestSkipped('Missing POSTGRES_HOST env variable');
+        }
+
+        $dsn = 'pgsql:host='.$host.';user=postgres;password=password';
+        $pdo = new \PDO($dsn);
+
+        try {
+            $cache = new PdoAdapter($dsn.';application_name=sf_pdo_adapter');
+            $cache->get('foo', static fn () => 'bar');
+            $this->assertTrue($pdo->query("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE application_name = 'sf_pdo_adapter'")->fetchColumn());
+            sleep(1);
+
+            $this->assertTrue($cache->hasItem('foo'));
+        } finally {
+            $pdo->exec('DROP TABLE IF EXISTS cache_items');
+        }
+    }
+
+    #[RequiresPhpExtension('pdo_pgsql')]
+    #[Group('integration')]
     public function testClearInsidePostgreSQLTransactionDoesNotBlockOtherConnections()
     {
         if (!$host = getenv('POSTGRES_HOST')) {
@@ -274,7 +297,7 @@ class PdoAdapterTest extends AbstractPdoAdapterTestCase
             $pool->save($pool->getItem('bar')->set('bar'));
 
             $pdo->beginTransaction();
-            $values = array_map(static fn ($item) => $item->get(), iterator_to_array($pool->getItems(['foo', 'bar'])));
+            $values = \array_map(static fn ($item) => $item->get(), iterator_to_array($pool->getItems(['foo', 'bar'])));
             $pdo->commit();
 
             $this->assertSame(['foo' => 'foo', 'bar' => 'bar'], $values);
@@ -323,6 +346,68 @@ class PdoAdapterTest extends AbstractPdoAdapterTestCase
             }
             $pdo->exec('DROP TABLE IF EXISTS cache_items');
         }
+    }
+
+    #[DataProvider('provideOperationsOnLockedDatabase')]
+    public function testLockedDatabaseIsReported(string $lock, \Closure $operation)
+    {
+        $pool = new PdoAdapter(new \PDO('sqlite:'.self::$dbFile, null, null, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION, \PDO::ATTR_TIMEOUT => 0]), 'ns');
+        $other = new \PDO('sqlite:'.self::$dbFile);
+        $other->exec('BEGIN '.$lock);
+
+        try {
+            $this->assertFalse($operation($pool));
+        } finally {
+            $other->exec('ROLLBACK');
+        }
+    }
+
+    public static function provideOperationsOnLockedDatabase(): iterable
+    {
+        yield 'deleteItem' => ['IMMEDIATE', static fn (PdoAdapter $pool) => $pool->deleteItem('key')];
+        yield 'deleteItems' => ['IMMEDIATE', static fn (PdoAdapter $pool) => $pool->deleteItems(['key1', 'key2'])];
+        yield 'clear' => ['IMMEDIATE', static fn (PdoAdapter $pool) => $pool->clear()];
+        yield 'prune' => ['IMMEDIATE', static fn (PdoAdapter $pool) => $pool->prune()];
+        yield 'prune, locked for reading too' => ['EXCLUSIVE', static fn (PdoAdapter $pool) => $pool->prune()];
+    }
+
+    public function testMissingTableIsNotReported()
+    {
+        $pool = new PdoAdapter('sqlite::memory:');
+
+        $this->assertTrue($pool->deleteItem('key'));
+        $this->assertTrue($pool->clear());
+        $this->assertTrue($pool->prune());
+    }
+
+    #[DataProvider('provideMissingTableErrors')]
+    public function testMissingTableIsNotReportedOnExecution(string $driver, array $errorInfo)
+    {
+        $e = new \PDOException($errorInfo[2]);
+        $e->errorInfo = $errorInfo;
+
+        $stmt = $this->createStub(\PDOStatement::class);
+        $stmt->method('execute')->willThrowException($e);
+
+        $pdo = $this->createStub(\PDO::class);
+        $pdo->method('getAttribute')->willReturnMap([[\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION], [\PDO::ATTR_DRIVER_NAME, $driver]]);
+        $pdo->method('prepare')->willReturn($stmt);
+        $pdo->method('exec')->willThrowException($e);
+
+        $pool = new PdoAdapter($pdo);
+
+        $this->assertTrue($pool->deleteItem('key'));
+        $this->assertTrue($pool->clear());
+        $this->assertTrue($pool->prune());
+    }
+
+    public static function provideMissingTableErrors(): iterable
+    {
+        yield 'mysql' => ['mysql', ['42S02', 1146, "Table 'db.cache_items' doesn't exist"]];
+        yield 'oci' => ['oci', ['HY000', 942, 'OCIStmtExecute: ORA-00942: table or view does not exist']];
+        yield 'pgsql' => ['pgsql', ['42P01', 7, 'ERROR:  relation "cache_items" does not exist']];
+        yield 'sqlsrv' => ['sqlsrv', ['42S02', 208, "Invalid object name 'cache_items'."]];
+        yield 'sqlsrv, TRUNCATE' => ['sqlsrv', ['42000', 4701, 'Cannot find the object "cache_items" because it does not exist or you do not have permissions.']];
     }
 
     public function testLifetimeIsNotAddedToTimeOnPostgreSQL()
@@ -376,5 +461,30 @@ class PdoAdapterTest extends AbstractPdoAdapterTestCase
         } finally {
             ini_set('zend.exception_ignore_args', $previous);
         }
+    }
+
+    public function testClearPreservesPrefixesWithDifferentCase()
+    {
+        $pool = $this->createCachePool();
+        $pool->save($pool->getItem('shop.item')->set(1));
+        $pool->save($pool->getItem('SHOP.item')->set(2));
+
+        $this->assertTrue($pool->clear('shop.'));
+        $this->assertFalse($pool->hasItem('shop.item'));
+        $this->assertSame(2, $pool->getItem('SHOP.item')->get());
+    }
+
+    public function testLongKeyUpdateSurvivesSubNamespaceRecreation()
+    {
+        $pool = $this->createCachePool();
+        $key = str_repeat('k', 250);
+        $child = $pool->withSubNamespace('reports');
+        $child->save($child->getItem($key)->set('old'));
+
+        $pool->hasItem($key);
+        $child = $pool->withSubNamespace('reports');
+        $this->assertTrue($child->save($child->getItem($key)->set('new')));
+
+        $this->assertSame('new', $this->createCachePool()->withSubNamespace('reports')->getItem($key)->get());
     }
 }

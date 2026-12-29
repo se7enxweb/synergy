@@ -151,6 +151,18 @@ class XmlUtilsTest extends TestCase
         ];
     }
 
+    public function testConvertDomToArrayWithConsecutiveCdataSections()
+    {
+        $dom = new \DOMDocument();
+        $dom->loadXML('<root><foo/><bar baz="1"/></root>');
+        foreach ($dom->documentElement->childNodes as $node) {
+            $node->appendChild($dom->createCDATASection(' a[b[0]]'));
+            $node->appendChild($dom->createCDATASection('> 1 '));
+        }
+
+        $this->assertSame(['foo' => 'a[b[0]]> 1', 'bar' => ['baz' => 1, 'value' => 'a[b[0]]> 1']], XmlUtils::convertDomElementToArray($dom->documentElement));
+    }
+
     #[DataProvider('getDataForPhpize')]
     public function testPhpize($expected, string $value)
     {
@@ -262,7 +274,7 @@ class XmlUtilsTest extends TestCase
         $target = __DIR__.'/../Fixtures/Util/invalid.xml';
         $parts = explode('/', ltrim(str_replace('\\', '/', $target), '/'));
         $drive = '\\' === \DIRECTORY_SEPARATOR ? array_shift($parts).'/' : '';
-        $uri = 'file:///'.$drive.implode('/', array_map('rawurlencode', $parts));
+        $uri = 'file:///'.$drive.implode('/', \array_map('rawurlencode', $parts));
         $content = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "'.$uri.'">]><root>&xxe;</root>';
 
         $internalErrors = libxml_use_internal_errors(true);

@@ -213,9 +213,9 @@ class HandleMessageMiddlewareTest extends MiddlewareTestCase
     public function testBatchHandler()
     {
         $handler = new class implements BatchHandlerInterface {
-            public array $processedMessages;
-
             use BatchHandlerTrait;
+
+            public array $processedMessages;
 
             public function __invoke(DummyMessage $message, ?Acknowledger $ack = null)
             {
@@ -296,7 +296,7 @@ class HandleMessageMiddlewareTest extends MiddlewareTestCase
         [$envelope, $e] = $acks[0];
         $this->assertInstanceOf(HandlerFailedException::class, $e);
         $this->assertSame($envelope, $e->getEnvelope());
-        $this->assertSame(['Closure@before', 'Closure@after', 'Closure@last'], array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $envelope->all(HandledStamp::class)));
+        $this->assertSame(['Closure@before', 'Closure@after', 'Closure@last'], \array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $envelope->all(HandledStamp::class)));
     }
 
     public function testBatchHandlerNackWhileHandlingTheMessageRunsTheNextHandlersAgainOnRetry()
@@ -468,9 +468,9 @@ class HandleMessageMiddlewareTest extends MiddlewareTestCase
     public function testBatchHandlerNoBatch()
     {
         $handler = new class implements BatchHandlerInterface {
-            public array $processedMessages;
-
             use BatchHandlerTrait;
+
+            public array $processedMessages;
 
             public function __invoke(DummyMessage $message, ?Acknowledger $ack = null)
             {

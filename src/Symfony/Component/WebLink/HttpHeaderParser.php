@@ -77,7 +77,8 @@ class HttpHeaderParser
             $rels = null;
             if (preg_match_all(self::PARAM_PATTERN, $attributesString, $attributeMatches, \PREG_SET_ORDER | \PREG_UNMATCHED_AS_NULL)) {
                 foreach ($attributeMatches as $pm) {
-                    $key = $pm[1];
+                    // Parameter names are case-insensitive, see https://www.rfc-editor.org/rfc/rfc8288#appendix-B.3
+                    $key = strtolower($pm[1]);
                     $value = match (true) {
                         // Quoted value, unescape quoted pairs
                         null !== $pm[2] => preg_replace('/\\\\(.)/s', '$1', $pm[2]),
@@ -88,7 +89,8 @@ class HttpHeaderParser
 
                     if ('rel' === $key) {
                         // Only the first occurrence of the "rel" attribute is read
-                        $rels ??= true === $value ? [] : preg_split('/\s+/', $value, 0, \PREG_SPLIT_NO_EMPTY);
+                        // Relation types are case-insensitive, see https://www.rfc-editor.org/rfc/rfc8288#appendix-B.2
+                        $rels ??= true === $value ? [] : preg_split('/\s+/', strtolower($value), 0, \PREG_SPLIT_NO_EMPTY);
                     } elseif (\is_array($attributes[$key] ?? null)) {
                         $attributes[$key][] = $value;
                     } elseif (isset($attributes[$key])) {

@@ -326,7 +326,8 @@ class MessengerBundle extends AbstractBundle
                                     ->normalizeKeys(false)
                                     ->acceptAndWrap(['string'], 'id')
                                     ->beforeNormalization()
-                                        ->ifArray()
+                                        // ifArray() would make the JSON schema reject the {id: arguments} form
+                                        ->ifTrue(static fn ($v) => \is_array($v))
                                         ->then(static function ($middleware): array {
                                             if (isset($middleware['id'])) {
                                                 return $middleware;
@@ -819,7 +820,7 @@ class MessengerBundle extends AbstractBundle
                 }
             }
 
-            $messageToSendersMapping[$message] = $messageSenders;
+            $messageToSendersMapping[ltrim($message, '\\')] = $messageSenders;
         }
 
         $sendersServiceLocator = ServiceLocatorTagPass::register($container, $senderReferences);

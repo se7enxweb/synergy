@@ -84,6 +84,17 @@ class ArrayInputTest extends TestCase
         $this->assertSame(['extra', '--no-ansi', '--flag=x'], $input->getUnparsedTokens());
     }
 
+    public function testGetUnparsedTokensSkipFalseOptionsAndKeepEmptyValues()
+    {
+        $definition = new InputDefinition([new InputArgument('command'), new InputOption('flag', null, InputOption::VALUE_REQUIRED)]);
+        $definition->setIgnoreExtraArguments(true);
+
+        $input = new ArrayInput(['docker', 'compose', '--flag' => '', '--force' => false, '-f' => false, '--file' => ['', 'app.yaml'], '-p' => '', '--build' => true]);
+        $input->bind($definition);
+
+        $this->assertSame(['compose', '--flag=', '--file=', '--file=app.yaml', '-p', '', '--build'], $input->getUnparsedTokens());
+    }
+
     public function testGetUnparsedTokensStartAtAPositionalDoubleDash()
     {
         $definition = new InputDefinition([new InputArgument('command'), new InputArgument('name', InputArgument::OPTIONAL)]);
@@ -606,5 +617,16 @@ class ArrayInputTest extends TestCase
             "A\nB'C",
             "A\nB'C",
         );
+    }
+
+    public function testToStringSkipsFalseOptions()
+    {
+        $this->assertSame('foo --verbose', (string) new ArrayInput(['name' => 'foo', '--force' => false, '-f' => false, '--verbose' => true]));
+    }
+
+    public function testToStringKeepsEmptyOptionValues()
+    {
+        $this->assertSame('--foo='.escapeshellarg('').' -b '.escapeshellarg(''), (string) new ArrayInput(['--foo' => '', '-b' => '']));
+        $this->assertSame('--foo='.escapeshellarg('').' --foo=bar', (string) new ArrayInput(['--foo' => ['', 'bar']]));
     }
 }

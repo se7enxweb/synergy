@@ -186,6 +186,16 @@ class MailjetApiTransportTest extends TestCase
         $transport->send($email);
     }
 
+    public function testSendThrowsWhenMailjetRejectsTheMessage()
+    {
+        $response = new MockResponse('{"Messages":[{"Status":"error","Errors":[{"ErrorMessage":"Invalid sender"}]}]}');
+        $transport = new MailjetApiTransport(self::USER, self::PASSWORD, new MockHttpClient($response));
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Invalid sender');
+        $transport->send((new Email())->from('foo@example.com')->to('bar@example.com')->text('Hello'));
+    }
+
     public function testSendWithBadRequestResponse()
     {
         $json = json_encode([
@@ -645,5 +655,17 @@ class MailjetApiTransportTest extends TestCase
         $payload = $method->invoke($transport, $nativeHeaderFirst, $envelope);
         $this->assertSame('account_default', $payload['Messages'][0]['TrackClicks']);
         $this->assertSame('disabled', $payload['Messages'][0]['TrackOpens']);
+    }
+
+    public function testBodiesEqualToZero()
+    {
+        $email = (new Email())->from('foo@example.com')->to('bar@example.com')->text('0')->html('0');
+        $envelope = new Envelope(new Address('foo@example.com'), [new Address('bar@example.com')]);
+
+        $method = new \ReflectionMethod(MailjetApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new MailjetApiTransport(self::USER, self::PASSWORD), $email, $envelope);
+
+        $this->assertSame('0', $payload['Messages'][0]['TextPart'] ?? null);
+        $this->assertSame('0', $payload['Messages'][0]['HTMLPart'] ?? null);
     }
 }

@@ -225,6 +225,15 @@ class ResponseTest extends ResponseTestCase
         }
     }
 
+    public function testRepeatedIfNoneMatchHeaders()
+    {
+        $request = new Request();
+        $request->headers->set('If-None-Match', ['"old"', '"other", "current"']);
+
+        $this->assertSame(['"old"', '"other"', '"current"'], $request->getETags());
+        $this->assertTrue((new Response())->setEtag('current')->isNotModified($request));
+    }
+
     public function testIsNotModifiedEtag()
     {
         $etagOne = 'randomly_generated_etag';
@@ -250,6 +259,15 @@ class ResponseTest extends ResponseTestCase
 
         $response->headers->set('ETag', $etagOne);
         $this->assertTrue($response->isNotModified($request));
+    }
+
+    public function testIfNoneMatchWithCommaInsideEtag()
+    {
+        $request = new Request();
+        $request->headers->set('If-None-Match', '"old", W/"rev,42", "other"');
+
+        $this->assertSame(['"old"', 'W/"rev,42"', '"other"'], $request->getETags());
+        $this->assertTrue((new Response())->setEtag('rev,42')->isNotModified($request));
     }
 
     public function testIsNotModifiedWeakEtag()
@@ -319,6 +337,19 @@ class ResponseTest extends ResponseTestCase
 
         $response->headers->set('ETag', 'non-existent-etag');
         $this->assertFalse($response->isNotModified($request));
+    }
+
+    public function testIfNoneMatchTakesPrecedenceWithoutResponseEtag()
+    {
+        $request = new Request();
+        $request->headers->set('If-None-Match', '"old"');
+        $request->headers->set('If-Modified-Since', 'Sun, 25 Aug 2013 19:33:31 GMT');
+
+        $response = new Response('updated');
+        $response->setLastModified(new \DateTimeImmutable('2013-08-25 18:33:31 GMT'));
+
+        $this->assertFalse($response->isNotModified($request));
+        $this->assertSame('updated', $response->getContent());
     }
 
     public function testIfNoneMatchWithoutETag()
@@ -586,6 +617,14 @@ class ResponseTest extends ResponseTestCase
         $response = new Response();
         $response->headers->set('Vary', 'Accept-Language, User-Agent, X-foo');
         $this->assertEquals($vary, $response->getVary(), '->getVary() parses multiple header name values in arrays');
+    }
+
+    public function testGetVaryIgnoresEmptyElements()
+    {
+        $response = new Response();
+        $response->setVary([' Accept-Encoding, ', '', ', Origin ']);
+
+        $this->assertSame(['Accept-Encoding', 'Origin'], $response->getVary());
     }
 
     public function testSetVary()
@@ -982,6 +1021,14 @@ class ResponseTest extends ResponseTestCase
 
         $response = new Response('', 200);
         $this->assertFalse($response->isInformational());
+    }
+
+    public function testIsRedirectComparesNumericLocationsAsStrings()
+    {
+        $response = new Response('', 302, ['Location' => '01']);
+
+        $this->assertTrue($response->isRedirect('01'));
+        $this->assertFalse($response->isRedirect('1'));
     }
 
     public function testIsRedirectRedirection()

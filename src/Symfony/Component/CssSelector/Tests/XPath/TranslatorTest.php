@@ -262,6 +262,70 @@ class TranslatorTest extends TestCase
         $this->assertSame(['first-legend-input', 'standalone', 'standalone-input'], $enabled);
     }
 
+    public function testOptionsInDisabledOptgroups()
+    {
+        $translator = new Translator();
+        $translator->registerExtension(new HtmlExtension($translator));
+        $document = new \DOMDocument();
+        $document->loadHTML('<select><optgroup disabled><option id="a">A</option></optgroup><optgroup><option id="b">B</option></optgroup></select>');
+        $xpath = new \DOMXPath($document);
+
+        $this->assertSame('a', $xpath->evaluate('string('.$translator->cssToXPath('option:disabled').'/@id)'));
+        $this->assertSame('b', $xpath->evaluate('string('.$translator->cssToXPath('option:enabled').'/@id)'));
+    }
+
+    public function testDisabledAndEnabledMatchInputsWithoutType()
+    {
+        $translator = new Translator();
+        $translator->registerExtension(new HtmlExtension($translator));
+        $document = new \DOMDocument();
+        $document->loadHTML(<<<'HTML'
+            <html>
+              <body>
+                <input id="enabled">
+                <input id="disabled" disabled>
+                <input type="hidden" id="hidden">
+                <input type="Hidden" id="mixed-case-hidden">
+                <input type="HIDDEN" id="uppercase-hidden" disabled>
+                <input type="hidden" id="disabled-hidden" disabled>
+                <fieldset id="fieldset" disabled><input id="fieldset-input"></fieldset>
+              </body>
+            </html>
+            HTML
+        );
+
+        $xpath = new \DOMXPath($document);
+
+        $disabled = [];
+        foreach ($xpath->query($translator->cssToXPath(':disabled')) as $node) {
+            $disabled[] = $node->getAttribute('id');
+        }
+
+        $enabled = [];
+        foreach ($xpath->query($translator->cssToXPath(':enabled')) as $node) {
+            $enabled[] = $node->getAttribute('id');
+        }
+
+        $this->assertSame(['disabled', 'fieldset', 'fieldset-input'], $disabled);
+        $this->assertSame(['enabled'], $enabled);
+    }
+
+    public function testCheckedMatchesInputTypesCaseInsensitively()
+    {
+        $translator = new Translator();
+        $translator->registerExtension(new HtmlExtension($translator));
+        $document = new \DOMDocument();
+        $document->loadHTML('<input id="a" type="CHECKBOX" checked><input id="b" type="Radio" checked><input id="c" type="TEXT" checked><input id="d" type="RADIO">');
+        $xpath = new \DOMXPath($document);
+
+        $checked = [];
+        foreach ($xpath->query($translator->cssToXPath('input:checked')) as $node) {
+            $checked[] = $node->getAttribute('id');
+        }
+
+        $this->assertSame(['a', 'b'], $checked);
+    }
+
     public function testCheckedMatchesSelectedOptions()
     {
         $translator = new Translator();
@@ -343,6 +407,9 @@ class TranslatorTest extends TestCase
             ['f > e:first-of-type:nth-last-of-type(1)', 'f/e[(position() = 1) and (position() = last() - 0)]'],
             ['e:first-of-type:nth-child(2)', "*/*[((not(preceding-sibling::e[1])) and (name() = 'e')) and (position() = 2)]"],
             ['e[a]:first-of-type:first-child', "*/*[(((@a) and (not(preceding-sibling::e[1]))) and (name() = 'e')) and (position() = 1)]"],
+            ['e:first-child:first-of-type', "*/*[((name() = 'e') and (position() = 1)) and (not(preceding-sibling::e[1]))]"],
+            ['e:last-child:only-of-type', "*/*[((name() = 'e') and (position() = last())) and (count(preceding-sibling::e)=0 and count(following-sibling::e)=0)]"],
+            ['e:nth-child(2):nth-last-of-type(1)', "*/*[((name() = 'e') and (position() = 2)) and (not(following-sibling::e[1]))]"],
             ['e:first-of-type', '*/e[position() = 1]'],
             ['e:last-of-type', '*/e[position() = last()]'],
             ['e:only-child', "*/*[(name() = 'e') and (last() = 1)]"],
@@ -569,6 +636,12 @@ class TranslatorTest extends TestCase
             ['ol > li:first-child:nth-child(1)', ['first-li']],
             ['em:first-of-type:nth-child(2)', ['p-em']],
             ['b:last-of-type:nth-child(3)', ['p-b2']],
+            ['em:nth-child(2):first-of-type', ['p-em']],
+            ['b:nth-child(3):last-of-type', ['p-b2']],
+            ['em:nth-child(2):only-of-type', ['p-em']],
+            ['b:nth-child(3):only-of-type', []],
+            ['em:nth-child(2):nth-of-type(1)', ['p-em']],
+            ['b:first-child:nth-last-of-type(2)', ['p-b']],
             ['li div:only-child', ['li-div']],
             ['div *:only-child', ['li-div', 'foobar-span']],
             ['p:only-of-type', ['paragraph']],

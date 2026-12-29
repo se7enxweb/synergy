@@ -878,7 +878,6 @@ class PhpDumper extends Dumper
         $this->definitionVariables = new \SplObjectStorage();
         $this->referenceVariables = [];
         $this->variableCount = 0;
-        $this->referenceVariables[$id] = new Variable('instance');
 
         $return = [];
 
@@ -977,6 +976,11 @@ class PhpDumper extends Dumper
                 }
                 $lazyLoad = $asGhostObject ? '$proxy' : 'false';
 
+                if ($asGhostObject) {
+                    // $lazyLoad is the ghost object when its constructor is called
+                    $this->referenceVariables[$id] = new Variable('lazyLoad');
+                }
+
                 $factoryCode = $asFile ? \sprintf('self::do($container, %s)', $lazyLoad) : \sprintf('self::%s($container, %s)', $methodName, $lazyLoad);
                 $code .= $this->getProxyDumper()->getProxyFactoryCode($definition, $id, $factoryCode);
             }
@@ -984,7 +988,7 @@ class PhpDumper extends Dumper
             $c = $this->addServiceInclude($id, $definition, null !== $isProxyCandidate);
 
             if ('' !== $c && $isProxyCandidate && !$definition->isShared()) {
-                $c = implode("\n", array_map(static fn ($line) => $line ? '    '.$line : $line, explode("\n", $c)));
+                $c = implode("\n", \array_map(static fn ($line) => $line ? '    '.$line : $line, explode("\n", $c)));
                 $code .= "        static \$include = true;\n\n";
                 $code .= "        if (\$include) {\n";
                 $code .= $c;
@@ -998,13 +1002,13 @@ class PhpDumper extends Dumper
 
             if ($this->sharesBeforeSetup) {
                 $this->sharesBeforeSetup = false;
-                $c = implode("\n", array_map(static fn ($line) => $line ? '    '.$line : $line, explode("\n", $c)));
+                $c = implode("\n", \array_map(static fn ($line) => $line ? '    '.$line : $line, explode("\n", $c)));
 
                 $c = \sprintf("        try {\n%s        } catch (\\Throwable \$e) {\n            unset(%s);\n\n            throw \$e;\n        }\n", $c, $this->getServiceAccessor($id));
             }
 
             if (!$isProxyCandidate && !$definition->isShared()) {
-                $c = implode("\n", array_map(static fn ($line) => $line ? '    '.$line : $line, explode("\n", $c)));
+                $c = implode("\n", \array_map(static fn ($line) => $line ? '    '.$line : $line, explode("\n", $c)));
                 $lazyloadInitialization = $definition->isLazy() ? ', $lazyLoad = true' : '';
 
                 $c = \sprintf("        %s = function (\$container%s) {\n%s        };\n\n        return %1\$s(\$container);\n", $factory, $lazyloadInitialization, $c);
@@ -1047,6 +1051,11 @@ class PhpDumper extends Dumper
         [$callCount, $behavior] = $this->serviceCalls[$targetId];
 
         if ($id === $targetId) {
+            if ($forConstructor && !isset($this->definitionVariables[$definition])) {
+                // $instance is created after the arguments of its own constructor
+                return '';
+            }
+
             return $this->addInlineService($id, $definition, $definition);
         }
 
@@ -1132,6 +1141,7 @@ class PhpDumper extends Dumper
 
             if ('instance' === $name) {
                 $code .= $this->addServiceInstance($id, $definition, $isSimpleInstance);
+                $this->referenceVariables[$id] = new Variable('instance');
             } else {
                 $code .= $this->addNewInstance($inlineDef, '        $'.$name.' = ', $id);
             }
@@ -1482,7 +1492,7 @@ class PhpDumper extends Dumper
         $code = '';
         ksort($deprecated);
         foreach ($deprecated as $param => $deprecation) {
-            $code .= '        '.$this->doExport($param).' => ['.implode(', ', array_map($this->doExport(...), $deprecation))."],\n";
+            $code .= '        '.$this->doExport($param).' => ['.implode(', ', \array_map($this->doExport(...), $deprecation))."],\n";
         }
 
         return "    private const DEPRECATED_PARAMETERS = [\n{$code}    ];\n\n";
@@ -1834,7 +1844,7 @@ class PhpDumper extends Dumper
         }
 
         // re-indent the wrapped code
-        $code = implode("\n", array_map(static fn ($line) => $line ? '    '.$line : $line, explode("\n", $code)));
+        $code = implode("\n", \array_map(static fn ($line) => $line ? '    '.$line : $line, explode("\n", $code)));
 
         return \sprintf("        if (%s) {\n%s        }\n", $condition, $code);
     }
@@ -1981,7 +1991,7 @@ class PhpDumper extends Dumper
                 }
 
                 if ($value instanceof EnvClosureArgument) {
-                    $closure = \sprintf('fn () => %s', $this->export($value->getValue()));
+                    $closure = \sprintf('fn () => %s', str_replace('%%', '%', $this->export($value->getValue())));
                     $code = \sprintf('new \\%s(%s, %s)', EnvClosure::class, $closure, $this->export($value->getDefault()));
 
                     return $value->isStringable() ? $code : (null !== $value->getDefault() ? $code.'->__invoke(...)' : $closure);
@@ -2372,7 +2382,7 @@ class PhpDumper extends Dumper
         }
         if (\is_string($value) && str_contains($value, "\n")) {
             $cleanParts = explode("\n", $value);
-            $cleanParts = array_map(static fn ($part) => var_export($part, true), $cleanParts);
+            $cleanParts = \array_map(static fn ($part) => var_export($part, true), $cleanParts);
             $export = implode('."\n".', $cleanParts);
         } else {
             $export = var_export($value, true);

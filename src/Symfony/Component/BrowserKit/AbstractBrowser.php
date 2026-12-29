@@ -60,6 +60,7 @@ abstract class AbstractBrowser
     private ?string $mainRequestOrigin = null;
     private bool $isCrossOriginRedirect = false;
     private bool $isMetaRefresh = false;
+    private bool $isRefererSetByUser = false;
 
     /**
      * @param array $server The server parameters (equivalent of $_SERVER)
@@ -154,13 +155,9 @@ abstract class AbstractBrowser
 
     public function xmlHttpRequest(string $method, string $uri, array $parameters = [], array $files = [], array $server = [], ?string $content = null, bool $changeHistory = true): Crawler
     {
-        $this->setServerParameter('HTTP_X_REQUESTED_WITH', 'XMLHttpRequest');
+        $server += ['HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest'];
 
-        try {
-            return $this->request($method, $uri, $parameters, $files, $server, $content, $changeHistory);
-        } finally {
-            unset($this->server['HTTP_X_REQUESTED_WITH']);
-        }
+        return $this->request($method, $uri, $parameters, $files, $server, $content, $changeHistory);
     }
 
     /**
@@ -170,15 +167,9 @@ abstract class AbstractBrowser
     {
         $content = json_encode($parameters, \JSON_PRESERVE_ZERO_FRACTION);
 
-        $this->setServerParameter('CONTENT_TYPE', 'application/json');
-        $this->setServerParameter('HTTP_ACCEPT', 'application/json');
+        $server += ['CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json'];
 
-        try {
-            return $this->request($method, $uri, [], [], $server, $content, $changeHistory);
-        } finally {
-            unset($this->server['CONTENT_TYPE']);
-            unset($this->server['HTTP_ACCEPT']);
-        }
+        return $this->request($method, $uri, [], [], $server, $content, $changeHistory);
     }
 
     /**
@@ -349,12 +340,26 @@ abstract class AbstractBrowser
 
         $server = array_merge($this->server, $server);
 
+        if (!$this->isMainRequest && 'GET' === strtoupper($method)) {
+            // Avoid restoring default body headers on subsequent redirects.
+            $previous = 'GET' === strtoupper($this->internalRequest->getMethod()) ? $this->internalRequest->getServer() : [];
+            foreach ($server as $key => $value) {
+                if (!isset($previous[$key]) && preg_match('/^(?:HTTP_)?CONTENT_(?:TYPE|LENGTH|ENCODING|LANGUAGE|LOCATION)$/i', $key)) {
+                    unset($server[$key]);
+                }
+            }
+        }
+
         if (!empty($server['HTTP_HOST']) && !parse_url($originalUri, \PHP_URL_HOST)) {
             $uri = preg_replace('{^(https?\://)'.preg_quote($this->extractHost($uri)).'}', '${1}'.$server['HTTP_HOST'], $uri);
         }
 
         if (isset($server['HTTPS']) && !parse_url($originalUri, \PHP_URL_SCHEME)) {
             $uri = preg_replace('{^'.parse_url($uri, \PHP_URL_SCHEME).'}', $server['HTTPS'] ? 'https' : 'http', $uri);
+        }
+
+        if ($this->isMainRequest) {
+            $this->isRefererSetByUser = isset($server['HTTP_REFERER']);
         }
 
         if (!isset($server['HTTP_REFERER']) && !$this->history->isEmpty()) {
@@ -375,6 +380,18 @@ abstract class AbstractBrowser
         }
 
         $this->isCrossOriginRedirect = $origin !== $this->mainRequestOrigin;
+
+        if (!$this->isMainRequest && !$this->isRefererSetByUser && isset($server['HTTP_REFERER'])) {
+            // Follow the default referrer policy of browsers on redirects: strict-origin-when-cross-origin
+            $refererScheme = parse_url($server['HTTP_REFERER'], \PHP_URL_SCHEME);
+            $refererOrigin = $refererScheme.'://'.$this->extractHost($server['HTTP_REFERER']);
+
+            if ('https' === $refererScheme && !$server['HTTPS']) {
+                unset($server['HTTP_REFERER']);
+            } elseif ($origin !== $refererOrigin) {
+                $server['HTTP_REFERER'] = $refererOrigin.'/';
+            }
+        }
 
         $this->internalRequest = new Request($uri, $method, $parameters, $files, $this->cookieJar->allValues($uri), $server, $content);
 
@@ -576,19 +593,24 @@ abstract class AbstractBrowser
         }
 
         $request = $this->internalRequest;
+        $method = $request->getMethod();
+        $switchToGet = match ($this->internalResponse->getStatusCode()) {
+            301, 302 => 'POST' === strtoupper($method),
+            303 => !\in_array(strtoupper($method), ['GET', 'HEAD'], true),
+            default => false,
+        };
 
-        if ($isMetaRefresh || \in_array($this->internalResponse->getStatusCode(), [301, 302, 303], true)) {
+        if ($isMetaRefresh || $switchToGet) {
             $method = 'GET';
             $files = [];
             $content = null;
         } else {
-            $method = $request->getMethod();
             $files = $request->getFiles();
             $content = $request->getContent();
         }
 
-        if ('GET' === strtoupper($method)) {
-            // Don't forward parameters for GET request as it should reach the redirection URI
+        if (\in_array(strtoupper($method), ['GET', 'HEAD'], true)) {
+            // Don't forward query parameters to the redirection URI
             $parameters = [];
         } else {
             $parameters = $request->getParameters();

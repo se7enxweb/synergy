@@ -12,6 +12,7 @@
 namespace Symfony\Component\Mailer\Bridge\Mailchimp\Tests\Transport;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\JsonMockResponse;
@@ -119,6 +120,34 @@ class MandrillApiTransportTest extends TestCase
         ], $payload['message']['to']);
     }
 
+    public function testAllRecipientsRejected()
+    {
+        $transport = new MandrillApiTransport('KEY', new MockHttpClient(new JsonMockResponse([
+            ['_id' => 'first', 'status' => 'rejected', 'reject_reason' => 'unsigned'],
+            ['_id' => 'second', 'status' => 'invalid'],
+        ])));
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Unable to send an email: Mandrill rejected all recipients (unsigned, invalid).');
+        $transport->send((new Email())->from('a@example.org')->to('b@example.org', 'c@example.org')->text('Alert'));
+    }
+
+    #[TestWith([['status' => 'queued']])]
+    #[TestWith([['status' => 'rejected', 'reject_reason' => 'hard-bounce']])]
+    #[TestWith([['status' => 'rejected', 'reject_reason' => 'soft-bounce']])]
+    #[TestWith([['status' => 'rejected', 'reject_reason' => 'spam']])]
+    #[TestWith([['status' => 'rejected', 'reject_reason' => 'unsub']])]
+    #[TestWith([['status' => 'rejected', 'reject_reason' => 'custom']])]
+    public function testPartialDeliveriesAndDenylistedRecipientsDoNotTriggerFailover(array $second)
+    {
+        $transport = new MandrillApiTransport('KEY', new MockHttpClient(new JsonMockResponse([
+            ['_id' => 'first', 'status' => 'invalid'],
+            ['_id' => 'second'] + $second,
+        ])));
+
+        $this->assertNotNull($transport->send((new Email())->from('a@example.org')->to('b@example.org', 'c@example.org')->text('Alert')));
+    }
+
     public function testSend()
     {
         $client = new MockHttpClient(function (string $method, string $url, array $options): ResponseInterface {
@@ -216,6 +245,24 @@ class MandrillApiTransportTest extends TestCase
 
         $this->expectException(HttpTransportException::class);
         $this->expectExceptionMessage('Unable to send an email: i\'m a teapot (code 418).');
+        $transport->send($mail);
+    }
+
+    public function testSendThrowsForErrorResponseWithoutMessage()
+    {
+        $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse(['error' => 'Internal Server Error'], [
+            'http_code' => 500,
+        ]));
+        $transport = new MandrillApiTransport('KEY', $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('saif.gmati@symfony.com', 'Saif Eddin'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->text('Hello There!');
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Unable to send an email: {"error":"Internal Server Error"} (code 500).');
         $transport->send($mail);
     }
 

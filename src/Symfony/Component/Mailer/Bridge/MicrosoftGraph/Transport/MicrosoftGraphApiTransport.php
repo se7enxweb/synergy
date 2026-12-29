@@ -78,7 +78,7 @@ class MicrosoftGraphApiTransport extends AbstractApiTransport
             'subject' => $email->getSubject(),
             'body' => $this->getBodyPayload($email),
             'importance' => $this->getImportanceLevel($email),
-            'toRecipients' => array_map($this->getEmailAddress(...), $this->getRecipients($email, $envelope)),
+            'toRecipients' => \array_map($this->getEmailAddress(...), $this->getRecipients($email, $envelope)),
         ];
 
         if ($email->getFrom()) {
@@ -90,11 +90,11 @@ class MicrosoftGraphApiTransport extends AbstractApiTransport
             $message['attachments'] = $attachments;
         }
 
-        if ($bcc = array_map($this->getEmailAddress(...), $email->getBcc())) {
+        if ($bcc = \array_map($this->getEmailAddress(...), $email->getBcc())) {
             $message['bccRecipients'] = $bcc;
         }
 
-        if ($cc = array_map($this->getEmailAddress(...), $email->getCc())) {
+        if ($cc = \array_map($this->getEmailAddress(...), $email->getCc())) {
             $message['ccRecipients'] = $cc;
         }
 
@@ -102,7 +102,7 @@ class MicrosoftGraphApiTransport extends AbstractApiTransport
             $message['internetMessageHeaders'] = $headers;
         }
 
-        if ($replyTo = array_map($this->getEmailAddress(...), $email->getReplyTo())) {
+        if ($replyTo = \array_map($this->getEmailAddress(...), $email->getReplyTo())) {
             $message['replyTo'] = $replyTo;
         }
 
@@ -117,7 +117,7 @@ class MicrosoftGraphApiTransport extends AbstractApiTransport
     private function getBodyPayload(Email $email): array
     {
         // Microsoft message can either be HTML or text, but not both
-        if ($email->getHtmlBody()) {
+        if ('' !== ($email->getHtmlBody() ?? '')) {
             return [
                 'content' => $email->getHtmlBody(),
                 'contentType' => 'html',
@@ -134,7 +134,7 @@ class MicrosoftGraphApiTransport extends AbstractApiTransport
     {
         $data = ['address' => $address->getAddress()];
 
-        if ($address->getName()) {
+        if ('' !== $address->getName()) {
             $data['name'] = $address->getName();
         }
 
@@ -157,7 +157,7 @@ class MicrosoftGraphApiTransport extends AbstractApiTransport
             ];
 
             if ('inline' === $disposition) {
-                $attr['contentId'] = $attachment->getContentId();
+                $attr['contentId'] = !$attachment->hasContentId() && preg_match('/^[\w-]+([.@][\w-]+)*$/D', $filename) ? $filename : $attachment->getContentId();
                 $attr['isInline'] = true;
             }
 

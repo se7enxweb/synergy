@@ -307,7 +307,18 @@ final class NativeHttpClient implements HttpClientInterface, LoggerAwareInterfac
     private static function getBodyAsString($body): string
     {
         if (\is_resource($body)) {
-            return stream_get_contents($body);
+            $result = '';
+            while ('' !== $chunk = fread($body, self::$CHUNK_SIZE)) {
+                if (false === $chunk) {
+                    throw new TransportException('Failed to read the request body stream.');
+                }
+                $result .= $chunk;
+            }
+            if (!feof($body)) {
+                throw new TransportException('Failed to read the request body stream.');
+            }
+
+            return $result;
         }
 
         if (!$body instanceof \Closure) {
@@ -496,7 +507,7 @@ final class NativeHttpClient implements HttpClientInterface, LoggerAwareInterfac
 
         foreach ($requestHeaders as $i => $h) {
             if (0 === stripos($h, 'Proxy-Authorization:')) {
-                $proxyAuth = $proxyAuth ?? $h;
+                $proxyAuth ??= $h;
                 unset($requestHeaders[$i]);
             }
         }

@@ -185,6 +185,41 @@ class FinderTest extends Iterator\RealIteratorTestCase
         $finder = $this->buildFinder();
         $finder->depth('< 1')->depth('>= 1');
         $this->assertIterator([], $finder->in(self::$tmpDir)->getIterator());
+
+        $finder = $this->buildFinder();
+        $finder->depth('< 0');
+        $this->assertIterator([], $finder->in(self::$tmpDir)->getIterator());
+
+        $finder = $this->buildFinder();
+        $finder->depth('> 0')->depth('>= 0');
+        $this->assertIterator($this->toAbsolute([
+            'foo/bar.tmp',
+            'qux/baz_100_1.py',
+            'qux/baz_1_2.py',
+            'toto/foo',
+        ]), $finder->in(self::$tmpDir)->getIterator());
+
+        $finder = $this->buildFinder();
+        $finder->depth('< 1')->depth('< 5');
+        $this->assertIterator($this->toAbsolute(['foo',
+            'test.php',
+            'test.py',
+            'toto',
+            'foo bar',
+            'qux',
+            'qux_0_1.php',
+            'qux_1000_1.php',
+            'qux_1002_0.php',
+            'qux_10_2.php',
+            'qux_12_0.php',
+            'qux_2_0.php',
+            'zebulon.php',
+            'Zephire.php',
+        ]), $finder->in(self::$tmpDir)->getIterator());
+
+        $finder = $this->buildFinder();
+        $finder->depth('== 0')->depth('== 1');
+        $this->assertIterator([], $finder->in(self::$tmpDir)->getIterator());
     }
 
     public function testDepthWithArrayParam()
@@ -1447,7 +1482,7 @@ class FinderTest extends Iterator\RealIteratorTestCase
 
         $finder = $this->buildFinder();
         $a = iterator_to_array($finder->directories()->in(self::$tmpDir));
-        $a = array_values(array_map('strval', $a));
+        $a = array_values(\array_map('strval', $a));
         sort($a);
         $this->assertEquals($expected, $a, 'implements the \IteratorAggregate interface');
     }
@@ -1577,7 +1612,7 @@ class FinderTest extends Iterator\RealIteratorTestCase
 
         $finder1->append($finder2);
         $finder1->append($this->toAbsolute(['foo']));
-        $finder1->append(array_map(static fn ($item) => new \SplFileInfo($item), $this->toAbsolute(['toto'])));
+        $finder1->append(\array_map(static fn ($item) => new \SplFileInfo($item), $this->toAbsolute(['toto'])));
 
         foreach ($finder1 as $item) {
             $this->assertInstanceOf(SplFileInfo::class, $item);
@@ -1942,16 +1977,16 @@ class FinderTest extends Iterator\RealIteratorTestCase
         return [
             ['', '', []],
             ['foo', 'bar', []],
-            ['', 'foobar', ['dolor.txt', 'ipsum.txt', 'lorem.txt']],
+            ['', 'foobar', ['dolor.txt', 'ipsum.txt', 'lorem.txt', 'with space/foo.txt']],
             ['lorem ipsum dolor sit amet', 'foobar', ['lorem.txt']],
             ['sit', 'bar', ['dolor.txt', 'ipsum.txt', 'lorem.txt']],
             ['dolor sit amet', '@^L@m', ['dolor.txt', 'ipsum.txt']],
             ['/^lorem ipsum dolor sit amet$/m', 'foobar', ['lorem.txt']],
             ['lorem', 'foobar', ['lorem.txt']],
-            ['', 'lorem', ['dolor.txt', 'ipsum.txt']],
+            ['', 'lorem', ['dolor.txt', 'ipsum.txt', 'with space/foo.txt']],
             ['ipsum dolor sit amet', '/^IPSUM/m', ['lorem.txt']],
             [['lorem', 'dolor'], [], ['lorem.txt', 'ipsum.txt', 'dolor.txt']],
-            ['', ['lorem', 'ipsum'], ['dolor.txt']],
+            ['', ['lorem', 'ipsum'], ['dolor.txt', 'with space/foo.txt']],
         ];
     }
 
@@ -2144,7 +2179,15 @@ class FinderTest extends Iterator\RealIteratorTestCase
         $finder = new Finder();
 
         $this->assertSame('s3://bucket/test_dir/', $normalize->invoke($finder, 's3://bucket/test_dir'));
+        $this->assertSame('s3://bucket/test_dir/', $normalize->invoke($finder, 's3://bucket/test_dir/'));
         $this->assertSame('sftp://host/test_dir/', $normalize->invoke($finder, 'sftp://host/test_dir'));
+        $this->assertSame('s3://', $normalize->invoke($finder, 's3://'));
+        $this->assertSame('ftp://', $normalize->invoke($finder, 'ftp://'));
+        $this->assertSame('file:///', $normalize->invoke($finder, 'file:///'));
+        $this->assertSame('file:///', $normalize->invoke($finder, 'file://////'));
+        $this->assertSame('file:///tmp/', $normalize->invoke($finder, 'file:///tmp/'));
+        $this->assertSame('/', $normalize->invoke($finder, '/'));
+        $this->assertSame('/', $normalize->invoke($finder, '///'));
         $this->assertSame(__DIR__, $normalize->invoke($finder, __DIR__.'/'));
     }
 }

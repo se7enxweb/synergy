@@ -170,6 +170,11 @@ class CrawlerTest extends TestCase
         $crawler->addHtmlContent('<p><a href="1">x<a href="2">y</a>');
 
         $this->assertSame('<a href="1">x</a><a href="2">y</a>', $crawler->filterXPath('//p')->html());
+
+        $crawler = $this->createCrawler();
+        $crawler->addHtmlContent('<p><b c</strong></p>');
+
+        $this->assertSame('<b strong=""></b>', $crawler->filterXPath('//p')->html());
     }
 
     public function testAddXmlContent()
@@ -246,9 +251,7 @@ class CrawlerTest extends TestCase
 
     public static function provideXmlContentWithByteOrderMarksInKeywords(): iterable
     {
-        $utf32 = static function (string $content): string {
-            return mb_convert_encoding($content, 'UTF-32BE', 'UTF-8');
-        };
+        $utf32 = static fn (string $content): string => mb_convert_encoding($content, 'UTF-32BE', 'UTF-8');
 
         yield 'document type' => [$utf32('<!')."\0\0\xFE\xFF".$utf32('DOCTYPE a [<!ENTITY x "xx">]><a>&x;</a>')];
         yield 'attribute list' => [$utf32('<!DOCTYPE a [<!')."\0\0\xFE\xFF".$utf32('ATTLIST b c CDATA "d">]><a><b/></a>')];
@@ -279,7 +282,7 @@ class CrawlerTest extends TestCase
     public static function provideAmplifyingXmlContent(): iterable
     {
         yield 'parameter entity' => ['<!DOCTYPE r [<!ENTITY % a "'.str_repeat('<!--c-->', 800).'">'.str_repeat('%a;', 2000).']><r/>'];
-        yield 'attribute defaults' => ['<!DOCTYPE r ['.implode('', array_map(static function ($i) { return '<!ATTLIST e a'.$i.' CDATA "v">'; }, range(1, 500))).']><r>'.str_repeat('<e/>', 500).'</r>'];
+        yield 'attribute defaults' => ['<!DOCTYPE r ['.implode('', \array_map(static fn ($i) => '<!ATTLIST e a'.$i.' CDATA "v">', range(1, 500))).']><r>'.str_repeat('<e/>', 500).'</r>'];
     }
 
     #[RequiresPhpExtension('iconv')]
@@ -704,6 +707,30 @@ class CrawlerTest extends TestCase
 
         $this->assertCount(1, $crawler, '->filterXPath() lets to override the default namespace prefix');
         $this->assertSame('tag:youtube.com,2008:video:kgZRZmEc9j4', $crawler->text());
+    }
+
+    public function testFilterXPathWithCustomDefaultNamespaceInSubCrawler()
+    {
+        $crawler = $this->createTestXmlCrawler();
+        $crawler->setDefaultNamespacePrefix('x');
+
+        $this->assertSame('tag:youtube.com,2008:video:kgZRZmEc9j4', $crawler->children()->filterXPath('//x:id')->text());
+        $this->assertCount(1, $crawler->filterXPath('//x:entry'));
+    }
+
+    public function testFilterXPathWithCustomDefaultNamespaceSetAfterAQuery()
+    {
+        $crawler = $this->createTestXmlCrawler();
+
+        try {
+            $crawler->filterXPath('//x:entry');
+            $this->fail('->filterXPath() throws an \InvalidArgumentException when the prefix has no namespace');
+        } catch (\InvalidArgumentException) {
+        }
+
+        $crawler->setDefaultNamespacePrefix('x');
+
+        $this->assertCount(1, $crawler->filterXPath('//x:entry'));
     }
 
     public function testFilterXPathWithNamespace()

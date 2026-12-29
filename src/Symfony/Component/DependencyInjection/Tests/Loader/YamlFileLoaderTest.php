@@ -634,12 +634,26 @@ class YamlFileLoaderTest extends TestCase
         $loader->load('services_with_env_closure.yml');
 
         $arguments = $container->getDefinition('foo')->getArguments();
-        $bag = $container->getParameterBag();
 
-        $this->assertEquals(new EnvClosureArgument($bag->resolveValue('%env(FOO)%')), $arguments[0]);
-        $this->assertEquals(new EnvClosureArgument($bag->resolveValue('%env(FOO)%'), null, true), $arguments[1]);
-        $this->assertEquals(new EnvClosureArgument($bag->resolveValue('%env(BAR)%'), 'def', true), $arguments[2]);
-        $this->assertEquals(new EnvClosureArgument($bag->resolveValue('%env(FOO)%'), 42, false), $arguments[3]);
+        $this->assertEquals(new EnvClosureArgument('%env(FOO)%'), $arguments[0]);
+        $this->assertEquals(new EnvClosureArgument('%env(FOO)%', null, true), $arguments[1]);
+        $this->assertEquals(new EnvClosureArgument('%env(BAR)%', 'def', true), $arguments[2]);
+        $this->assertEquals(new EnvClosureArgument('%env(FOO)%', 42, false), $arguments[3]);
+    }
+
+    public function testEnvClosureParametersAreResolvedAtCompileTime()
+    {
+        $container = new ContainerBuilder();
+        $loader = new YamlFileLoader($container, new FileLocator(self::$fixturesPath.'/yaml'));
+        $loader->load('env_closure_with_parameters.yml');
+        $container->setParameter('overridden', 'new-%env(FOO)%');
+        $container->setParameter('defined_later', 'later-%env(FOO)%');
+        $container->compile();
+
+        $arguments = $container->getDefinition('foo')->getArguments();
+
+        $this->assertSame('new-%env(FOO)%', $container->resolveEnvPlaceholders($arguments[0]->getValue()));
+        $this->assertSame('later-%env(FOO)%', $container->resolveEnvPlaceholders($arguments[1]->getValue()));
     }
 
     public function testNameOnlyTagsAreAllowedAsString()
@@ -734,7 +748,7 @@ class YamlFileLoaderTest extends TestCase
         sort($ids);
         $this->assertSame([Prototype\Foo::class, Prototype\NotFoo::class, Prototype\Sub\Bar::class, 'service_container'], $ids);
 
-        $resources = array_map('strval', $container->getResources());
+        $resources = \array_map('strval', $container->getResources());
 
         $fixturesDir = \dirname(__DIR__).\DIRECTORY_SEPARATOR.'Fixtures'.\DIRECTORY_SEPARATOR;
         $this->assertContains((string) new FileResource($fixturesDir.'yaml'.\DIRECTORY_SEPARATOR.'services_prototype.yml'), $resources);
@@ -1022,6 +1036,18 @@ class YamlFileLoaderTest extends TestCase
         $this->assertCount(5, $container->getDefinitions());
     }
 
+    public function testAnonymousServicesInWhenEnvDoNotConflict()
+    {
+        $container = new ContainerBuilder();
+        $loader = new YamlFileLoader($container, new FileLocator(self::$fixturesPath.'/yaml'), 'some-env');
+        $loader->load('anonymous_services_when_env.yml');
+
+        foreach (['foo' => 'default', 'baz' => 'some-env'] as $id => $expected) {
+            $anonymous = $container->getDefinition((string) $container->getDefinition($id)->getArgument(0));
+            $this->assertSame([$expected], $anonymous->getArguments());
+        }
+    }
+
     public function testAnonymousServicesInInstanceof()
     {
         $container = new ContainerBuilder();
@@ -1141,7 +1167,7 @@ class YamlFileLoaderTest extends TestCase
             '$quz' => 'quz',
             '$factory' => 'factory',
             'iterable $baz' => new TaggedIteratorArgument('bar'),
-        ], array_map(static fn (BoundArgument $v) => $v->getValues()[0], $definition->getBindings()));
+        ], \array_map(static fn (BoundArgument $v) => $v->getValues()[0], $definition->getBindings()));
         $this->assertEquals([
             'quz',
             null,
@@ -1159,7 +1185,7 @@ class YamlFileLoaderTest extends TestCase
             'NonExistent' => null,
             '$quz' => 'quz',
             '$factory' => 'factory',
-        ], array_map(static fn (BoundArgument $v) => $v->getValues()[0], $definition->getBindings()));
+        ], \array_map(static fn (BoundArgument $v) => $v->getValues()[0], $definition->getBindings()));
     }
 
     public function testProcessNotExistingActionParam()
@@ -1637,8 +1663,8 @@ class YamlFileLoaderTest extends TestCase
     {
         return match (true) {
             $value instanceof TaggedValue => self::toJsonData($value->getValue()),
-            $value instanceof \stdClass => (object) array_map(self::toJsonData(...), (array) $value),
-            \is_array($value) => array_map(self::toJsonData(...), $value),
+            $value instanceof \stdClass => (object) \array_map(self::toJsonData(...), (array) $value),
+            \is_array($value) => \array_map(self::toJsonData(...), $value),
             default => $value,
         };
     }

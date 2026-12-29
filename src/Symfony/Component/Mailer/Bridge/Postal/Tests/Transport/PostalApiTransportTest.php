@@ -16,6 +16,7 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\JsonMockResponse;
 use Symfony\Component\Mailer\Bridge\Postal\Transport\PostalApiTransport;
+use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mailer\Exception\HttpTransportException;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\Email;
@@ -86,6 +87,16 @@ class PostalApiTransportTest extends TestCase
         $this->assertSame('foobar', $message->getMessageId());
     }
 
+    public function testSendThrowsWhenPostalReportsAnErrorInTheBody()
+    {
+        $client = new MockHttpClient(new JsonMockResponse(['status' => 'error', 'data' => ['message' => 'No recipients']]));
+        $transport = new PostalApiTransport('TOKEN', 'postal.localhost', $client);
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('No recipients');
+        $transport->send((new Email())->from('foo@example.com')->to('bar@example.com')->text('Hello'));
+    }
+
     public function testSendThrowsForErrorResponse()
     {
         $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse(['message' => 'i\'m a teapot'], [
@@ -102,5 +113,35 @@ class PostalApiTransportTest extends TestCase
         $this->expectException(HttpTransportException::class);
         $this->expectExceptionMessage('Unable to send an email: i\'m a teapot (code 418).');
         $transport->send($mail);
+    }
+
+    public function testSendThrowsForErrorResponseWithoutMessage()
+    {
+        $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse(['error' => 'Internal Server Error'], [
+            'http_code' => 500,
+        ]));
+        $transport = new PostalApiTransport('TOKEN', 'postal.localhost', $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('saif.gmati@symfony.com', 'Saif Eddin'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->text('Hello There!');
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Unable to send an email: {"error":"Internal Server Error"} (code 500).');
+        $transport->send($mail);
+    }
+
+    public function testBodiesEqualToZero()
+    {
+        $email = (new Email())->from('foo@example.com')->to('bar@example.com')->text('0')->html('0');
+        $envelope = new Envelope(new Address('foo@example.com'), [new Address('bar@example.com')]);
+
+        $method = new \ReflectionMethod(PostalApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new PostalApiTransport('TOKEN', 'postal.localhost'), $email, $envelope);
+
+        $this->assertSame('0', $payload['plain_body'] ?? null);
+        $this->assertSame('0', $payload['html_body'] ?? null);
     }
 }

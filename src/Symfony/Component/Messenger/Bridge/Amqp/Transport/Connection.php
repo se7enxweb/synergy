@@ -126,6 +126,10 @@ class Connection
             throw new LogicException(\sprintf('You cannot use the "%s" as the "amqp" extension is not installed.', __CLASS__));
         }
 
+        if (0 > (float) ($connectionOptions['confirm_timeout'] ?? 0)) {
+            throw new InvalidArgumentException('Option "confirm_timeout" of the AMQP Messenger transport must be greater than or equal to zero.');
+        }
+
         if (isset($connectionOptions['user'])) {
             $connectionOptions['login'] ??= $connectionOptions['user'];
             unset($connectionOptions['user']);
@@ -293,7 +297,7 @@ class Connection
             $amqpOptions['delay']['granularity'] = $granularity;
         }
 
-        $queuesOptions = array_map(static function ($queueOptions) {
+        $queuesOptions = \array_map(static function ($queueOptions) {
             if (!\is_array($queueOptions)) {
                 $queueOptions = [];
             }
@@ -455,7 +459,7 @@ class Connection
      */
     public function countMessagesInQueues(): int
     {
-        return array_sum(array_map(fn ($queueName) => $this->queue($queueName)->declareQueue(), $this->getQueueNames()));
+        return array_sum(\array_map(fn ($queueName) => $this->queue($queueName)->declareQueue(), $this->getQueueNames()));
     }
 
     /**
@@ -475,7 +479,8 @@ class Connection
             $delay = (int) (ceil($delay / $granularity) * $granularity);
         }
 
-        $this->setupDelay($delay, $routingKey, $isRetryAttempt);
+        $delayQueueName = $this->getRoutingKeyForDelay($delay, $routingKey, $isRetryAttempt);
+        $this->setupDelay($delay, $routingKey, $isRetryAttempt, $delayQueueName);
 
         // an expiration shorter than the delay would release the message early, and the delay queue removes the expiration when it releases the message
         if (isset($amqpStamp?->getAttributes()['expiration'])) {
@@ -485,7 +490,7 @@ class Connection
         $this->publishOnExchange(
             $this->getDelayExchange(),
             $body,
-            $this->getRoutingKeyForDelay($delay, $routingKey, $isRetryAttempt),
+            $delayQueueName,
             $headers,
             $amqpStamp
         );
@@ -510,15 +515,15 @@ class Connection
         ++$this->publishSeqNo;
     }
 
-    private function setupDelay(int $delay, ?string $routingKey, bool $isRetryAttempt): void
+    private function setupDelay(int $delay, ?string $routingKey, bool $isRetryAttempt, string $delayQueueName): void
     {
         if ($this->autoSetupDelayExchange) {
             $this->setupDelayExchange();
         }
 
-        $queue = $this->createDelayQueue($delay, $routingKey, $isRetryAttempt);
+        $queue = $this->createDelayQueue($delay, $routingKey, $isRetryAttempt, $delayQueueName);
         $queue->declareQueue(); // the delay queue always need to be declared because the name is dynamic and cannot be declared in advance
-        $queue->bind($this->connectionOptions['delay']['exchange_name'], $this->getRoutingKeyForDelay($delay, $routingKey, $isRetryAttempt));
+        $queue->bind($this->connectionOptions['delay']['exchange_name'], $delayQueueName);
     }
 
     private function getDelayExchange(): \AMQPExchange
@@ -542,10 +547,10 @@ class Connection
      * which is the original exchange, resulting on it being put back into
      * the original queue.
      */
-    private function createDelayQueue(int $delay, ?string $routingKey, bool $isRetryAttempt): \AMQPQueue
+    private function createDelayQueue(int $delay, ?string $routingKey, bool $isRetryAttempt, string $delayQueueName): \AMQPQueue
     {
         $queue = $this->amqpFactory->createQueue($this->publishChannel());
-        $queue->setName($this->getRoutingKeyForDelay($delay, $routingKey, $isRetryAttempt));
+        $queue->setName($delayQueueName);
         $queue->setFlags(\AMQP_DURABLE);
         $queueExpirationBase = ($this->connectionOptions['delay']['daily_delay_queues'] ?? false) ? 24 * 60 * 60 * 1000 : 0;
         $queue->setArguments(array_merge([

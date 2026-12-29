@@ -27,6 +27,7 @@ use Symfony\Component\Lock\SharedLockStoreInterface;
 class PostgreSqlStore implements BlockingSharedLockStoreInterface, BlockingStoreInterface
 {
     private \PDO $conn;
+    private int $connCheckedAt = 0;
     private string $dsn;
     private ?string $username = null;
     private ?string $password = null;
@@ -174,7 +175,7 @@ class PostgreSqlStore implements BlockingSharedLockStoreInterface, BlockingStore
 
     public function exists(Key $key): bool
     {
-        $sql = "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid=:key AND pid=pg_backend_pid()";
+        $sql = "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objsubid=1 AND ((classid::bigint << 32) | objid::bigint)=:key AND pid=pg_backend_pid()";
         $stmt = $this->getConnection()->prepare($sql);
 
         $stmt->bindValue(':key', $this->getHashedKey($key));
@@ -264,12 +265,12 @@ class PostgreSqlStore implements BlockingSharedLockStoreInterface, BlockingStore
     private function unlock(Key $key): void
     {
         while (true) {
-            $sql = "SELECT pg_advisory_unlock(objid::bigint) FROM pg_locks WHERE locktype='advisory' AND mode='ExclusiveLock' AND objid=:key AND pid=pg_backend_pid()";
+            $sql = "SELECT pg_advisory_unlock(((classid::bigint << 32) | objid::bigint)) FROM pg_locks WHERE locktype='advisory' AND mode='ExclusiveLock' AND objsubid=1 AND ((classid::bigint << 32) | objid::bigint)=:key AND pid=pg_backend_pid()";
             $stmt = $this->getConnection()->prepare($sql);
             $stmt->bindValue(':key', $this->getHashedKey($key));
-            $result = $stmt->execute();
+            $stmt->execute();
 
-            if (0 === $stmt->rowCount()) {
+            if (true !== $stmt->fetchColumn()) {
                 break;
             }
         }
@@ -278,12 +279,12 @@ class PostgreSqlStore implements BlockingSharedLockStoreInterface, BlockingStore
     private function unlockShared(Key $key): void
     {
         while (true) {
-            $sql = "SELECT pg_advisory_unlock_shared(objid::bigint) FROM pg_locks WHERE locktype='advisory' AND mode='ShareLock' AND objid=:key AND pid=pg_backend_pid()";
+            $sql = "SELECT pg_advisory_unlock_shared(((classid::bigint << 32) | objid::bigint)) FROM pg_locks WHERE locktype='advisory' AND mode='ShareLock' AND objsubid=1 AND ((classid::bigint << 32) | objid::bigint)=:key AND pid=pg_backend_pid()";
             $stmt = $this->getConnection()->prepare($sql);
             $stmt->bindValue(':key', $this->getHashedKey($key));
-            $result = $stmt->execute();
+            $stmt->execute();
 
-            if (0 === $stmt->rowCount()) {
+            if (true !== $stmt->fetchColumn()) {
                 break;
             }
         }
@@ -291,9 +292,24 @@ class PostgreSqlStore implements BlockingSharedLockStoreInterface, BlockingStore
 
     private function getConnection(): \PDO
     {
+        // The server can end the connection of a long-running process, so check the one that was opened here at most once per second
+        if (isset($this->conn, $this->dsn) && $this->connCheckedAt < $now = time()) {
+            $this->connCheckedAt = $now;
+
+            try {
+                @$this->conn->query('SELECT 1');
+            } catch (\PDOException $e) {
+                unset($this->conn);
+
+                // The locks held by this process are lost too, so the caller has to know
+                throw $e;
+            }
+        }
+
         if (!isset($this->conn)) {
             $this->conn = new \PDO($this->dsn, $this->username, $this->password, $this->connectionOptions);
             $this->conn->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+            $this->connCheckedAt = time();
 
             $this->checkDriver();
         }
@@ -308,16 +324,16 @@ class PostgreSqlStore implements BlockingSharedLockStoreInterface, BlockingStore
         }
     }
 
-    private function getInternalStore(): SharedLockStoreInterface
+    private function getInternalStore(?\PDO $conn = null): SharedLockStoreInterface
     {
         static $storeRegistry = new \WeakMap();
 
-        return $storeRegistry[$this->getConnection()] ??= new InMemoryStore();
+        return $storeRegistry[$conn ?? $this->getConnection()] ??= new InMemoryStore();
     }
 
     private function hasAcquiredLocks(): bool
     {
         // the in-memory store tracks the locks acquired on the connection, and it equals a new instance when it holds none
-        return $this->getInternalStore() != new InMemoryStore();
+        return $this->getInternalStore($this->conn) != new InMemoryStore();
     }
 }

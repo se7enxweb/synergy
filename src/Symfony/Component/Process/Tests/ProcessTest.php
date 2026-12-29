@@ -14,6 +14,7 @@ namespace Symfony\Component\Process\Tests;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Exception\InvalidArgumentException;
 use Symfony\Component\Process\Exception\LogicException;
@@ -95,6 +96,32 @@ class ProcessTest extends TestCase
         $this->assertEquals(\E_USER_NOTICE, $actualError['type']);
     }
 
+    public function testPipesWithHighFileDescriptors()
+    {
+        if ('\\' === \DIRECTORY_SEPARATOR) {
+            $this->markTestSkipped('This test requires Unix pipes.');
+        }
+
+        $files = [];
+        for ($i = 0; $i < 1100; ++$i) {
+            if (false === $file = @fopen('/dev/null', 'r')) {
+                unset($files);
+                $this->markTestSkipped('The open file limit is too low to allocate high file descriptors.');
+            }
+            $files[] = $file;
+        }
+
+        // Leave room for proc_open() to create the pipes above the select limit.
+        array_splice($files, 1024);
+
+        $input = str_repeat('hello', 30000);
+        $process = new Process([self::$phpBin, '-r', 'stream_copy_to_stream(STDIN, STDOUT); fwrite(STDERR, str_repeat("e", 131072));'], null, null, $input, 3);
+
+        $this->assertSame(0, $process->run());
+        $this->assertSame($input, $process->getOutput());
+        $this->assertSame(str_repeat('e', 131072), $process->getErrorOutput());
+    }
+
     public function testNegativeTimeoutFromConstructor()
     {
         $this->expectException(InvalidArgumentException::class);
@@ -166,6 +193,72 @@ class ProcessTest extends TestCase
         $p = $this->getProcess('echo foo');
         $p->start();
         $this->assertFalse($p->waitUntil(static fn () => false));
+    }
+
+    public function testWaitWithCallbackDoesNotRestartIterationAfterTermination()
+    {
+        $p = $this->getProcessForCode('exit(0);');
+        $p->run();
+
+        $this->assertSame(0, $p->wait(static function () {}));
+
+        $iterations = 0;
+        foreach ($p->getIterator(Process::ITER_NON_BLOCKING) as $chunk) {
+            $this->assertLessThan(10, ++$iterations, 'The iterator should end once the process is terminated.');
+        }
+    }
+
+    public function testWaitCallbackReceivesPendingOutput()
+    {
+        $marker = tempnam(sys_get_temp_dir(), 'sf_process_');
+        $p = $this->getProcessForCode('while (file_exists(getenv("MARKER"))) { clearstatcache(); usleep(1000); } echo "ready"; touch(getenv("MARKER"));', null, ['MARKER' => $marker]);
+        $p->start();
+        unlink($marker);
+
+        $limit = microtime(true) + 30;
+        while (!is_file($marker) && microtime(true) < $limit) {
+            usleep(10000);
+        }
+        $this->assertFileExists($marker);
+
+        $output = '';
+        $p->wait(static function (string $type, string $data) use (&$output) {
+            $output .= $data;
+        });
+        unlink($marker);
+
+        $this->assertSame('ready', $output);
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testCallbackReceivesOutputReadByStartOnce(bool $startWithCallback)
+    {
+        $marker = tempnam(sys_get_temp_dir(), 'sf_process_');
+        unlink($marker);
+
+        // start() launches the process, iterates over the input, then reads the output: have some output written in between
+        $input = (static function () use ($marker) {
+            yield '';
+
+            $limit = microtime(true) + 30;
+            while (!is_file($marker) && microtime(true) < $limit) {
+                usleep(10000);
+            }
+        })();
+
+        $output = '';
+        $callback = static function (string $type, string $data) use (&$output) {
+            $output .= $data;
+        };
+
+        $p = $this->getProcessForCode('echo "ready"; touch(getenv("MARKER"));', null, ['MARKER' => $marker], $input);
+        $p->start($startWithCallback ? $callback : null);
+        $this->assertFileExists($marker);
+        $p->wait($callback);
+        unlink($marker);
+
+        $this->assertSame('ready', $output);
     }
 
     public function testWaitUntilSeesOutputWrittenBeforeItIsCalled()
@@ -612,6 +705,31 @@ class ProcessTest extends TestCase
             ['getOutput', 'getIncrementalOutput', 'php://stdout'],
             ['getErrorOutput', 'getIncrementalErrorOutput', 'php://stderr'],
         ];
+    }
+
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    #[TestWith(['STDOUT'])]
+    #[TestWith(['STDERR'])]
+    public function testIncompleteOutputIsReported(string $stream)
+    {
+        pcntl_signal(\SIGXFSZ, \SIG_IGN);
+        if (!posix_setrlimit(\POSIX_RLIMIT_FSIZE, 65536, 65536)) {
+            $this->markTestSkipped('Cannot limit the size of files.');
+        }
+
+        $process = $this->getProcessForCode('fwrite('.$stream.', str_repeat("a", 3 * 1024 * 1024));');
+        try {
+            $process->run();
+            $this->fail('The incomplete write should have failed.');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('Unable to write process output', $e->getMessage());
+        }
+
+        $process->stop(0);
+        $this->assertFalse($process->isRunning());
     }
 
     public function testGetOutput()
@@ -1213,14 +1331,16 @@ class ProcessTest extends TestCase
     public function testIdleTimeoutNotExceededWhenOutputIsSent()
     {
         $process = $this->getProcessForCode('while (true) {echo \'foo \'; usleep(1000);}');
-        $process->setTimeout(1);
         $process->start();
 
         while (!str_contains($process->getOutput(), 'foo')) {
             usleep(1000);
         }
 
-        $process->setIdleTimeout(0.5);
+        // the general timeout ends just after the idle one, so that only a stall that starts in between can exceed the latter
+        $timeout = $process->getLastOutputTime() - $process->getStartTime() + 1.1;
+        $process->setTimeout($timeout);
+        $process->setIdleTimeout(1);
 
         try {
             $process->wait();
@@ -1228,7 +1348,7 @@ class ProcessTest extends TestCase
         } catch (ProcessTimedOutException $e) {
             $this->assertTrue($e->isGeneralTimeout(), 'A general timeout is expected.');
             $this->assertFalse($e->isIdleTimeout(), 'No idle timeout is expected.');
-            $this->assertEquals(1, $e->getExceededTimeout());
+            $this->assertEquals($timeout, $e->getExceededTimeout());
         }
     }
 
@@ -1521,6 +1641,28 @@ class ProcessTest extends TestCase
         $this->assertTrue(true, 'A call to signal() is not expected to cause wait() to throw a RuntimeException');
     }
 
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    public function testWaitDoesNotThrowWhenTheProcessDiesFromAnEarlierSignal()
+    {
+        if (self::$sigchild) {
+            $this->markTestSkipped('PHP is compiled with --enable-sigchild.');
+        }
+
+        $input = new InputStream();
+        $process = $this->getProcessForCode('pcntl_sigprocmask(SIG_BLOCK, [SIGUSR2]); pcntl_signal(SIGUSR1, SIG_IGN); echo "ready"; fgets(STDIN); pcntl_sigprocmask(SIG_UNBLOCK, [SIGUSR2]); sleep(34);');
+        $process->setInput($input);
+        $process->start();
+        $process->waitUntil(static fn ($type, $output) => str_contains($output, 'ready'));
+
+        $process->signal(\SIGUSR2);
+        $process->signal(\SIGUSR1);
+        $input->write("\n");
+        $process->wait();
+
+        $this->assertSame(\SIGUSR2, $process->getTermSignal());
+    }
+
     public static function responsesCodeProvider()
     {
         return [
@@ -1592,6 +1734,49 @@ class ProcessTest extends TestCase
         $this->assertSame('pingpong', $process->getOutput());
     }
 
+    public function testIteratorStreamIsNotReopenedAfterPartialWrites()
+    {
+        $input = new class([str_repeat('12345678', 262144)]) extends \ArrayIterator {
+            public function current(): mixed
+            {
+                $stream = fopen('php://memory', 'w+');
+                fwrite($stream, parent::current());
+                rewind($stream);
+
+                return $stream;
+            }
+        };
+
+        // Stop after one extra byte so reopening the stream cannot feed the child indefinitely.
+        $process = $this->getProcessForCode('echo strlen(stream_get_contents(STDIN, 2097153));', null, null, $input);
+        $process->mustRun();
+
+        $this->assertSame('2097152', $process->getOutput());
+    }
+
+    public function testCheckingProcessStatusWhileReadingInputDoesNotSkipOrRepeatChunks()
+    {
+        $input = new class(['a', 'b', 'c']) extends \ArrayIterator {
+            public ?Process $process = null;
+
+            public function current(): mixed
+            {
+                $value = parent::current();
+                if ($process = $this->process) {
+                    $this->process = null;
+                    $process->isRunning();
+                }
+
+                return $value;
+            }
+        };
+        $process = $this->getProcessForCode('stream_copy_to_stream(STDIN, STDOUT);', null, null, $input);
+        $input->process = $process;
+        $process->mustRun();
+
+        $this->assertSame('abc', $process->getOutput());
+    }
+
     public function testIteratorInputDoesNotWaitForOutput()
     {
         $writes = [];
@@ -1614,6 +1799,48 @@ class ProcessTest extends TestCase
             }
         }
         $this->assertLessThan(4, $waits);
+    }
+
+    public function testInputReadFailureIsNotTreatedAsEndOfInput()
+    {
+        $stream = fopen('php://temp', 'w+');
+        fwrite($stream, 'data');
+        rewind($stream);
+        $filter = new class extends \php_user_filter {
+            public function filter($in, $out, &$consumed, bool $closing): int
+            {
+                while ($bucket = stream_bucket_make_writeable($in)) {
+                    $consumed += $bucket->datalen;
+                }
+
+                return \PSFS_ERR_FATAL;
+            }
+        };
+        stream_filter_register('process.read.failure', $filter::class);
+        stream_filter_append($stream, 'process.read.failure', \STREAM_FILTER_READ);
+
+        $process = $this->getProcessForCode('stream_get_contents(STDIN);', null, null, $stream);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Failed to read the process input stream.');
+        $process->run();
+    }
+
+    public function testUnreadableInputDoesNotPreventRunningTheProcess()
+    {
+        $file = tempnam(sys_get_temp_dir(), 'sf_process_');
+        $stream = fopen($file, 'w');
+
+        set_error_handler(static fn () => true, \E_NOTICE);
+        try {
+            $process = $this->getProcessForCode('echo "done";', null, null, $stream);
+            $process->run();
+        } finally {
+            restore_error_handler();
+            fclose($stream);
+            unlink($file);
+        }
+
+        $this->assertSame('done', $process->getOutput());
     }
 
     public function testSimpleInputStream()
@@ -1682,6 +1909,50 @@ class ProcessTest extends TestCase
         $this->assertSame('pingpong', $process->getOutput());
     }
 
+    public function testInputStreamClosedBeforeTheProcessStarts()
+    {
+        $input = new InputStream();
+        $input->write('ping');
+        $input->write('pong');
+        $input->close();
+
+        $process = $this->getProcessForCode('stream_copy_to_stream(STDIN, STDOUT);', null, null, $input, 10);
+        $process->run();
+
+        $this->assertSame('pingpong', $process->getOutput());
+    }
+
+    public function testInputStreamCanFeedAnotherProcess()
+    {
+        $input = new InputStream();
+
+        foreach (['ping', 'pong'] as $data) {
+            $process = $this->getProcessForCode('stream_copy_to_stream(STDIN, STDOUT);', null, null, $input, 10);
+            $process->start();
+            $input->write($data);
+            $input->close();
+            $process->wait();
+
+            $this->assertSame($data, $process->getOutput());
+        }
+    }
+
+    public function testProcessExitsDuringInputCallback()
+    {
+        $input = new InputStream();
+        $process = $this->getProcessForCode('echo "done";', null, null, $input);
+        $input->write('ping');
+        $input->onEmpty(static function () use ($process) {
+            while ($process->isRunning()) {
+                usleep(1000);
+            }
+        });
+
+        $process->mustRun();
+
+        $this->assertSame('done', $process->getOutput());
+    }
+
     public function testInputStreamOnEmpty()
     {
         $i = 0;
@@ -1717,8 +1988,10 @@ class ProcessTest extends TestCase
 
         $process = $this->getProcessForCode('echo fread(STDIN, 4); fread(STDIN, 1);');
         $process->setInput($input);
-        $process->setTimeout(0.5);
         $process->start();
+        $process->waitUntil(static fn () => true);
+        // Don't count the time that the child took to start
+        $process->setTimeout(microtime(true) - $process->getStartTime() + 0.5);
 
         try {
             $process->wait();
@@ -1735,6 +2008,17 @@ class ProcessTest extends TestCase
         yield 'empty generator' => [static fn () => yield from []];
         yield 'empty string' => [static fn () => ''];
         yield 'null' => [static fn () => null];
+    }
+
+    public function testReadingBothOutputsDoesNotConsumeTheIterator()
+    {
+        $process = $this->getProcessForCode('echo "result"; fwrite(STDERR, "warning");');
+        $process->run();
+
+        $this->assertSame('result', $process->getOutput());
+        $this->assertSame('warning', $process->getErrorOutput());
+        $this->assertSame([Process::OUT => 'result', Process::ERR => 'warning'], iterator_to_array($process));
+        $this->assertSame([], iterator_to_array($process));
     }
 
     public function testIteratorOutput()
@@ -2217,6 +2501,33 @@ class ProcessTest extends TestCase
 
     #[RequiresPhpExtension('pcntl')]
     #[RequiresPhpExtension('posix')]
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testOutputAfterSignalInterruptsWait(bool $stop)
+    {
+        $process = $this->getProcessForCode(\sprintf('usleep(100000); posix_kill(%d, SIGUSR1); usleep(500000); echo "done";', getmypid()));
+        $previousSignalHandler = pcntl_signal_get_handler(\SIGUSR1);
+        $previousAsync = pcntl_async_signals(true);
+        $signaled = false;
+        pcntl_signal(\SIGUSR1, static function () use ($process, $stop, &$signaled) {
+            $signaled = true;
+            if ($stop) {
+                $process->stop(0);
+            }
+        });
+
+        try {
+            $process->run();
+            $this->assertTrue($signaled);
+            $this->assertSame($stop ? '' : 'done', $process->getOutput());
+        } finally {
+            pcntl_async_signals($previousAsync);
+            pcntl_signal(\SIGUSR1, $previousSignalHandler);
+        }
+    }
+
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
     public function testErrorHandlerIsRestoredWhenWaitIsInterruptedByException()
     {
         $process = $this->getProcessForCode(\sprintf('usleep(100000); posix_kill(%d, SIGUSR1); sleep(5);', getmypid()));
@@ -2253,6 +2564,15 @@ class ProcessTest extends TestCase
         $process = $this->getProcess(['where']);
 
         $this->assertSame('C:\\Windows\\system32\\where.EXE', $process->getCommandLine());
+    }
+
+    public function testDestructUnstartedProcessWithCreateNewConsole()
+    {
+        $process = new Process([self::$phpBin, '-r', 'echo "ok";']);
+        $process->setOptions(['create_new_console' => true]);
+        unset($process);
+
+        $this->addToAssertionCount(1);
     }
 
     private function getProcess(string|array $commandline, ?string $cwd = null, ?array $env = null, mixed $input = null, ?int $timeout = 60): Process

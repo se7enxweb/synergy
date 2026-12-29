@@ -13,6 +13,7 @@ namespace Symfony\Component\Lock\Tests\Store;
 
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception as DBALException;
 use Doctrine\DBAL\Schema\DefaultSchemaManagerFactory;
@@ -70,6 +71,37 @@ class DoctrineDbalPostgreSqlStoreTest extends AbstractStoreTestCase
         yield [self::getDbalConnection('sqlite:///tmp/foo.db')];
     }
 
+    #[\PHPUnit\Framework\Attributes\TestWith([false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([true])]
+    public function testDeleteLeavesTransactionLockOnTheSameKey(bool $shared)
+    {
+        $conn = $this->createPostgreSqlConnection();
+        $store = new DoctrineDbalPostgreSqlStore($conn);
+        $key = new Key(__METHOD__);
+        $conn->beginTransaction();
+        try {
+            $conn->executeStatement('SELECT pg_advisory_xact_lock'.($shared ? '_shared' : '').'('.crc32((string) $key).')');
+            $shared ? $store->saveRead($key) : $store->save($key);
+            $store->delete($key);
+            $this->assertFalse($store->exists($key));
+        } finally {
+            $conn->rollBack();
+        }
+    }
+
+    public function testDifferentAdvisoryKeyWithSameLowBitsDoesNotKeepLockAlive()
+    {
+        $conn = $this->createPostgreSqlConnection();
+        $store = new DoctrineDbalPostgreSqlStore($conn);
+        $key = new Key(__METHOD__);
+        $store->save($key);
+
+        $conn->executeStatement('SELECT pg_advisory_unlock_all()');
+        $conn->executeStatement('SELECT pg_advisory_lock(4294967296 + '.crc32((string) $key).')');
+
+        $this->assertFalse($store->exists($key));
+    }
+
     public function testSaveAfterConflict()
     {
         $store1 = $this->getStore();
@@ -94,6 +126,28 @@ class DoctrineDbalPostgreSqlStoreTest extends AbstractStoreTestCase
 
         $store2->save($key);
         $this->assertTrue($store2->exists($key));
+    }
+
+    public function testLockIsHeldOnThePrimaryServer()
+    {
+        $primary = $this->createPostgreSqlConnection();
+        $conn = DriverManager::getConnection([
+            'wrapperClass' => PrimaryReadReplicaConnection::class,
+            'driver' => 'pdo_pgsql',
+            'primary' => $primary->getParams(),
+            'replica' => [$primary->getParams()],
+        ], $primary->getConfiguration());
+        $store = new DoctrineDbalPostgreSqlStore($conn);
+
+        $key = new Key(__METHOD__);
+        $store->save($key);
+        $this->assertTrue($conn->isConnectedToPrimary());
+
+        $conn->executeStatement('SELECT 1');
+        $this->assertTrue($store->exists($key));
+
+        $store->delete($key);
+        $this->assertFalse($store->exists($key));
     }
 
     public function testInternalStoreIsFreedWithTheConnection()

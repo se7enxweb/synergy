@@ -31,12 +31,12 @@ Synergy replaces it.
 
 Requirements: PHP >=8.4.1; CI tests PHP 8.4, 8.5 and 8.6.
 
-Maintained lines
-----------------
+Lines with regular releases
+---------------------------
 
 | Line | Branch | PHP | Status |
 | ---- | ------ | --- | ------ |
-| Synergy 8.3 | `8.3` | 8.4 to 8.6 | maintained, follows Symfony 8.3 |
+| Synergy 8.3 | `8.3` | 8.4 to 8.6 | in development, follows Symfony 8.3; no release yet, install it as `8.3.x-dev` |
 | Synergy 8.2 | `8.2` | 8.4 to 8.6 | maintained, follows Symfony 8.2 |
 | Synergy 8.1 | `8.1` | 8.4 to 8.6 | maintained, follows Symfony 8.1 |
 | Synergy 8.0 | `8.0` | 8.4 to 8.6 | maintained, follows Symfony 8.0 |
@@ -45,8 +45,8 @@ Maintained lines
 | Synergy 5.4 LTS | `5.4` | 7.2.5 to 8.5 | maintained by 7x, security fixes backported |
 | Synergy 3.4 LTS | `3.4` | 5.5.9 and newer (CI: 8.0 to 8.4) | maintained by 7x, security fixes backported; under Exponential 6 and the Exponential Platform 2.5 |
 
-The other branches of this repository (2.0 to 2.8, 3.0 to 3.3, 4.x, 5.0 to 5.3, 6.0 to 6.3, 7.0 to 7.3) are
-archived: they are kept for history and receive no changes.
+The other branches of this repository (2.0 to 2.8, 3.0 to 3.3, 4.x, 5.0 to 5.3, 6.0 to 6.3, 7.0 to 7.3) hold the
+earlier lines of the framework.
 
 Security
 --------

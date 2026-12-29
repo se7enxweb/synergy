@@ -68,7 +68,7 @@ final class ScalewayApiTransport extends AbstractApiTransport
         }
 
         if (200 !== $statusCode) {
-            throw new HttpTransportException('Unable to send an email: '.$result['message'].\sprintf(' (code %d).', $statusCode), $response);
+            throw new HttpTransportException('Unable to send an email: '.($result['message'] ?? $response->getContent(false)).\sprintf(' (code %d).', $statusCode), $response);
         }
 
         $sentMessage->setMessageId($result['emails'][0]['message_id']);
@@ -90,10 +90,10 @@ final class ScalewayApiTransport extends AbstractApiTransport
         if ($emails = $email->getBcc()) {
             $payload['bcc'] = $this->formatAddresses($emails);
         }
-        if ($email->getTextBody()) {
+        if ('' !== ($email->getTextBody() ?? '')) {
             $payload['text'] = $email->getTextBody();
         }
-        if ($email->getHtmlBody()) {
+        if ('' !== ($email->getHtmlBody() ?? '')) {
             $payload['html'] = $email->getHtmlBody();
         }
         if ($attachments = $this->prepareAttachments($email)) {
@@ -144,7 +144,7 @@ final class ScalewayApiTransport extends AbstractApiTransport
     {
         $array = ['email' => $address->getAddress()];
 
-        if ($address->getName()) {
+        if ('' !== $address->getName()) {
             $array['name'] = $address->getName();
         }
 
@@ -153,7 +153,7 @@ final class ScalewayApiTransport extends AbstractApiTransport
 
     protected function formatAddresses(array $addresses): array
     {
-        return array_map(fn (Address $address) => $this->formatAddress($address), $addresses);
+        return \array_map(fn (Address $address) => $this->formatAddress($address), $addresses);
     }
 
     private function getEndpoint(): ?string

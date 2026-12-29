@@ -47,7 +47,7 @@ class PropertyPathBuilder
         }
 
         for (; $offset < $end; ++$offset) {
-            $this->elements[] = $path->getElement($offset);
+            $this->elements[] = $this->getElement($path, $offset);
             $this->isIndex[] = $path->isIndex($offset);
         }
     }
@@ -111,7 +111,7 @@ class PropertyPathBuilder
         $this->resize($offset, $length, $pathLength);
 
         for ($i = 0; $i < $pathLength; ++$i) {
-            $this->elements[$offset + $i] = $path->getElement($pathOffset + $i);
+            $this->elements[$offset + $i] = $this->getElement($path, $pathOffset + $i);
             $this->isIndex[$offset + $i] = $path->isIndex($pathOffset + $i);
         }
         ksort($this->elements);
@@ -148,6 +148,8 @@ class PropertyPathBuilder
 
         if (null !== $name) {
             $this->elements[$offset] = $name;
+        } elseif ($this->isIndex[$offset]) {
+            $this->elements[$offset] = self::escapeProperty($this->elements[$offset]);
         }
 
         $this->isIndex[$offset] = false;
@@ -189,6 +191,28 @@ class PropertyPathBuilder
         }
 
         return $string;
+    }
+
+    private function getElement(PropertyPathInterface $path, int $offset): string
+    {
+        $element = $path->getElement($offset);
+
+        if (!$path->isIndex($offset)) {
+            $element = self::escapeProperty($element);
+        }
+
+        return $element.($path->isNullSafe($offset) ? '?' : '');
+    }
+
+    private static function escapeProperty(string $element): string
+    {
+        $element = addcslashes($element, '.[');
+
+        if (str_ends_with($element, '\\')) {
+            $element .= '\\';
+        }
+
+        return $element;
     }
 
     /**

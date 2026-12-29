@@ -15,6 +15,7 @@ use Doctrine\Persistence\Proxy;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\IgnoreDeprecations;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\PropertyAccess\PropertyAccess;
 use Symfony\Component\PropertyAccess\PropertyPath;
@@ -1164,6 +1165,38 @@ class AbstractObjectNormalizerTest extends TestCase
         $this->assertEquals($leaf, $normalizer->denormalize($data, NestedRestrictedDiscriminatorLeafWithIgnoredType::class, null, $context));
     }
 
+    #[DataProvider('provideDiscriminatorAwareNormalizers')]
+    public function testDenormalizeWritesATypePropertyWithoutGroupsToNewObjectsOnly(AbstractObjectNormalizer $normalizer)
+    {
+        $context = [AbstractNormalizer::GROUPS => ['write'], AbstractNormalizer::ALLOW_EXTRA_ATTRIBUTES => false];
+
+        $object = $normalizer->denormalize(['type' => 'ungrouped_type', 'name' => 'foo'], RestrictedDiscriminatorBase::class, null, $context);
+
+        $this->assertInstanceOf(UngroupedTypeDiscriminatorChild::class, $object);
+        $this->assertSame('ungrouped_type', $object->getType());
+
+        $child = new UngroupedTypeDiscriminatorChild();
+        $object = $normalizer->denormalize(['type' => 'open', 'name' => 'foo'], RestrictedDiscriminatorBase::class, null, [AbstractNormalizer::OBJECT_TO_POPULATE => $child] + $context);
+
+        $this->assertSame($child, $object);
+        $this->assertSame('server', $object->getType());
+        $this->assertSame('foo', $object->getName());
+    }
+
+    #[DataProvider('provideDiscriminatorAwareNormalizers')]
+    public function testDenormalizeWritesAnAllowedTypePropertyToExistingObjects(AbstractObjectNormalizer $normalizer)
+    {
+        foreach ([[new UngroupedTypeDiscriminatorChild(), []], [new UngroupedTypeDiscriminatorChild(), ['*']], [new AdminTypeDiscriminatorChild(), ['write', 'admin']]] as [$child, $groups]) {
+            $object = $normalizer->denormalize(['type' => 'open', 'name' => 'foo'], RestrictedDiscriminatorBase::class, null, [
+                AbstractNormalizer::OBJECT_TO_POPULATE => $child,
+                AbstractNormalizer::GROUPS => $groups,
+            ]);
+
+            $this->assertSame('open', $object->getType());
+            $this->assertSame('foo', $object->getName());
+        }
+    }
+
     public static function provideDiscriminatorAwareNormalizers(): iterable
     {
         $classMetadataFactory = new ClassMetadataFactory(new AttributeLoader());
@@ -1527,7 +1560,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $this->assertInstanceOf(DummyWithIterableOfDtos::class, $result);
         $this->assertContainsOnlyInstancesOf(DummyDtoItem::class, $result->items);
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
     }
 
     public function testDenormalizeArrayObjectConstructorParameterDenormalizesItems()
@@ -1548,7 +1581,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $this->assertInstanceOf(DummyWithArrayObjectOfDtos::class, $result);
         $this->assertContainsOnlyInstancesOf(DummyDtoItem::class, $result->items);
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, $result->items->getArrayCopy()));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, $result->items->getArrayCopy()));
     }
 
     public function testDenormalizeCollectionOfObjectsIntoTheDeclaredCollectionClass()
@@ -1563,7 +1596,7 @@ class AbstractObjectNormalizerTest extends TestCase
         $this->assertInstanceOf(DummyWithDummyCollectionOfDtos::class, $result);
         $this->assertInstanceOf(DummyDtoCollection::class, $result->items);
         $this->assertContainsOnlyInstancesOf(DummyDtoItem::class, $result->items);
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->items)));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->items)));
     }
 
     public function testDenormalizeCollectionOfObjectsIntoAnInterfaceThroughADenormalizer()
@@ -1579,7 +1612,7 @@ class AbstractObjectNormalizerTest extends TestCase
         $this->assertInstanceOf(DummyWithDummyCollectionInterfaceOfDtos::class, $result);
         $this->assertInstanceOf(DummyDtoCollection::class, $result->items);
         $this->assertContainsOnlyInstancesOf(DummyDtoItem::class, $result->items);
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->items)));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->items)));
     }
 
     public function testDenormalizeCollectionOfObjectsLeavesTheArrayToAnArrayConstructorParameter()
@@ -1593,7 +1626,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $this->assertInstanceOf(DummyDtoCollection::class, $result->items);
         $this->assertContainsOnlyInstancesOf(DummyDtoItem::class, $result->items);
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->items)));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->items)));
     }
 
     public function testDenormalizeCollectionUnionLeavesTheArrayToAnArrayConstructorParameter()
@@ -1605,7 +1638,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $result = $serializer->denormalize(['items' => [['value' => 'foo'], ['value' => 'bar']]], DummyWithDummyCollectionUnionOfDtosAndArrayConstructor::class);
 
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
     }
 
     public function testDenormalizeCollectionUnionLeavesTheArrayToAnArrayProperty()
@@ -1617,7 +1650,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $result = $serializer->denormalize(['items' => [['value' => 'foo'], ['value' => 'bar']]], DummyWithDummyCollectionUnionOfDtosAndArrayProperty::class);
 
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
     }
 
     public function testDenormalizeCollectionOfObjectsLeavesTheArrayToANullableArrayConstructorParameter()
@@ -1630,7 +1663,7 @@ class AbstractObjectNormalizerTest extends TestCase
         $result = $serializer->denormalize(['items' => [['value' => 'foo'], ['value' => 'bar']]], DummyWithNullableDummyCollectionOfDtosAndNullableArrayConstructor::class);
 
         $this->assertInstanceOf(DummyDtoCollection::class, $result->items);
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->items)));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->items)));
 
         $result = $serializer->denormalize(['items' => null], DummyWithNullableDummyCollectionOfDtosAndNullableArrayConstructor::class);
 
@@ -1660,7 +1693,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $this->assertInstanceOf(DummyDtoCollection::class, $result->getItems());
         $this->assertContainsOnlyInstancesOf(DummyDtoItem::class, $result->getItems());
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->getItems())));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->getItems())));
     }
 
     public function testDenormalizeCollectionOfObjectsLeavesTheArrayToAnArraySetterOfGetSetMethodNormalizer()
@@ -1670,7 +1703,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $result = $serializer->denormalize(['items' => [['value' => 'foo'], ['value' => 'bar']]], DummyWithDummyCollectionOfDtosAndArraySetter::class);
 
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->getItems())));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, iterator_to_array($result->getItems())));
     }
 
     public function testDenormalizeCollectionOfObjectsLeavesTheArrayToAnArrayPropertyOfPropertyNormalizer()
@@ -1679,7 +1712,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $result = $serializer->denormalize(['items' => [['value' => 'foo'], ['value' => 'bar']]], DummyWithArrayPropertyOfDtosDocumentedAsArrayObject::class);
 
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
     }
 
     public function testDenormalizeCollectionOfObjectsLeavesTheArrayToAnUntypedProperty()
@@ -1688,7 +1721,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $result = $serializer->denormalize(['items' => [['value' => 'foo'], ['value' => 'bar']]], DummyWithUntypedDummyCollectionOfDtos::class);
 
-        $this->assertSame(['foo', 'bar'], array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
+        $this->assertSame(['foo', 'bar'], \array_map(static fn (DummyDtoItem $i) => $i->value, $result->items));
     }
 
     public function testDenormalizeCollectionOfObjectsDoesNotDelegateAbstractCollectionClasses()
@@ -1823,13 +1856,17 @@ class AbstractObjectNormalizerTest extends TestCase
 
             #[SerializedPath('[not_set?][nothing]')]
             public ?string $notSet;
+
+            #[SerializedPath('[not_set?][other?]')]
+            public ?string $other = 'default';
         };
 
         $test = $normalizer->denormalize($data, $obj::class);
         $this->assertSame('test', $test->foo);
         $this->assertFalse((new \ReflectionProperty($obj, 'bar'))->isInitialized($obj));
         $this->assertNull($test->nothing);
-        $this->assertFalse((new \ReflectionProperty($obj, 'notSet'))->isInitialized($obj));
+        $this->assertFalse((new \ReflectionProperty($obj, 'notSet'))->isInitialized($test));
+        $this->assertNull($test->other);
     }
 
     public function testSerializedPathsOfSeveralObjectsWithTheSameNormalizer()
@@ -1942,6 +1979,29 @@ class AbstractObjectNormalizerTest extends TestCase
         $this->assertSame(['a' => 'first'], $actual->strings);
     }
 
+    #[DataProvider('provideCollectionClasses')]
+    public function testDenormalizeEmptyCollectionDecodedFromXml(string $class)
+    {
+        $serializer = new Serializer([new ArrayDenormalizer(), new ObjectNormalizer(null, null, null, new PropertyInfoExtractor([], [new PhpDocExtractor(), new ReflectionExtractor()]))]);
+
+        $this->assertSame([], $serializer->denormalize(['children' => ''], $class, 'xml')->children);
+    }
+
+    public static function provideCollectionClasses(): iterable
+    {
+        yield 'strings' => [StringCollection::class];
+        yield 'objects' => [DummyCollection::class];
+        yield 'objects with a required constructor argument' => [DummyWithListOfChildren::class];
+    }
+
+    public function testEmptyCollectionRoundTripInXml()
+    {
+        $serializer = new Serializer([new ArrayDenormalizer(), new ObjectNormalizer(null, null, null, new PropertyInfoExtractor([], [new PhpDocExtractor(), new ReflectionExtractor()]))], [new XmlEncoder()]);
+        $object = new DummyWithListOfChildren([]);
+
+        $this->assertEquals($object, $serializer->deserialize($serializer->serialize($object, 'xml'), DummyWithListOfChildren::class, 'xml'));
+    }
+
     public function testDenormalizeUnionOfCollectionAndScalarDecodedFromXml()
     {
         $serializer = new Serializer([new ArrayDenormalizer(), new ObjectNormalizer(null, null, null, new PropertyInfoExtractor([], [new PhpDocExtractor(), new ReflectionExtractor()]))]);
@@ -2019,6 +2079,24 @@ class AbstractObjectNormalizerTest extends TestCase
         $xml = new XmlScalarDummy();
         $xml->value = '5';
         yield 'xml' => ['xml', '5', $xml, 'xml'];
+    }
+
+    #[TestWith(['nullable'])]
+    #[TestWith(['nullableDocBlock'])]
+    #[TestWith(['nullableXml'])]
+    public function testDenormalizeEmptyXmlElementIntoNullableObject(string $attribute)
+    {
+        $actual = $this->getDenormalizerForUnionsWithObjectType()->denormalize([$attribute => ''], DummyWithObjectOrScalarUnion::class, 'xml');
+
+        $this->assertNull($actual->$attribute);
+    }
+
+    public function testDenormalizeEmptyXmlElementIntoObject()
+    {
+        $actual = $this->getDenormalizerForUnionsWithObjectType()->denormalize(['int' => '', 'nullableXml' => '5'], DummyWithObjectOrScalarUnion::class, 'xml');
+
+        $this->assertEquals(new DummyChild(), $actual->int);
+        $this->assertSame('5', $actual->nullableXml->value);
     }
 
     #[DataProvider('provideScalarsMatchingNoTypeOfUnionWithObjectType')]
@@ -2283,9 +2361,7 @@ class AbstractObjectNormalizerTest extends TestCase
     #[DataProvider('provideNormalizersWritingOtherSpellingsOfName')]
     public function testCallbacksApplyToOtherSpellingsOfTheAttribute(AbstractObjectNormalizer $normalizer, array $keys)
     {
-        $context = [AbstractNormalizer::CALLBACKS => ['name' => static function (string $name): string {
-            return strtolower($name);
-        }]];
+        $context = [AbstractNormalizer::CALLBACKS => ['name' => static fn (string $name): string => strtolower($name)]];
 
         foreach ($keys as $key) {
             $customer = $normalizer->denormalize([$key => 'ALICE'], CustomerWithWriteGroups::class, null, $context);
@@ -2567,7 +2643,7 @@ class AbstractObjectNormalizerTest extends TestCase
             ]);
             $this->fail(\sprintf('A "%s" should have been thrown.', PartialDenormalizationException::class));
         } catch (PartialDenormalizationException $e) {
-            $this->assertSame(['ints[0]', 'ints[2]'], array_map(static fn (NotNormalizableValueException $e) => $e->getPath(), $e->getNotNormalizableValueErrors()));
+            $this->assertSame(['ints[0]', 'ints[2]'], \array_map(static fn (NotNormalizableValueException $e) => $e->getPath(), $e->getNotNormalizableValueErrors()));
             $this->assertSame([1 => 2], $e->getData()->ints);
         }
     }
@@ -2583,7 +2659,7 @@ class AbstractObjectNormalizerTest extends TestCase
             ]);
             $this->fail(\sprintf('A "%s" should have been thrown.', PartialDenormalizationException::class));
         } catch (PartialDenormalizationException $e) {
-            $this->assertSame(['ints[0]', 'ints[1]', 'ints[2]'], array_map(static fn (NotNormalizableValueException $e) => $e->getPath(), $e->getNotNormalizableValueErrors()));
+            $this->assertSame(['ints[0]', 'ints[1]', 'ints[2]'], \array_map(static fn (NotNormalizableValueException $e) => $e->getPath(), $e->getNotNormalizableValueErrors()));
         }
     }
 
@@ -2764,6 +2840,23 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $this->assertSame(50, $normalizer->denormalize(['foo' => 50], UnionIntFloatPropertyDummy::class, XmlEncoder::FORMAT)->foo);
         $this->assertSame(1.5, $normalizer->denormalize(['foo' => 1.5], UnionIntFloatPropertyDummy::class, XmlEncoder::FORMAT)->foo);
+    }
+
+    #[DataProvider('provideOutOfRangeIntegers')]
+    public function testRejectOutOfRangeInteger(string $format, string $value)
+    {
+        $normalizer = new AbstractObjectNormalizerWithMetadataAndPropertyTypeExtractors();
+
+        $this->expectException(NotNormalizableValueException::class);
+        $normalizer->denormalize(['foo' => $value], IntPropertyDummy::class, $format);
+    }
+
+    public static function provideOutOfRangeIntegers(): iterable
+    {
+        foreach ([XmlEncoder::FORMAT, CsvEncoder::FORMAT] as $format) {
+            yield [$format, \PHP_INT_MAX.'0'];
+            yield [$format, \PHP_INT_MIN.'0'];
+        }
     }
 
     public function testXmlFloatIsNotTruncatedToInt()
@@ -2964,7 +3057,7 @@ class AbstractObjectNormalizerTest extends TestCase
 
         $this->assertCount(2, $drawing->box->items);
         $this->assertContainsOnlyInstancesOf(GenericCircle::class, $drawing->box->items);
-        $this->assertSame([1.0, 2.0], array_map(static fn (GenericCircle $circle) => $circle->radius, $drawing->box->items));
+        $this->assertSame([1.0, 2.0], \array_map(static fn (GenericCircle $circle) => $circle->radius, $drawing->box->items));
 
         $this->assertCount(2, $drawing->boxes);
         $this->assertContainsOnlyInstancesOf(GenericBox::class, $drawing->boxes);
@@ -3378,7 +3471,7 @@ class AbstractObjectNormalizerTest extends TestCase
                 ['intersection', [$intersection], \sprintf('The type of the "intersection" attribute for class "%s" must be one of "%s" ("array" given).', DummyWithIntersectionTypes::class, $intersection)],
                 ['nullable', [$intersection, 'null'], \sprintf('The type of the "nullable" attribute for class "%s" must be one of "%s", "null" ("array" given).', DummyWithIntersectionTypes::class, $intersection)],
                 ['value', [$intersection, 'string'], \sprintf('The type of the "value" attribute for class "%s" must be one of "%s", "string" ("array" given).', DummyWithIntersectionTypes::class, $intersection)],
-            ], array_map(static fn (NotNormalizableValueException $e): array => [$e->getPath(), $e->getExpectedTypes(), $e->getMessage()], $e->getNotNormalizableValueErrors()));
+            ], \array_map(static fn (NotNormalizableValueException $e): array => [$e->getPath(), $e->getExpectedTypes(), $e->getMessage()], $e->getNotNormalizableValueErrors()));
         }
     }
 
@@ -3784,6 +3877,7 @@ class DummyWithObjectOrScalarUnion
     public IntegerBackedEnumDummy|string $enumOrString;
     public DummyString|int $denormalizable;
     public XmlScalarDummy|int $xml;
+    public ?XmlScalarDummy $nullableXml;
 }
 
 class FalsePropertyDummy

@@ -301,4 +301,27 @@ class BrevoApiTransportTest extends TestCase
         $this->assertFalse($payload['to'][0]['contactPixelTrackingConsent']);
         $this->assertArrayNotHasKey('headers', $payload);
     }
+
+    public function testBodiesEqualToZero()
+    {
+        $email = (new Email())->from('foo@example.com')->to('bar@example.com')->text('0')->html('0');
+        $envelope = new Envelope(new Address('foo@example.com'), [new Address('bar@example.com')]);
+
+        $method = new \ReflectionMethod(BrevoApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new BrevoApiTransport('ACCESS_KEY'), $email, $envelope);
+
+        $this->assertSame('0', $payload['textContent'] ?? null);
+        $this->assertSame('0', $payload['htmlContent'] ?? null);
+    }
+
+    public function testNamesEqualToZero()
+    {
+        $email = (new Email())->from(new Address('foo@example.com', '0'))->to(new Address('bar@example.com', '0'))->text('foo');
+
+        $method = new \ReflectionMethod(BrevoApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new BrevoApiTransport('ACCESS_KEY'), $email, Envelope::create($email));
+
+        $this->assertSame(['email' => 'foo@example.com', 'name' => '0'], $payload['sender']);
+        $this->assertSame([['email' => 'bar@example.com', 'name' => '0']], $payload['to']);
+    }
 }

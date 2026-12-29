@@ -62,7 +62,11 @@ final class MailomatApiTransport extends AbstractApiTransport
         }
 
         if (202 !== $statusCode) {
-            $violations = array_map(static fn (array $violation) => ($violation['propertyPath'] ? '('.$violation['propertyPath'].') ' : '').$violation['message'], $result['violations']);
+            if (!\is_array($result['violations'] ?? null)) {
+                throw new HttpTransportException(\sprintf('Unable to send an email: %s (code %d).', $response->getContent(false), $statusCode), $response);
+            }
+
+            $violations = \array_map(static fn (array $violation) => ($violation['propertyPath'] ? '('.$violation['propertyPath'].') ' : '').$violation['message'], $result['violations']);
 
             throw new HttpTransportException(\sprintf('Unable to send an email: %s (code %d).', implode('; ', $violations), $statusCode), $response);
         }
@@ -83,7 +87,7 @@ final class MailomatApiTransport extends AbstractApiTransport
     {
         $payload = [
             'from' => $this->addressToPayload($envelope->getSender()),
-            'to' => array_map([$this, 'addressToPayload'], $email->getTo()),
+            'to' => \array_map([$this, 'addressToPayload'], $this->getRecipients($email, $envelope)),
             'subject' => $email->getSubject(),
             'text' => $email->getTextBody(),
             'html' => $email->getHtmlBody(),
@@ -91,15 +95,15 @@ final class MailomatApiTransport extends AbstractApiTransport
         ];
 
         if ($email->getCc()) {
-            $payload['cc'] = array_map([$this, 'addressToPayload'], $email->getCc());
+            $payload['cc'] = \array_map([$this, 'addressToPayload'], $email->getCc());
         }
 
         if ($email->getBcc()) {
-            $payload['bcc'] = array_map([$this, 'addressToPayload'], $email->getBcc());
+            $payload['bcc'] = \array_map([$this, 'addressToPayload'], $email->getBcc());
         }
 
         if ($email->getReplyTo()) {
-            $payload['replyTo'] = array_map([$this, 'addressToPayload'], $email->getReplyTo());
+            $payload['replyTo'] = \array_map([$this, 'addressToPayload'], $email->getReplyTo());
         }
 
         return $payload;
@@ -111,7 +115,7 @@ final class MailomatApiTransport extends AbstractApiTransport
             'email' => $address->getAddress(),
         ];
 
-        if ($address->getName()) {
+        if ('' !== $address->getName()) {
             $payload['name'] = $address->getName();
         }
 

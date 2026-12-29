@@ -18,6 +18,19 @@ use Symfony\Component\Translation\MessageCatalogue;
 
 class XliffFileDumperTest extends TestCase
 {
+    #[\PHPUnit\Framework\Attributes\TestWith(['1.2', "order\0status", 'Status'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['2.0', "order\0status", 'Status'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['1.2', 'order', "Order\0status"])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['2.0', 'order', "Order\0status"])]
+    public function testRejectsTruncatedCatalogueEntries(string $version, string $key, string $value)
+    {
+        $catalogue = new MessageCatalogue('en', ['messages' => [$key => $value]]);
+
+        $this->expectException(\Symfony\Component\Translation\Exception\InvalidArgumentException::class);
+
+        (new XliffFileDumper())->formatCatalogue($catalogue, 'messages', ['xliff_version' => $version]);
+    }
+
     public function testFormatCatalogue()
     {
         $catalogue = new MessageCatalogue('en_US');
@@ -164,6 +177,23 @@ class XliffFileDumperTest extends TestCase
 
         $this->assertStringEqualsFile(
             __DIR__.'/../Fixtures/resources-2.0-empty-notes.xlf',
+            $dumper->formatCatalogue($catalogue, 'messages', ['default_locale' => 'fr_FR', 'xliff_version' => '2.0'])
+        );
+    }
+
+    public function testFormatCatalogueXliff2IgnoresXliff1Attributes()
+    {
+        $catalogue = new MessageCatalogue('en_US');
+        $catalogue->add(['foo' => 'bar']);
+        $catalogue->setMetadata('foo', [
+            'notes' => [['priority' => 1, 'from' => 'developer', 'content' => 'baz']],
+            'target-attributes' => ['state' => 'translated', 'state-qualifier' => 'exact-match', 'order' => '1'],
+        ]);
+
+        $dumper = new XliffFileDumper();
+
+        $this->assertStringEqualsFile(
+            __DIR__.'/../Fixtures/resources-2.0-xliff1-attributes.xlf',
             $dumper->formatCatalogue($catalogue, 'messages', ['default_locale' => 'fr_FR', 'xliff_version' => '2.0'])
         );
     }

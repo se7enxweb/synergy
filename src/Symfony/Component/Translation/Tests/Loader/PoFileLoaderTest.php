@@ -30,6 +30,13 @@ class PoFileLoaderTest extends TestCase
         $this->assertEquals([new FileResource($resource)], $catalogue->getResources());
     }
 
+    public function testLoadWithUtf8Bom()
+    {
+        $catalogue = (new PoFileLoader())->load(__DIR__.'/../Fixtures/utf8-bom.po', 'en');
+
+        $this->assertSame(['foo' => 'bar', 'bar' => 'foo'], $catalogue->all('messages'));
+    }
+
     public function testLoadPlurals()
     {
         $loader = new PoFileLoader();
@@ -61,6 +68,25 @@ class PoFileLoaderTest extends TestCase
         $this->assertEquals([], $catalogue->all('domain1'));
         $this->assertEquals('en', $catalogue->getLocale());
         $this->assertEquals([new FileResource($resource)], $catalogue->getResources());
+    }
+
+    public function testLiteralPipesInPluralForms()
+    {
+        $resource = tempnam(sys_get_temp_dir(), 'translation');
+
+        try {
+            file_put_contents($resource, <<<'PO'
+                msgid "file | view"
+                msgid_plural "files | view"
+                msgstr[0] "one | view"
+                msgstr[1] "many | view"
+                PO);
+
+            $messages = (new PoFileLoader())->load($resource, 'en')->all('messages');
+            $this->assertSame(['file || view|files || view' => 'one || view|many || view'], $messages);
+        } finally {
+            unlink($resource);
+        }
     }
 
     public function testLoadNonExistingResource()
@@ -141,6 +167,7 @@ class PoFileLoaderTest extends TestCase
         $messages = $catalogue->all('domain1');
         $this->assertArrayHasKey('foo1', $messages);
         $this->assertArrayNotHasKey('foo2', $messages);
+        $this->assertArrayNotHasKey('Hello %s', $messages);
         $this->assertArrayHasKey('foo3', $messages);
     }
 
@@ -153,6 +180,7 @@ class PoFileLoaderTest extends TestCase
         $this->assertEquals([
             'foo2' => 'bar2',
             'foo3' => 'bar3',
+            'after obsolete' => 'bar',
         ], $catalogue->all('domain1'));
     }
 

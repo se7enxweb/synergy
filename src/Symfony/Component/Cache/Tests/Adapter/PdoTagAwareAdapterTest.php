@@ -40,6 +40,63 @@ class PdoTagAwareAdapterTest extends AbstractPdoAdapterTestCase
         $this->assertTrue($pool->getItem('deleted_item')->isHit());
     }
 
+    public function testClearedItemIsNotInvalidatedByItsFormerTags()
+    {
+        $pool = $this->createCachePool();
+        $pool->save($pool->getItem('cleared_item')->set('foo')->tag('former_tag'));
+        $otherPool = new PdoTagAwareAdapter('sqlite:'.self::$dbFile, 'other');
+        $otherPool->save($otherPool->getItem('kept_item')->set('foo')->tag('kept_tag'));
+        $pool->clear();
+
+        $pool->save($pool->getItem('cleared_item')->set('bar'));
+        $pool->invalidateTags(['former_tag']);
+
+        $this->assertTrue($pool->getItem('cleared_item')->isHit());
+
+        $otherPool->invalidateTags(['kept_tag']);
+
+        $this->assertFalse($otherPool->getItem('kept_item')->isHit());
+    }
+
+    public function testInvalidatedTagDoesNotDeleteItemSavedAgainWithoutIt()
+    {
+        $pool = $this->createCachePool();
+        $pool->save($pool->getItem('invalidated_item')->set('foo')->tag('invalidated_tag'));
+        $pool->invalidateTags(['invalidated_tag']);
+
+        $pool->save($pool->getItem('invalidated_item')->set('bar'));
+        $pool->invalidateTags(['invalidated_tag']);
+
+        $this->assertTrue($pool->getItem('invalidated_item')->isHit());
+    }
+
+    public function testItemSavedDuringInvalidationKeepsItsTags()
+    {
+        $pdo = new class('sqlite:'.self::$dbFile) extends \PDO {
+            public ?\Closure $beforeTagsDelete = null;
+
+            public function prepare(string $query, array $options = []): \PDOStatement|false
+            {
+                if ($this->beforeTagsDelete && str_starts_with($query, 'DELETE FROM cache_tags')) {
+                    [$save, $this->beforeTagsDelete] = [$this->beforeTagsDelete, null];
+                    $save();
+                }
+
+                return parent::prepare($query, $options);
+            }
+        };
+        $pool = new PdoTagAwareAdapter($pdo, 'race');
+        $otherPool = new PdoTagAwareAdapter(new \PDO('sqlite:'.self::$dbFile), 'race');
+
+        $pool->save($pool->getItem('k')->set('foo')->tag('t'));
+        $pdo->beforeTagsDelete = static fn () => $otherPool->save($otherPool->getItem('k')->set('bar')->tag('t'));
+        $pool->invalidateTags(['t']);
+        $this->assertTrue($pool->getItem('k')->isHit());
+
+        $pool->invalidateTags(['t']);
+        $this->assertFalse($pool->getItem('k')->isHit());
+    }
+
     public function testStatementsDoNotMixNamedAndPositionalParameters()
     {
         $pdo = new class('sqlite:'.self::$dbFile) extends \PDO {
@@ -215,5 +272,30 @@ class PdoTagAwareAdapterTest extends AbstractPdoAdapterTestCase
         $pdo->expects($this->exactly(2))->method('exec')->willReturn(0);
 
         return $pdo;
+    }
+
+    public function testKeysEncodedForPostgreSQLAreFound()
+    {
+        $sqlite = $this->createCachePool();
+        $sqlite->save($sqlite->getItem('create_tables')->set('foo')->tag('create_tables'));
+
+        $pdo = new class('sqlite:'.self::$dbFile) extends \PDO {
+            public function getAttribute(int $attribute): mixed
+            {
+                return match ($attribute) {
+                    \PDO::ATTR_DRIVER_NAME => 'pgsql',
+                    \PDO::ATTR_SERVER_VERSION => '16.0',
+                    default => parent::getAttribute($attribute),
+                };
+            }
+        };
+        $cache = new PdoTagAwareAdapter($pdo, 'pgsql');
+
+        foreach (['john%40example.com', "a\0b", "\xE9"] as $key) {
+            $this->assertTrue($cache->save($cache->getItem($key)->set('value')->tag('100%')));
+            $this->assertTrue($cache->getItem($key)->isHit());
+            $this->assertTrue($cache->invalidateTags(['100%']));
+            $this->assertFalse($cache->getItem($key)->isHit());
+        }
     }
 }

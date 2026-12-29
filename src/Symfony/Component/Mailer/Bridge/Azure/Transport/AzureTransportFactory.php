@@ -18,7 +18,7 @@ use Symfony\Component\Mailer\Transport\TransportInterface;
 
 final class AzureTransportFactory extends AbstractTransportFactory
 {
-    public function create(Dsn $dsn): TransportInterface
+    public function create(#[\SensitiveParameter] Dsn $dsn): TransportInterface
     {
         $scheme = $dsn->getScheme();
 
@@ -32,7 +32,7 @@ final class AzureTransportFactory extends AbstractTransportFactory
         $apiVersion = $dsn->getOption('api_version', '2023-03-31');
         $disableTracking = (bool) $dsn->getOption('disable_tracking', false);
 
-        return (new AzureApiTransport($password, $user, $disableTracking, $apiVersion, $this->client, $this->dispatcher, $this->logger))->setHost($host);
+        return (new AzureApiTransport($password, $user, $disableTracking, $apiVersion, $this->client, $this->dispatcher, $this->logger))->setHost($host)->setPort($dsn->getPort());
     }
 
     protected function getSupportedSchemes(): array

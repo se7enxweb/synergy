@@ -41,6 +41,7 @@ class Connection
     private const MAX_BATCH_ENTRIES = 10;
     // the batch payload limit of SQS before it was raised to 1 MiB
     private const MAX_BATCH_SIZE = 262144;
+    private const RECEIVE_GRACE_PERIOD = 10;
 
     private const DEFAULT_OPTIONS = [
         'buffer_size' => 9,
@@ -67,7 +68,8 @@ class Connection
     private array $configuration;
     private SqsClient $client;
     private ?ReceiveMessageResult $currentResponse = null;
-    /** @var array[] */
+    private float $currentResponseDeadline = 0;
+    /** @var list<array{?float, array}> */
     private array $buffer = [];
 
     public function __construct(
@@ -186,7 +188,7 @@ class Connection
         }
 
         $parsedPath = explode('/', ltrim($params['path'] ?? '/', '/'));
-        if ($queueName = end($parsedPath)) {
+        if ('' !== $queueName = end($parsedPath)) {
             $configuration['queue_name'] = $queueName;
         }
         $configuration['account'] = 2 === \count($parsedPath) ? $parsedPath[0] : $options['account'] ?? self::DEFAULT_OPTIONS['account'];
@@ -213,6 +215,7 @@ class Connection
             }
 
             $fetchSize = max(1, $fetchSize);
+            $this->dropExpiredMessages();
 
             if (\count($this->buffer) < $fetchSize) {
                 $this->fetchMessages(max($fetchSize, $this->configuration['buffer_size']));
@@ -227,13 +230,22 @@ class Connection
      */
     private function getPendingMessages(int $fetchSize): array
     {
+        $this->dropExpiredMessages();
         $messages = [];
 
         while ($fetchSize-- > 0 && $this->buffer) {
-            $messages[] = array_shift($this->buffer);
+            $messages[] = array_shift($this->buffer)[1];
         }
 
         return $messages;
+    }
+
+    private function dropExpiredMessages(): void
+    {
+        // Another consumer may already have received these messages.
+        while ($this->buffer && null !== $this->buffer[0][0] && microtime(true) >= $this->buffer[0][0]) {
+            array_shift($this->buffer);
+        }
     }
 
     private function fetchMessages(int $fetchSize): bool
@@ -247,10 +259,19 @@ class Connection
                 'MessageSystemAttributeNames' => [MessageSystemAttributeName::ALL],
                 'WaitTimeSeconds' => $this->configuration['wait_time'],
             ]);
+            $this->currentResponseDeadline = microtime(true) + $this->configuration['wait_time'] + self::RECEIVE_GRACE_PERIOD;
         }
 
         try {
             if (!$this->fetchPendingMessages()) {
+                if (microtime(true) >= $this->currentResponseDeadline) {
+                    // SQS always answers within "wait_time": the connection was silently lost, and since polling with
+                    // a timeout bypasses the idle timeout of the HTTP client, nothing else would ever end this request
+                    $response = $this->currentResponse;
+                    $this->currentResponse = null;
+                    $response->cancel();
+                }
+
                 return false;
             }
         } catch (\Throwable $e) {
@@ -271,6 +292,8 @@ class Connection
             return false;
         }
 
+        $expiresAt = 0 < ($timeout = $this->configuration['visibility_timeout']) ? microtime(true) + $timeout : null;
+
         foreach ($this->currentResponse->getMessages() as $message) {
             $headers = [];
             $attributes = $message->getMessageAttributes();
@@ -287,12 +310,12 @@ class Connection
                 $headers[$name] = $attribute->getStringValue();
             }
 
-            $this->buffer[] = [
+            $this->buffer[] = [$expiresAt, [
                 'id' => $message->getReceiptHandle(),
                 'body' => $message->getBody(),
                 'headers' => $headers,
                 'system_attributes' => $message->getAttributes(),
-            ];
+            ]];
         }
 
         $this->currentResponse = null;
@@ -348,6 +371,11 @@ class Connection
             'QueueUrl' => $this->getQueueUrl(),
             'ReceiptHandle' => $id,
         ]));
+    }
+
+    public function deletesOnRejection(): bool
+    {
+        return $this->configuration['delete_on_rejection'];
     }
 
     public function reject(string $id): void
@@ -516,9 +544,11 @@ class Connection
             $parameters['DelaySeconds'] = min(900, $delay);
         }
 
+        // SQS allows ten attributes. Reserve one for the packed headers when needed.
         $specialHeaders = [];
         foreach ($headers as $name => $value) {
-            if ('.' === $name[0] || self::MESSAGE_ATTRIBUTE_NAME === $name || \strlen($name) > 256 || str_ends_with($name, '.') || str_starts_with($name, 'AWS.') || str_starts_with($name, 'Amazon.') || preg_match('/([^a-zA-Z0-9_\.-]+|\.\.)/', $name)) {
+            $packRemaining = 10 < \count($headers) && 9 === \count($parameters['MessageAttributes']);
+            if ($packRemaining || '' === $value || '.' === $name[0] || self::MESSAGE_ATTRIBUTE_NAME === $name || \strlen($name) > 256 || str_ends_with($name, '.') || 0 === stripos($name, 'AWS.') || 0 === stripos($name, 'Amazon.') || preg_match('/([^a-zA-Z0-9_\.-]+|\.\.)/', $name)) {
                 $specialHeaders[$name] = $value;
 
                 continue;
@@ -531,9 +561,13 @@ class Connection
         }
 
         if ($specialHeaders) {
+            if (false === $encodedHeaders = json_encode($specialHeaders)) {
+                throw new TransportException(json_last_error_msg());
+            }
+
             $parameters['MessageAttributes'][self::MESSAGE_ATTRIBUTE_NAME] = new MessageAttributeValue([
                 'DataType' => 'String',
-                'StringValue' => json_encode($specialHeaders),
+                'StringValue' => $encodedHeaders,
             ]);
         }
 

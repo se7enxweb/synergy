@@ -88,6 +88,22 @@ class HttpClientTraitTest extends TestCase
         $this->assertContains('Content-Type: application/x-www-form-urlencoded; charset=utf-8', $options['headers']);
     }
 
+    public function testNormalizeBodyAllowsRepeatedObjects()
+    {
+        $item = (object) ['id' => 42];
+
+        $this->assertSame('a%5Bid%5D=42&b%5Bid%5D=42', self::normalizeBody(['a' => $item, 'b' => $item]));
+    }
+
+    public function testNormalizeBodyRejectsCircularObjectReferences()
+    {
+        $order = new \stdClass();
+        $order->line = (object) ['order' => $order];
+
+        $this->expectException(InvalidArgumentException::class);
+        self::normalizeBody(['order' => $order]);
+    }
+
     public function testNormalizeBodyWithObjectWithoutPublicProperties()
     {
         $headers = [];
@@ -287,6 +303,34 @@ class HttpClientTraitTest extends TestCase
         yield [['HTTP/1.1 302 Found', 'Content-Length: 0', 'HTTP/1.1 200 OK', 'Content-Length: 9'], true];
         yield [['Content-Length: 9', 'Transfer-Encoding: chunked'], false];
         yield [['Content-Length: 9, 9'], false];
+    }
+
+    public function testMultipartLengthAccountsForTheStreamOffset()
+    {
+        $file = fopen('php://memory', 'r+');
+        fwrite($file, 'skipped payload');
+        fseek($file, 8);
+
+        $headers = [];
+        $body = self::normalizeBody(['file' => $file], $headers);
+        $result = '';
+        while ('' !== $data = $body(self::$CHUNK_SIZE)) {
+            $result .= $data;
+        }
+
+        $this->assertStringContainsString("\r\n\r\npayload\r\n", $result);
+        $this->assertSame(['Content-Length: '.\strlen($result)], $headers['content-length']);
+    }
+
+    public function testMultipartStreamThatWasNotRewound()
+    {
+        $file = fopen('php://memory', 'r+');
+        fwrite($file, 'payload');
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('Uploaded stream ended for body part "file".');
+
+        self::normalizeBody(['file' => $file]);
     }
 
     #[DataProvider('provideNormalizeBodyMultipartStreamNotMatchingItsLength')]

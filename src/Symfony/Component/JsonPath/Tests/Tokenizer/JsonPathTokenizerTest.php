@@ -224,6 +224,34 @@ class JsonPathTokenizerTest extends TestCase
                 '$[?"a\\"==01==" == @.a]',
                 [[TokenType::Bracket, '?"a\\"==01==" == @.a']],
             ],
+            'capitalized member name True' => [
+                '$[?@.True == 1]',
+                [[TokenType::Bracket, '?@.True == 1']],
+            ],
+            'capitalized member name False' => [
+                '$[?@.False]',
+                [[TokenType::Bracket, '?@.False']],
+            ],
+            'capitalized member name Null' => [
+                '$[?@.Null]',
+                [[TokenType::Bracket, '?@.Null']],
+            ],
+            'capitalized root member name True' => [
+                '$[?$.True == 1]',
+                [[TokenType::Bracket, '?$.True == 1']],
+            ],
+            'capitalized descendant member name True' => [
+                '$[?@..True]',
+                [[TokenType::Bracket, '?@..True']],
+            ],
+            'non-ASCII member name ending with True' => [
+                '$[?@.éTrue]',
+                [[TokenType::Bracket, '?@.éTrue']],
+            ],
+            'non-ASCII member name ending with Null' => [
+                '$[?$.ñNull == 1]',
+                [[TokenType::Bracket, '?$.ñNull == 1']],
+            ],
         ];
     }
 
@@ -241,6 +269,8 @@ class JsonPathTokenizerTest extends TestCase
         yield 'invalid number' => ['$[?@.a == "==1==" || @.b == 01]', 'Invalid number format "01" in filter expression.'];
         yield 'non-singular query' => ['$[?"@.a" == @.*]', 'Non-singular query is not comparable.'];
         yield 'bare literals' => ['$[?@.a == "&&" || 1 && 2]', 'Bare literals in logical expression - literals must be compared.'];
+        yield 'capitalized literal True' => ['$[?@.a == True]', 'Incorrectly capitalized literal in filter expression.'];
+        yield 'capitalized literal before dot' => ['$[?True.a == 1]', 'Incorrectly capitalized literal in filter expression.'];
     }
 
     #[DataProvider('complexPathProvider')]
@@ -457,7 +487,7 @@ class JsonPathTokenizerTest extends TestCase
     {
         $filter = '?'.str_repeat('@.a==1&&', 1249).'@.a==12';
 
-        $this->assertSame([$filter], array_map(static fn ($token) => $token->value, JsonPathTokenizer::tokenize(new JsonPath('$['.$filter.']'))));
+        $this->assertSame([$filter], \array_map(static fn ($token) => $token->value, JsonPathTokenizer::tokenize(new JsonPath('$['.$filter.']'))));
     }
 
     #[DataProvider('provideTooDeeplyNestedFilterExpressions')]
@@ -479,7 +509,7 @@ class JsonPathTokenizerTest extends TestCase
     #[DataProvider('provideFilterExpressionsOfMaximumDepth')]
     public function testTokenizeAcceptsFilterExpressionOfMaximumDepth(string $filter)
     {
-        $this->assertSame([$filter], array_map(static fn ($token) => $token->value, JsonPathTokenizer::tokenize(new JsonPath('$['.$filter.']'))));
+        $this->assertSame([$filter], \array_map(static fn ($token) => $token->value, JsonPathTokenizer::tokenize(new JsonPath('$['.$filter.']'))));
     }
 
     public static function provideFilterExpressionsOfMaximumDepth(): iterable
@@ -497,7 +527,7 @@ class JsonPathTokenizerTest extends TestCase
         $backtrackLimit = ini_set('pcre.backtrack_limit', '1000');
 
         try {
-            $this->assertSame([$filter], array_map(static fn ($token) => $token->value, JsonPathTokenizer::tokenize(new JsonPath('$['.$filter.']'))));
+            $this->assertSame([$filter], \array_map(static fn ($token) => $token->value, JsonPathTokenizer::tokenize(new JsonPath('$['.$filter.']'))));
         } finally {
             ini_set('pcre.backtrack_limit', $backtrackLimit);
         }
@@ -677,6 +707,6 @@ class JsonPathTokenizerTest extends TestCase
         $tokens = JsonPathTokenizer::tokenize(new JsonPath('$["'.str_repeat('\\\\', 15000).'"]'));
 
         $this->assertLessThan(1, (hrtime(true) - $start) / 1e9);
-        $this->assertSame(['"'.str_repeat('\\\\', 15000).'"'], array_map(static fn ($token) => $token->value, $tokens));
+        $this->assertSame(['"'.str_repeat('\\\\', 15000).'"'], \array_map(static fn ($token) => $token->value, $tokens));
     }
 }

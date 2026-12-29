@@ -1046,6 +1046,34 @@ class LokaliseProviderTest extends ProviderTestCase
         }
     }
 
+    public function testDeleteTreatsACommaAsPartOfTheKey()
+    {
+        $provider = self::createProvider(new MockHttpClient([
+            static function (string $method, string $url, array $options): ResponseInterface {
+                $keys = [
+                    ['key_name' => ['web' => 'city'], 'key_id' => 1],
+                    ['key_name' => ['web' => 'state'], 'key_id' => 2],
+                ];
+                if ('' === $options['query']['filter_keys']) {
+                    $keys[] = ['key_name' => ['web' => 'city,state'], 'key_id' => 3];
+                }
+
+                return new JsonMockResponse(['keys' => $keys]);
+            },
+            static function (string $method, string $url, array $options) use (&$deletedKeys): ResponseInterface {
+                $deletedKeys = json_decode($options['body'], true);
+
+                return new MockResponse();
+            },
+        ], 'https://api.lokalise.com/api2/projects/PROJECT_ID/'), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.lokalise.com');
+
+        $bag = new TranslatorBag();
+        $bag->addCatalogue(new MessageCatalogue('en', ['messages' => ['city,state' => 'Location']]));
+        $provider->delete($bag);
+
+        $this->assertSame(['keys' => [3]], $deletedKeys);
+    }
+
     public function testDeleteProcess()
     {
         $getKeysIdsForMessagesDomainResponse = function (string $method, string $url, array $options = []): ResponseInterface {
@@ -1120,6 +1148,65 @@ class LokaliseProviderTest extends ProviderTestCase
         );
 
         $provider->delete($translatorBag);
+    }
+
+    public function testDeleteKeysWithTheSameNameInSeveralDomains()
+    {
+        $deletedKeys = null;
+        $provider = self::createProvider(new MockHttpClient([
+            new JsonMockResponse(['keys' => [['key_name' => ['web' => 'title'], 'key_id' => 29]]]),
+            new JsonMockResponse(['keys' => [['key_name' => ['web' => 'title'], 'key_id' => 92]]]),
+            static function (string $method, string $url, array $options) use (&$deletedKeys): ResponseInterface {
+                $deletedKeys = json_decode($options['body'], true);
+
+                return new MockResponse();
+            },
+        ], 'https://api.lokalise.com/api2/projects/PROJECT_ID/'), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.lokalise.com');
+
+        $translatorBag = new TranslatorBag();
+        $translatorBag->addCatalogue(new MessageCatalogue('en', ['messages' => ['title' => 'Home'], 'admin' => ['title' => 'Admin']]));
+        $provider->delete($translatorBag);
+
+        $this->assertSame(['keys' => [29, 92]], $deletedKeys);
+    }
+
+    public function testRateLimitedBulkUpdateFails()
+    {
+        $provider = self::createProvider(new MockHttpClient([
+            new JsonMockResponse(['languages' => [['lang_iso' => 'en']]]),
+            new JsonMockResponse(['keys' => [['key_name' => ['web' => 'title'], 'key_id' => 29]]]),
+            new JsonMockResponse(['error' => ['code' => 429]], ['http_code' => 429]),
+        ], 'https://api.lokalise.com/api2/projects/PROJECT_ID/'), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.lokalise.com');
+
+        $translatorBag = new TranslatorBag();
+        $translatorBag->addCatalogue(new MessageCatalogue('en', ['messages' => ['title' => 'Title']]));
+
+        $this->expectException(ProviderException::class);
+        $this->expectExceptionMessage('Unable to create/update translations to Lokalise.');
+
+        $provider->write($translatorBag);
+    }
+
+    public function testNumericKeysAreKeptWhenLokaliseReturnsSeveralPages()
+    {
+        $updatedKeys = null;
+        $headers = ['response_headers' => ['x-pagination-total-count' => '5001']];
+        $provider = self::createProvider(new MockHttpClient([
+            new JsonMockResponse(['languages' => [['lang_iso' => 'en']]]),
+            new JsonMockResponse(['keys' => [['key_name' => ['web' => '404'], 'key_id' => 29]]], $headers),
+            new JsonMockResponse(['keys' => [['key_name' => ['web' => '500'], 'key_id' => 92]]], $headers),
+            static function (string $method, string $url, array $options) use (&$updatedKeys): ResponseInterface {
+                $updatedKeys = [$method => array_column(json_decode($options['body'], true)['keys'], 'key_id')];
+
+                return new MockResponse();
+            },
+        ], 'https://api.lokalise.com/api2/projects/PROJECT_ID/'), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.lokalise.com');
+
+        $translatorBag = new TranslatorBag();
+        $translatorBag->addCatalogue(new MessageCatalogue('en', ['messages' => ['404' => 'Not found', '500' => 'Server error']]));
+        $provider->write($translatorBag);
+
+        $this->assertSame(['PUT' => [29, 92]], $updatedKeys);
     }
 
     public function testDeleteProcessWhenLocalTranslationsMatchLokaliseTranslations()

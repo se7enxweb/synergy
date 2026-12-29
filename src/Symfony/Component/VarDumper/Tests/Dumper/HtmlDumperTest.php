@@ -206,7 +206,7 @@ class HtmlDumperTest extends TestCase
         $key = "\0~separator=<img src=x>&ellipsis=1&ellipsis-type=\"><img src=y>\0foo";
 
         $unserializeCallbackHandler = ini_set('unserialize_callback_func', null);
-        $incompleteObject = unserialize(sprintf('O:8:"Foo\Buzz":1:{s:%d:"%s";s:3:"bar";}', \strlen($key), $key));
+        $incompleteObject = unserialize(\sprintf('O:8:"Foo\Buzz":1:{s:%d:"%s";s:3:"bar";}', \strlen($key), $key));
         ini_set('unserialize_callback_func', $unserializeCallbackHandler);
 
         $dumper = new HtmlDumper();
@@ -234,6 +234,15 @@ class HtmlDumperTest extends TestCase
         $this->assertStringNotContainsString('<b>', $out);
         $this->assertStringNotContainsString('"><i>', $out);
         $this->assertStringContainsString('&lt;b&gt;', $out);
+    }
+
+    public function testSearchControlsHaveAccessibleNames()
+    {
+        $out = (new HtmlDumper())->dump((new VarCloner())->cloneVar('foo'), true);
+
+        $this->assertStringContainsString('<input type="text" class="sf-dump-search-input" aria-label="Search">', $out);
+        $this->assertStringContainsString('<button type="button" class="sf-dump-search-input-previous" tabindex="-1" aria-label="Previous match">', $out);
+        $this->assertStringContainsString('<button type="button" class="sf-dump-search-input-next" tabindex="-1" aria-label="Next match">', $out);
     }
 
     #[DataProvider('varToDumpProvider')]
