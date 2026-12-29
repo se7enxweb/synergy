@@ -1,21 +1,20 @@
-7x Synergy 5.3 (archived)
-==========================
+7x Synergy 5.3
+==============
 
 **7x Synergy is the PHP Framework maintained by 7x to continue the tradition of excellence.**
 
-This is the **5.3** branch: the Symfony 5.3 line as it was when it ended. It is **archived**: it is kept
-for history and receives no changes, no security fixes and no releases. Use a maintained line instead.
+This is the **5.3** branch: the Symfony 5.3 line in 7x Synergy.
 
 7x Synergy is a drop-in for `symfony/symfony`: the PHP namespace is `Symfony\` and the Composer package
 `se7enxweb/synergy` replaces `symfony/symfony`, every `symfony/*` component and the earlier name
 `se7enxweb/symfony`.
 
-Maintained lines
-----------------
+Lines with regular releases
+---------------------------
 
 | Line | Branch | PHP | Install |
 | ---- | ------ | --- | ------- |
-| Synergy 8.3 | `8.3` | 8.4 to 8.6 | `composer require se7enxweb/synergy:8.3.*` |
+| Synergy 8.3 | `8.3` | 8.4 to 8.6 | `composer require se7enxweb/synergy:8.3.x-dev` |
 | Synergy 8.2 | `8.2` | 8.4 to 8.6 | `composer require se7enxweb/synergy:8.2.*` |
 | Synergy 8.1 | `8.1` | 8.4 to 8.6 | `composer require se7enxweb/synergy:8.1.*` |
 | Synergy 8.0 | `8.0` | 8.4 to 8.6 | `composer require se7enxweb/synergy:8.0.*` |
