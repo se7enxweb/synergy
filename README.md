@@ -32,6 +32,10 @@ project is enough: `minimum-stability` can stay `stable`. `composer.lock` record
 released, change the constraint to `"8.3.*"`. What changes for applications is listed in
 [UPGRADE-8.3.md](UPGRADE-8.3.md).
 
+When you update an application that already runs on 8.2 or on an earlier state of 8.3: existing remember-me cookies and
+login links stay valid, except login links with extra parameters, which must be requested again. Update all servers of a
+cluster in one go: a server that is not updated yet does not accept cookies made by an updated one.
+
 If your project requires `symfony/symfony`, replace that line with `se7enxweb/synergy`. Projects that still require
 `se7enxweb/symfony` keep installing and updating: every version published under that name stays available, and
 Synergy replaces it.
