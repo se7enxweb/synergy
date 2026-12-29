@@ -66,8 +66,8 @@ abstract class Kernel implements KernelInterface, TerminableInterface
     const RELEASE_VERSION = 52;
     const EXTRA_VERSION = '';
 
-    const END_OF_MAINTENANCE = '11/2018';
-    const END_OF_LIFE = '11/2019';
+    const END_OF_MAINTENANCE = '12/2036';
+    const END_OF_LIFE = '12/2036';
 
     /**
      * @param string $environment The environment
