@@ -12,6 +12,7 @@
 namespace Symfony\Component\AssetMapper\Tests\ImportMap;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\AssetMapper\AssetMapperInterface;
@@ -22,6 +23,7 @@ use Symfony\Component\AssetMapper\ImportMap\ImportMapEntry;
 use Symfony\Component\AssetMapper\ImportMap\ImportMapManager;
 use Symfony\Component\AssetMapper\ImportMap\ImportMapType;
 use Symfony\Component\AssetMapper\ImportMap\ImportMapUpdateChecker;
+use Symfony\Component\AssetMapper\ImportMap\ImportMapUpdateTarget;
 use Symfony\Component\AssetMapper\ImportMap\PackageRequireOptions;
 use Symfony\Component\AssetMapper\ImportMap\PackageUpdateInfo;
 use Symfony\Component\AssetMapper\ImportMap\RemotePackageDownloader;
@@ -490,6 +492,47 @@ class ImportMapManagerTest extends TestCase
         $manager->update();
     }
 
+    #[DataProvider('provideUpdateTargets')]
+    public function testUpdateUsesTargetWithoutMinimumReleaseAge(ImportMapUpdateTarget $target)
+    {
+        $this->packageResolver = $this->createMock(PackageResolverInterface::class);
+        $checker = $this->createMock(ImportMapUpdateChecker::class);
+        $manager = $this->createImportMapManager($checker);
+        $this->mockImportMap([
+            self::createRemoteEntry('bootstrap', '5.3.1'),
+            self::createRemoteEntry('lodash', '4.17.20'),
+        ]);
+
+        $checker->method('getMinimumReleaseAge')->willReturn(0);
+        $checker->expects($this->once())->method('getAvailableUpdates')->with(['bootstrap'], $target)->willReturn([
+            'bootstrap' => new PackageUpdateInfo('bootstrap', '5.3.1', '5.3.2', PackageUpdateInfo::UPDATE_TYPE_PATCH),
+        ]);
+
+        $this->packageResolver->expects($this->once())->method('resolvePackages')->with($this->callback(function (array $packages) {
+            $this->assertCount(1, $packages);
+            $this->assertSame('bootstrap', $packages[0]->packageModuleSpecifier);
+            $this->assertSame('5.3.2', $packages[0]->versionConstraint);
+
+            return true;
+        }))->willReturn([self::resolvedPackage('bootstrap', '5.3.2')]);
+
+        $this->configReader->expects($this->once())->method('writeEntries')->with($this->callback(function (ImportMapEntries $entries) {
+            $this->assertSame('5.3.2', $entries->get('bootstrap')->version);
+            $this->assertSame('4.17.20', $entries->get('lodash')->version);
+
+            return true;
+        }));
+
+        $manager->update(['bootstrap'], $target);
+    }
+
+    public static function provideUpdateTargets(): iterable
+    {
+        yield [ImportMapUpdateTarget::PATCH];
+        yield [ImportMapUpdateTarget::MINOR];
+        yield [ImportMapUpdateTarget::COMPATIBLE];
+    }
+
     public function testUpdateKeepsCurrentVersionWhenMinimumReleaseAgeOnlyOffersADowngrade()
     {
         $this->packageResolver = $this->createMock(PackageResolverInterface::class);
@@ -710,6 +753,33 @@ class ImportMapManagerTest extends TestCase
         $manager->update();
     }
 
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testExtraFilesArePreserved(bool $update)
+    {
+        $this->packageResolver = $this->createStub(PackageResolverInterface::class);
+        $this->packageResolver->method('resolvePackages')->willReturnCallback(static fn (array $packages) => array_map(
+            static fn (PackageRequireOptions $options) => new ResolvedImportMapPackage($options, '2.0.0', ImportMapType::JS),
+            $packages,
+        ));
+        $manager = $this->createImportMapManager();
+
+        $this->mockImportMap([
+            ImportMapEntry::createRemote('kernel', ImportMapType::JS, '/vendor/any-path.js', '1.0.0', 'kernel', false, true, ['dist/kernel.wasm']),
+        ]);
+
+        $this->configReader->expects($this->once())
+            ->method('writeEntries')
+            ->with($this->callback(function (ImportMapEntries $entries) {
+                $this->assertSame('2.0.0', $entries->get('kernel')->version);
+                $this->assertSame(['dist/kernel.wasm'], $entries->get('kernel')->extraFiles);
+
+                return true;
+            }));
+
+        $update ? $manager->update() : $manager->require([new PackageRequireOptions('kernel')]);
+    }
+
     private function createImportMapManager(?ImportMapUpdateChecker $updateChecker = null): ImportMapManager
     {
         $this->assetMapper = $this->createStub(AssetMapperInterface::class);
@@ -720,10 +790,10 @@ class ImportMapManagerTest extends TestCase
         // mock this to behave like normal
         $this->configReader
             ->method('createRemoteEntry')
-            ->willReturnCallback(static function (string $importName, ImportMapType $type, string $version, string $packageModuleSpecifier, bool $isEntrypoint, bool $useEsm = true) {
+            ->willReturnCallback(static function (string $importName, ImportMapType $type, string $version, string $packageModuleSpecifier, bool $isEntrypoint, bool $useEsm = true, array $extraFiles = []) {
                 $path = '/path/to/vendor/'.$packageModuleSpecifier.'.js';
 
-                return ImportMapEntry::createRemote($importName, $type, $path, $version, $packageModuleSpecifier, $isEntrypoint, $useEsm);
+                return ImportMapEntry::createRemote($importName, $type, $path, $version, $packageModuleSpecifier, $isEntrypoint, $useEsm, $extraFiles);
             });
 
         return new ImportMapManager(

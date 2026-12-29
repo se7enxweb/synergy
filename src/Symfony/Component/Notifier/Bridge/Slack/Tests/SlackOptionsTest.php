@@ -171,9 +171,24 @@ final class SlackOptionsTest extends TestCase
         ];
     }
 
+    public function testFromNotificationTruncatesLongTexts()
+    {
+        $notification = Notification::fromThrowable(new \RuntimeException(str_repeat('é', 3000)))
+            ->subject(str_repeat('é', 3001))
+            ->content(str_repeat('é', 3000));
+
+        $blocks = SlackOptions::fromNotification($notification)->toArray()['blocks'];
+
+        $this->assertSame(str_repeat('é', 2999).'…', $blocks[0]['text']['text']);
+        $this->assertSame(str_repeat('é', 3000), $blocks[1]['text']['text']);
+        $this->assertSame(3000, mb_strlen($blocks[3]['text']['text']));
+        $this->assertStringStartsWith('RuntimeException: éé', $blocks[3]['text']['text']);
+        $this->assertStringEndsWith('é…', $blocks[3]['text']['text']);
+    }
+
     public function testConstructWithMaximumBlocks()
     {
-        $options = new SlackOptions(['blocks' => array_map(static fn () => ['type' => 'divider'], range(0, 49))]);
+        $options = new SlackOptions(['blocks' => \array_map(static fn () => ['type' => 'divider'], range(0, 49))]);
 
         $this->assertCount(50, $options->toArray()['blocks']);
     }
@@ -183,7 +198,7 @@ final class SlackOptionsTest extends TestCase
         $this->expectException(LogicException::class);
         $this->expectExceptionMessage('Maximum number of "blocks" has been reached (50).');
 
-        new SlackOptions(['blocks' => array_map(static fn () => ['type' => 'divider'], range(0, 50))]);
+        new SlackOptions(['blocks' => \array_map(static fn () => ['type' => 'divider'], range(0, 50))]);
     }
 
     public function testAddMaximumBlocks()

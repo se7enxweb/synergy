@@ -49,40 +49,29 @@ class UnicodeStringTest extends AbstractUnicodeTestCase
     }
 
     #[DataProvider('provideTrimNormalization')]
-    public function testTrimPrefixNormalization(string $expected, string $string, $prefix)
+    public function testTrimPrefixNormalization(string $edge, $prefix)
     {
-        $str = new UnicodeString($string);
-        $this->assertSame($expected, $str->trimPrefix($prefix)->toString());
+        $this->assertSame('abc', (new UnicodeString($edge.'abc'))->trimPrefix($prefix)->toString());
     }
 
     #[DataProvider('provideTrimNormalization')]
-    public function testTrimSuffixNormalization(string $expected, string $string, $suffix)
+    public function testTrimSuffixNormalization(string $edge, $suffix)
     {
-        $suffixStr = match (true) {
-            $suffix instanceof AbstractString => $suffix->toString(),
-            \is_array($suffix) => implode('', $suffix),
-            $suffix instanceof \Traversable => implode('', iterator_to_array($suffix)),
-            default => (string) $suffix,
-        };
-
-        $str = new UnicodeString($expected.$suffixStr);
-        $this->assertSame($expected, $str->trimSuffix($suffix)->toString());
+        $this->assertSame('abc', (new UnicodeString('abc'.$edge))->trimSuffix($suffix)->toString());
     }
 
     public static function provideTrimNormalization(): iterable
     {
-        // "é" in NFC (\xC3\xA9) vs NFD (\x65\xCC\x81)
-        $nfc = "\xC3\xA9";
-        $nfd = "\x65\xCC\x81";
+        $nfc = "\u{00E9}";
+        $nfd = "e\u{0301}";
 
-        yield 'nfc_string_nfd_prefix' => ['abc', $nfc.'abc', $nfd];
-        yield 'nfd_string_nfc_prefix' => ['abc', $nfd.'abc', $nfc];
-
-        yield 'abstract_string' => ['abc', $nfc.'abc', new UnicodeString($nfd)];
-
-        yield 'array' => ['abc', $nfc.'abc', [$nfd]];
-
-        yield 'stringable' => ['abc', $nfc.'abc', new class($nfd) implements \Stringable {
+        yield 'composed input' => [$nfc, $nfd];
+        yield 'decomposed input' => [$nfd, $nfc];
+        yield 'UnicodeString' => [$nfc, new UnicodeString($nfd)];
+        yield 'decomposed UnicodeString' => [$nfc, (new UnicodeString($nfc))->normalize(UnicodeString::NFD)];
+        yield 'array' => [$nfc, ['x', $nfd]];
+        yield 'iterator' => [$nfc, new \ArrayIterator(['x', $nfd])];
+        yield 'stringable' => [$nfc, new class($nfd) implements \Stringable {
             public function __construct(private string $s)
             {
             }
@@ -299,6 +288,9 @@ class UnicodeStringTest extends AbstractUnicodeTestCase
                 [[0xE4], "Spa\u{0308}ßchen", 2],
                 [[0x61, 0x0308], "Spa\u{0308}ßchen", 2, UnicodeString::NFD],
                 [[0x0938, 0x094D], 'नमस्ते', 2],
+                [[0x1F1EB, 0x1F1F7], "a\u{1F1EB}\u{1F1F7}b", 1],
+                [[0x1F44D, 0x1F3FD], "a\u{1F44D}\u{1F3FD}b", 1],
+                [[0x1F469, 0x200D, 0x1F4BB], "a\u{1F469}\u{200D}\u{1F4BB}b", 1],
             ]
         );
     }

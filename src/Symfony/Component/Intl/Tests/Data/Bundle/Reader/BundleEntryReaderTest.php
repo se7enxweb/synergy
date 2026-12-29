@@ -224,8 +224,17 @@ class BundleEntryReaderTest extends TestCase
         $this->assertSame($result, $this->getReader($readerImpl)->readEntry(self::RES_DIR, 'en', [], true));
     }
 
-    #[DataProvider('provideMergeableValues')]
-    public function testDontMergeDataIfFallbackDisabled($childData, $parentData, $result)
+    public static function provideEntryValues(): iterable
+    {
+        yield ['foo'];
+        yield [null];
+        yield [[]];
+        yield [['foo', 'bar']];
+        yield [[1 => 'foo']];
+    }
+
+    #[DataProvider('provideEntryValues')]
+    public function testDontMergeDataIfFallbackDisabled($childData)
     {
         $readerImpl = $this->createMock(BundleEntryReaderInterface::class);
         $readerImpl->expects($this->once())
@@ -266,8 +275,8 @@ class BundleEntryReaderTest extends TestCase
         $this->assertSame($result, $this->getReader($readerImpl)->readEntry(self::RES_DIR, 'en', ['Foo', 'Bar'], true));
     }
 
-    #[DataProvider('provideMergeableValues')]
-    public function testMergeNonExistingEntryWithExistingFallbackEntry($childData, $parentData, $result)
+    #[DataProvider('provideEntryValues')]
+    public function testMergeNonExistingEntryWithExistingFallbackEntry($parentData)
     {
         $series = [
             [[self::RES_DIR, 'en_GB'], ['Foo' => 'Baz']],
@@ -287,8 +296,8 @@ class BundleEntryReaderTest extends TestCase
         $this->assertSame($parentData, $this->getReader($readerImpl)->readEntry(self::RES_DIR, 'en_GB', ['Foo', 'Bar'], true));
     }
 
-    #[DataProvider('provideMergeableValues')]
-    public function testMergeExistingEntryWithNonExistingFallbackEntry($childData, $parentData, $result)
+    #[DataProvider('provideEntryValues')]
+    public function testMergeExistingEntryWithNonExistingFallbackEntry($childData)
     {
         if (null === $childData || \is_array($childData)) {
             $series = [
@@ -314,6 +323,25 @@ class BundleEntryReaderTest extends TestCase
         }
 
         $this->assertSame($childData, $this->getReader($readerImpl)->readEntry(self::RES_DIR, 'en_GB', ['Foo', 'Bar'], true));
+    }
+
+    #[DataProvider('provideMissingParentEntries')]
+    public function testMergeAcrossMissingParentEntry(?array $parentData)
+    {
+        $readerImpl = $this->createStub(BundleEntryReaderInterface::class);
+        $readerImpl->method('read')->willReturnCallback(static fn (string $path, string $locale) => match ($locale) {
+            'en_GB' => ['Entries' => ['Foo' => 'child']],
+            'en' => $parentData ?? throw new ResourceBundleNotFoundException(),
+            'root' => ['Entries' => ['Foo' => 'root', 'Bar' => 'fallback']],
+        });
+
+        $this->assertSame(['Foo' => 'child', 'Bar' => 'fallback'], $this->getReader($readerImpl)->readEntry(self::RES_DIR, 'en_GB', ['Entries']));
+    }
+
+    public static function provideMissingParentEntries(): iterable
+    {
+        yield 'missing entry' => [[]];
+        yield 'missing locale' => [null];
     }
 
     public function testFailIfEntryFoundNeitherInParentNorChild()
@@ -505,6 +533,14 @@ class BundleEntryReaderTest extends TestCase
         $reader->setLocaleParents(['hi_Latn' => 'en_IN']);
 
         $this->assertSame('Lah', $reader->readEntry(self::RES_DIR, 'hi_Latn', ['Entries', 'Bam'], true, false));
+    }
+
+    public function testFollowParentOfHyphenatedLocaleIfDefaultFallbackDisabled()
+    {
+        $readerImpl = $this->createStub(BundleEntryReaderInterface::class);
+        $readerImpl->method('read')->willReturnCallback(static fn (string $path, string $locale) => 'pt' === $locale ? self::DATA : throw new ResourceBundleNotFoundException());
+
+        $this->assertSame('Baz', $this->getReader($readerImpl)->readEntry(self::RES_DIR, 'pt-BR', ['Entries', 'Bar'], true, false));
     }
 
     private function getReader(?BundleEntryReaderInterface $entryReader = null): BundleEntryReader

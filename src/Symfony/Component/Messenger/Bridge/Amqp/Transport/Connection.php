@@ -126,6 +126,10 @@ class Connection
             throw new LogicException(\sprintf('You cannot use the "%s" as the "amqp" extension is not installed.', __CLASS__));
         }
 
+        if (0 > (float) ($connectionOptions['confirm_timeout'] ?? 0)) {
+            throw new InvalidArgumentException('Option "confirm_timeout" of the AMQP Messenger transport must be greater than or equal to zero.');
+        }
+
         if (isset($connectionOptions['user'])) {
             $connectionOptions['login'] ??= $connectionOptions['user'];
             unset($connectionOptions['user']);
@@ -159,7 +163,10 @@ class Connection
      *   * read_timeout: Timeout in for income activity. Note: 0 or greater seconds. May be fractional.
      *   * write_timeout: Timeout in for outcome activity. Note: 0 or greater seconds. May be fractional.
      *   * connect_timeout: Connection timeout. Note: 0 or greater seconds. May be fractional.
-     *   * confirm_timeout: Timeout in seconds for confirmation, if none specified transport will not wait for message confirmation. Note: 0 or greater seconds. May be fractional.
+     *   * rpc_timeout: Timeout in seconds for each synchronous AMQP operation, such as declaring a queue or closing a channel.
+     *     Defaults to the amqp.rpc_timeout INI setting. Zero means no timeout. Positive values may be fractional.
+     *   * confirm_timeout: Timeout in seconds for publisher confirmations. Omit to skip confirmations or use 0 to wait indefinitely.
+     *     Positive values may be fractional.
      *   * prefetch_count: Number of messages the broker may push per queue ahead of the acknowledgments (Default: 0).
      *     Any value greater than zero makes the transport consume messages instead of fetching them one by one, which
      *     is faster but lets the broker decide in which order the queues are served. The value should be greater than
@@ -233,6 +240,12 @@ class Connection
         parse_str($params['query'] ?? '', $parsedQuery);
         $port = $useAmqps ? 5671 : 5672;
 
+        $hosts = [];
+        if (\is_array($parsedQuery['host'] ?? null)) {
+            $hosts = $parsedQuery['host'];
+            unset($parsedQuery['host']);
+        }
+
         $amqpOptions = array_replace_recursive([
             'host' => $params['host'] ?? 'localhost',
             'port' => $params['port'] ?? $port,
@@ -243,6 +256,24 @@ class Connection
         ], $options, $parsedQuery);
 
         self::validateOptions($amqpOptions);
+
+        if ($hosts) {
+            foreach ($hosts as $host => $value) {
+                if (\is_int($host)) {
+                    throw new InvalidArgumentException('Invalid AMQP DSN: query parameter "host" must list hosts as keys, like "host[hostname:port]".');
+                }
+                if ('' !== $value) {
+                    throw new InvalidArgumentException(\sprintf('Invalid AMQP DSN: query parameter "host[%s]" does not take a value.', $host));
+                }
+                if (false === $i = strrpos($host, ':')) {
+                    $hosts[$host] = ['host' => $host, 'port' => $amqpOptions['port']];
+                } else {
+                    $hosts[$host] = ['host' => substr($host, 0, $i), 'port' => filter_var(substr($host, 1 + $i), \FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]) ?: throw new InvalidArgumentException(\sprintf('Invalid AMQP DSN: the port of query parameter "host[%s]" must be an integer between 1 and 65535.', $host))];
+                }
+            }
+            array_unshift($hosts, ['host' => $amqpOptions['host'], 'port' => $amqpOptions['port']]);
+            $amqpOptions['host'] = array_values($hosts);
+        }
 
         if (isset($params['user'])) {
             $amqpOptions['login'] = rawurldecode($params['user']);
@@ -293,7 +324,7 @@ class Connection
             $amqpOptions['delay']['granularity'] = $granularity;
         }
 
-        $queuesOptions = array_map(static function ($queueOptions) {
+        $queuesOptions = \array_map(static function ($queueOptions) {
             if (!\is_array($queueOptions)) {
                 $queueOptions = [];
             }
@@ -455,7 +486,7 @@ class Connection
      */
     public function countMessagesInQueues(): int
     {
-        return array_sum(array_map(fn ($queueName) => $this->queue($queueName)->declareQueue(), $this->getQueueNames()));
+        return array_sum(\array_map(fn ($queueName) => $this->queue($queueName)->declareQueue(), $this->getQueueNames()));
     }
 
     /**
@@ -475,7 +506,8 @@ class Connection
             $delay = (int) (ceil($delay / $granularity) * $granularity);
         }
 
-        $this->setupDelay($delay, $routingKey, $isRetryAttempt);
+        $delayQueueName = $this->getRoutingKeyForDelay($delay, $routingKey, $isRetryAttempt);
+        $this->setupDelay($delay, $routingKey, $isRetryAttempt, $delayQueueName);
 
         // an expiration shorter than the delay would release the message early, and the delay queue removes the expiration when it releases the message
         if (isset($amqpStamp?->getAttributes()['expiration'])) {
@@ -485,7 +517,7 @@ class Connection
         $this->publishOnExchange(
             $this->getDelayExchange(),
             $body,
-            $this->getRoutingKeyForDelay($delay, $routingKey, $isRetryAttempt),
+            $delayQueueName,
             $headers,
             $amqpStamp
         );
@@ -510,15 +542,15 @@ class Connection
         ++$this->publishSeqNo;
     }
 
-    private function setupDelay(int $delay, ?string $routingKey, bool $isRetryAttempt): void
+    private function setupDelay(int $delay, ?string $routingKey, bool $isRetryAttempt, string $delayQueueName): void
     {
         if ($this->autoSetupDelayExchange) {
             $this->setupDelayExchange();
         }
 
-        $queue = $this->createDelayQueue($delay, $routingKey, $isRetryAttempt);
+        $queue = $this->createDelayQueue($delay, $routingKey, $isRetryAttempt, $delayQueueName);
         $queue->declareQueue(); // the delay queue always need to be declared because the name is dynamic and cannot be declared in advance
-        $queue->bind($this->connectionOptions['delay']['exchange_name'], $this->getRoutingKeyForDelay($delay, $routingKey, $isRetryAttempt));
+        $queue->bind($this->connectionOptions['delay']['exchange_name'], $delayQueueName);
     }
 
     private function getDelayExchange(): \AMQPExchange
@@ -542,10 +574,10 @@ class Connection
      * which is the original exchange, resulting on it being put back into
      * the original queue.
      */
-    private function createDelayQueue(int $delay, ?string $routingKey, bool $isRetryAttempt): \AMQPQueue
+    private function createDelayQueue(int $delay, ?string $routingKey, bool $isRetryAttempt, string $delayQueueName): \AMQPQueue
     {
         $queue = $this->amqpFactory->createQueue($this->publishChannel());
-        $queue->setName($this->getRoutingKeyForDelay($delay, $routingKey, $isRetryAttempt));
+        $queue->setName($delayQueueName);
         $queue->setFlags(\AMQP_DURABLE);
         $queueExpirationBase = ($this->connectionOptions['delay']['daily_delay_queues'] ?? false) ? 24 * 60 * 60 * 1000 : 0;
         $queue->setArguments(array_merge([
@@ -1026,12 +1058,20 @@ class Connection
 
     private function connect(bool $persistent): \AMQPChannel
     {
-        $connection = $this->amqpFactory->createConnection($this->connectionOptions);
+        $hostIndex = 0;
+        $hosts = \is_array($this->connectionOptions['host'] ?? null) ? $this->connectionOptions['host'] : [[]];
+        do {
+            $connection = $this->amqpFactory->createConnection($hosts[$hostIndex] + $this->connectionOptions);
 
-        try {
-            $persistent ? $connection->pconnect() : $connection->connect();
-        } catch (\AMQPConnectionException $e) {
-            throw new \AMQPException('Could not connect to the AMQP server. Please verify the provided DSN.', 0, $e);
+            try {
+                $persistent ? $connection->pconnect() : $connection->connect();
+            } catch (\AMQPConnectionException $amqpException) {
+                $connection = null;
+            }
+        } while (++$hostIndex < \count($hosts) && !$connection);
+
+        if (!$connection) {
+            throw new \AMQPException('Could not connect to the AMQP server. Please verify the provided DSN.', 0, $amqpException);
         }
 
         return $this->amqpFactory->createChannel($connection);

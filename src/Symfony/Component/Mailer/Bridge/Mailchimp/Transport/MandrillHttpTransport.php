@@ -51,7 +51,7 @@ class MandrillHttpTransport extends AbstractHttpTransport
         $response = $this->client->request('POST', 'https://'.$this->getEndpoint().'/api/1.0/messages/send-raw.json', [
             'json' => [
                 'key' => $this->key,
-                'to' => array_map(static fn (Address $recipient): string => $recipient->getAddress(), $envelope->getRecipients()),
+                'to' => \array_map(static fn (Address $recipient): string => $recipient->getAddress(), $envelope->getRecipients()),
                 'from_email' => $envelope->getSender()->getAddress(),
                 'from_name' => $envelope->getSender()->getName(),
                 'raw_message' => $message->toString(),
@@ -68,11 +68,7 @@ class MandrillHttpTransport extends AbstractHttpTransport
         }
 
         if (200 !== $statusCode) {
-            if ('error' === ($result['status'] ?? false)) {
-                throw new HttpTransportException('Unable to send an email: '.$result['message'].\sprintf(' (code %d).', $result['code']), $response);
-            }
-
-            throw new HttpTransportException(\sprintf('Unable to send an email (code %d).', $result['code']), $response);
+            throw new HttpTransportException('Unable to send an email: '.($result['message'] ?? $response->getContent(false)).\sprintf(' (code %d).', $result['code'] ?? $statusCode), $response);
         }
 
         $message->setMessageId($result[0]['_id']);

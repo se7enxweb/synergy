@@ -173,7 +173,7 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
             }
 
             try {
-                $this->constructorDocBlocks[$class] = $reflectionConstructor ? [$this->docBlockFactory->create($reflectionConstructor, $this->createFromReflector(PhpDocInheritance::getDeclaringTrait($reflectionConstructor) ?? $reflectionConstructor->getDeclaringClass())), $reflectionConstructor->class] : false;
+                $this->constructorDocBlocks[$class] = $reflectionConstructor?->getDocComment() ? [$this->docBlockFactory->create($reflectionConstructor, $this->createFromReflector(PhpDocInheritance::getDeclaringTrait($reflectionConstructor) ?? $reflectionConstructor->getDeclaringClass())), $reflectionConstructor->class] : false;
             } catch (\InvalidArgumentException) {
                 $this->constructorDocBlocks[$class] = false;
             }
@@ -232,7 +232,7 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
 
         if ($reflectionProperty?->isPromoted() && [$docBlock, $declaringClass, $inherited] = $this->getDocBlockFromConstructor($reflectionProperty->class, $property, $inherit)) {
             $data = [$docBlock, self::MUTATOR, null, $declaringClass, $inherited];
-        } elseif ($inherit && $reflectionProperty && !$reflectionProperty->isPromoted() && !str_contains((string) $reflectionProperty->getDocComment(), '@var') && [$docBlock, $source, $declaringClass] = $this->getInheritedDocBlock($reflectionProperty)) {
+        } elseif ($inherit && $reflectionProperty && !$reflectionProperty->isPromoted() && !str_contains((string) $reflectionProperty->getDocComment(), '@var') && [$docBlock, $source, $declaringClass] = $this->getInheritedDocBlock($reflectionProperty) ?: null) {
             $data = [$docBlock, $source, null, $declaringClass, true];
         } elseif ([$docBlock, $declaringClass] = $this->getDocBlockFromProperty($class, $property)) {
             $data = [$docBlock, self::PROPERTY, null, $declaringClass, false];
@@ -259,6 +259,11 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
             return null;
         }
 
+        // creating the context parses the whole file
+        if (!$rawDoc = $reflectionProperty->getDocComment()) {
+            return null;
+        }
+
         $reflector = $reflectionProperty->getDeclaringClass();
 
         foreach ($reflector->getTraits() as $trait) {
@@ -278,7 +283,7 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
             return null;
         } catch (\RuntimeException) {
             // Workaround for phpdocumentor/reflection-docblock < 6 not supporting ?Type<...> syntax
-            if (($rawDoc = $reflectionProperty->getDocComment()) && $docBlock = $this->getNullableGenericDocBlock($rawDoc, $context)) {
+            if ($docBlock = $this->getNullableGenericDocBlock($rawDoc, $context)) {
                 return [$docBlock, $declaringClass ?? ($reflector->isTrait() ? $originalClass : $reflector->getName())];
             }
 
@@ -287,9 +292,11 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
     }
 
     /**
+     * @param bool $inherit Whether a method without a type tag of its own inherits the docblock of the method that it overrides; set to false when the native type of the accessor is more precise than the type that it inherits
+     *
      * @return array{DocBlock, int, ?string, string, bool}|null
      */
-    private function getDocBlockFromMethod(string $class, string $ucFirstProperty, int $type, bool $inherit = false): ?array
+    private function getDocBlockFromMethod(string $class, string $ucFirstProperty, int $type, bool &$inherit): ?array
     {
         $prefixes = self::ACCESSOR === $type ? $this->accessorPrefixes : $this->mutatorPrefixes;
         $prefix = null;
@@ -337,6 +344,8 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
                 if ($inheritedDocBlock = $this->getInheritedDocBlock(self::ACCESSOR === $type ? $method : $method->getParameters()[0])) {
                     return [$inheritedDocBlock[0], $type, $prefix, $inheritedDocBlock[2], true];
                 }
+
+                $inherit = false !== $inheritedDocBlock;
             } else {
                 // a method that implements an abstract trait method uses the docblock of the trait when its own docblock has no tag for the type, for example when PHP gives it the docblock of a "use" statement
                 foreach ($method->getDeclaringClass()->getTraits() as $trait) {
@@ -348,6 +357,10 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
             }
         }
 
+        if (!$rawDoc = $method->getDocComment()) {
+            return null;
+        }
+
         $context = $this->createFromReflector(PhpDocInheritance::getDeclaringTrait($method) ?? $method->getDeclaringClass());
 
         try {
@@ -356,7 +369,7 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
             return null;
         } catch (\RuntimeException) {
             // Workaround for phpdocumentor/reflection-docblock < 6 not supporting ?Type<...> syntax
-            if (($rawDoc = $method->getDocComment()) && $docBlock = $this->getNullableGenericDocBlock($rawDoc, $context)) {
+            if ($docBlock = $this->getNullableGenericDocBlock($rawDoc, $context)) {
                 return [$docBlock, $type, $prefix, $declaringClass, false];
             }
 
@@ -367,13 +380,19 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
     /**
      * Returns the docblock that a member without a type tag of its own inherits, with the tag to read and the class that "self" refers to in it.
      *
-     * @return array{DocBlock, int, string}|null
+     * @return array{DocBlock, int, string}|false|null False when the native type of the member is more precise than the type of the docblock
      */
-    private function getInheritedDocBlock(\ReflectionMethod|\ReflectionParameter|\ReflectionProperty $member): ?array
+    private function getInheritedDocBlock(\ReflectionMethod|\ReflectionParameter|\ReflectionProperty $member): array|false|null
     {
         foreach (PhpDocInheritance::getOverriddenMembers($member) as [$overriddenMember, $docClass, $selfClass]) {
+            $documentedMember = $overriddenMember instanceof \ReflectionParameter ? $overriddenMember->getDeclaringFunction() : $overriddenMember;
+
+            if (!$documentedMember->getDocComment()) {
+                continue;
+            }
+
             try {
-                $docBlock = $this->docBlockFactory->create($overriddenMember instanceof \ReflectionParameter ? $overriddenMember->getDeclaringFunction() : $overriddenMember, $this->createFromReflector($docClass));
+                $docBlock = $this->docBlockFactory->create($documentedMember, $this->createFromReflector($docClass));
             } catch (\InvalidArgumentException|\RuntimeException) {
                 continue;
             }
@@ -389,7 +408,13 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
             }
 
             if ($docBlock->hasTag($tag)) {
-                return PhpDocInheritance::hasSameNativeType($member, $overriddenMember, $selfClass) ? [$docBlock, $source, $selfClass] : null;
+                if (!PhpDocInheritance::hasSameNativeType($member, $overriddenMember, $selfClass)) {
+                    return null;
+                }
+
+                $type = $this->getTypeFromDocBlock($docBlock, $source, $member->getDeclaringClass()->name, $selfClass, null, true);
+
+                return !$type || PhpDocInheritance::fitsAddedNativeType($type, $member, $overriddenMember) ? [$docBlock, $source, $selfClass] : false;
             }
         }
 
@@ -467,7 +492,7 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
 
         if ($type instanceof GenericType) {
             $wrappedType = $this->resolveClassKeywords($type->getWrappedType(), $typeContext);
-            $variableTypes = array_map(fn (Type $variableType): Type => $this->resolveClassKeywords($variableType, $typeContext), $type->getVariableTypes());
+            $variableTypes = \array_map(fn (Type $variableType): Type => $this->resolveClassKeywords($variableType, $typeContext), $type->getVariableTypes());
 
             if ($wrappedType === $type->getWrappedType() && $variableTypes === $type->getVariableTypes()) {
                 return $type;
@@ -477,7 +502,7 @@ class PhpDocExtractor implements PropertyDescriptionExtractorInterface, Property
         }
 
         if ($type instanceof UnionType) {
-            $types = array_map(fn (Type $unionType): Type => $this->resolveClassKeywords($unionType, $typeContext), $type->getTypes());
+            $types = \array_map(fn (Type $unionType): Type => $this->resolveClassKeywords($unionType, $typeContext), $type->getTypes());
 
             if ($types === $type->getTypes()) {
                 return $type;

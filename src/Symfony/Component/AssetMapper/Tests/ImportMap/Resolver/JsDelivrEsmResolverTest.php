@@ -12,6 +12,7 @@
 namespace Symfony\Component\AssetMapper\Tests\ImportMap\Resolver;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\AssetMapper\Exception\RuntimeException;
 use Symfony\Component\AssetMapper\ImportMap\ImportMapEntry;
@@ -491,6 +492,34 @@ class JsDelivrEsmResolverTest extends TestCase
         $resolver->downloadPackages(['package' => self::createRemoteEntry('package', '1.0.0')]);
     }
 
+    public function testUnavailableWebAssemblyModuleIsSkipped()
+    {
+        $content = 'fetch(new URL("kernel.wasm",new URL("/npm/kernel@1.2.3/web.js",import.meta.url).href)),fetch(new URL("simd.wasm",new URL("/npm/kernel@1.2.3/web.js",import.meta.url).href))';
+        $httpClient = new MockHttpClient(static fn (string $method, string $url) => match ($url) {
+            'https://cdn.jsdelivr.net/npm/kernel@1.2.3/+esm' => new MockResponse($content),
+            'https://cdn.jsdelivr.net/npm/kernel@1.2.3/kernel.wasm' => new MockResponse('File size exceeded the configured limit of 50 MB.', ['http_code' => 403]),
+            'https://cdn.jsdelivr.net/npm/kernel@1.2.3/simd.wasm' => new MockResponse("\0asm"),
+        });
+
+        $contents = (new JsDelivrEsmResolver($httpClient))->downloadPackages(['kernel' => self::createRemoteEntry('kernel', '1.2.3')]);
+
+        $this->assertSame('fetch(new URL("kernel.wasm",new URL("/npm/kernel@1.2.3/web.js",import.meta.url).href)),fetch(new URL(import.meta.resolve("./simd.wasm")))', $contents['kernel']['content']);
+        $this->assertSame(['/simd.wasm' => "\0asm"], $contents['kernel']['extraFiles']);
+    }
+
+    public function testUnavailableExtraFile()
+    {
+        $httpClient = new MockHttpClient([
+            new MockResponse('fetch(new URL("kernel.wasm",new URL("/npm/kernel@1.2.3/web.js",import.meta.url).href))'),
+            new MockResponse('Not found', ['http_code' => 404]),
+        ]);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Error 404 downloading extra imported files from jsDelivr for "kernel".');
+
+        (new JsDelivrEsmResolver($httpClient))->downloadPackages(['kernel' => self::createRemoteEntry('kernel', '1.2.3', ImportMapType::JS, null, true, ['kernel.wasm'])]);
+    }
+
     public static function provideDownloadPackagesTests()
     {
         yield 'single package' => [
@@ -578,6 +607,34 @@ class JsDelivrEsmResolverTest extends TestCase
                         '/themes/base/theme.css' => '.ui-icon{background-image:url("images/ui-icons.png")}',
                         '/themes/base/core.css' => '.ui-helper-hidden{display:none}',
                         '/themes/base/images/ui-icons.png' => 'png contents',
+                    ],
+                ],
+            ],
+        ];
+
+        yield 'files whose path starts with data or http are downloaded' => [
+            ['some-css-package/dist/main.css' => self::createRemoteEntry('some-css-package/dist/main.css', '1.0.0', ImportMapType::CSS)],
+            [
+                [
+                    'url' => '/some-css-package@1.0.0/dist/main.css',
+                    'body' => '.a{background:url(data/a.png)} .b{background:url("http/b.png")} .c{background:url(data:image/png;base64,iVBORw0KG)} .d{background:url(http://example.com/d.png)} .e{background:url(https://example.com/e.png)}',
+                ],
+                [
+                    'url' => '/some-css-package@1.0.0/dist/data/a.png',
+                    'body' => 'a contents',
+                ],
+                [
+                    'url' => '/some-css-package@1.0.0/dist/http/b.png',
+                    'body' => 'b contents',
+                ],
+            ],
+            [
+                'some-css-package/dist/main.css' => [
+                    'content' => '.a{background:url(data/a.png)} .b{background:url("http/b.png")} .c{background:url(data:image/png;base64,iVBORw0KG)} .d{background:url(http://example.com/d.png)} .e{background:url(https://example.com/e.png)}',
+                    'dependencies' => [],
+                    'extraFiles' => [
+                        '/dist/data/a.png' => 'a contents',
+                        '/dist/http/b.png' => 'b contents',
                     ],
                 ],
             ],
@@ -685,6 +742,41 @@ class JsDelivrEsmResolverTest extends TestCase
             ],
         ];
 
+        yield 'raw ESM package that is not minified' => [
+            ['quill' => self::createRemoteEntry('quill', '2.0.3', ImportMapType::JS, 'quill/themes/snow.js', false)],
+            [
+                [
+                    'url' => '/quill@2.0.3/themes/snow.js',
+                    'body' => $quill = <<<'EOF'
+                        import BaseTheme, { BaseTooltip } from './base.js';
+                        import icons, * as ui from '../ui/icons.js';
+                        export * as formats from '../formats/index.js';
+                        /**
+                         * import { SnowTheme } from './snow/example';
+                         */
+                        console.warn("import './warning.js'");
+                        const syntax = () => import('../modules/syntax.js').then(m => m.default);
+                        EOF,
+                ],
+                ['url' => '/quill@2.0.3/themes/base.js', 'body' => 'base'],
+                ['url' => '/quill@2.0.3/ui/icons.js', 'body' => 'icons'],
+                ['url' => '/quill@2.0.3/formats/index.js', 'body' => 'formats'],
+                ['url' => '/quill@2.0.3/modules/syntax.js', 'body' => 'syntax'],
+            ],
+            [
+                'quill' => [
+                    'content' => $quill,
+                    'dependencies' => [],
+                    'extraFiles' => [
+                        '/themes/base.js' => 'base',
+                        '/ui/icons.js' => 'icons',
+                        '/formats/index.js' => 'formats',
+                        '/modules/syntax.js' => 'syntax',
+                    ],
+                ],
+            ],
+        ];
+
         yield 'relative imports of every extra file are downloaded' => [
             ['fullcalendar' => self::createRemoteEntry('fullcalendar', '7.0.0', ImportMapType::JS, 'fullcalendar/index.js', false)],
             [
@@ -774,6 +866,107 @@ class JsDelivrEsmResolverTest extends TestCase
             ],
         ];
 
+        yield 'extra files of the importmap entry are downloaded' => [
+            ['kernel' => self::createRemoteEntry('kernel', version: '1.2.3', extraFiles: ['dist/kernel.wasm', '/dist/worker.js'])],
+            [
+                [
+                    'url' => '/kernel@1.2.3/+esm',
+                    'body' => 'console.log()',
+                ],
+                [
+                    'url' => '/kernel@1.2.3/dist/kernel.wasm',
+                    'body' => "\0asm\x01\0\0\0",
+                ],
+                [
+                    'url' => '/kernel@1.2.3/dist/worker.js',
+                    'body' => 'import "./tasks.js";',
+                ],
+                [
+                    'url' => '/kernel@1.2.3/dist/tasks.js',
+                    'body' => 'console.log()',
+                ],
+            ],
+            [
+                'kernel' => [
+                    'content' => 'console.log()',
+                    'dependencies' => [],
+                    'extraFiles' => [
+                        '/dist/kernel.wasm' => "\0asm\x01\0\0\0",
+                        '/dist/worker.js' => 'import "./tasks.js";',
+                        '/dist/tasks.js' => 'console.log()',
+                    ],
+                ],
+            ],
+        ];
+
+        yield 'WebAssembly modules loaded with import.meta.url are downloaded' => [
+            ['@kernel/web' => self::createRemoteEntry('@kernel/web', version: '1.2.3', extraFiles: ['dist/esm/kernel.wasm'])],
+            [
+                [
+                    'url' => '/@kernel/web@1.2.3/+esm',
+                    'body' => 'const a=new URL("/npm/@kernel/web@1.2.3/dist/esm/kernel.js",import.meta.url).href,b=new URL("kernel.wasm",new URL("/npm/@kernel/web@1.2.3/dist/esm/kernel.js",import.meta.url).href).href,c=new URL("../simd.wasm",new URL("/npm/@kernel/web@1.2.3/dist/esm/kernel.js",import.meta.url).href)',
+                ],
+                [
+                    'url' => '/@kernel/web@1.2.3/dist/esm/kernel.wasm',
+                    'body' => "\0asm\x01\0\0\0",
+                ],
+                [
+                    'url' => '/@kernel/web@1.2.3/dist/simd.wasm',
+                    'body' => "\0asm\x01\0\0\0",
+                ],
+            ],
+            [
+                '@kernel/web' => [
+                    'content' => 'const a=new URL("/npm/@kernel/web@1.2.3/dist/esm/kernel.js",import.meta.url).href,b=new URL(import.meta.resolve("./dist/esm/kernel.wasm")).href,c=new URL(import.meta.resolve("./dist/simd.wasm"))',
+                    'dependencies' => [],
+                    'extraFiles' => [
+                        '/dist/esm/kernel.wasm' => "\0asm\x01\0\0\0",
+                        '/dist/simd.wasm' => "\0asm\x01\0\0\0",
+                    ],
+                ],
+            ],
+        ];
+
+        yield 'WebAssembly modules are relative to the path of the importmap entry' => [
+            ['kernel/dist/web' => self::createRemoteEntry('kernel/dist/web', version: '1.2.3')],
+            [
+                [
+                    'url' => '/kernel@1.2.3/dist/web/+esm',
+                    'body' => 'fetch(new URL("kernel.wasm",new URL("/npm/kernel@1.2.3/lib/web.js",import.meta.url).href))',
+                ],
+                [
+                    'url' => '/kernel@1.2.3/lib/kernel.wasm',
+                    'body' => "\0asm\x01\0\0\0",
+                ],
+            ],
+            [
+                'kernel/dist/web' => [
+                    'content' => 'fetch(new URL(import.meta.resolve("../lib/kernel.wasm")))',
+                    'dependencies' => [],
+                    'extraFiles' => [
+                        '/lib/kernel.wasm' => "\0asm\x01\0\0\0",
+                    ],
+                ],
+            ],
+        ];
+
+        yield 'URLs that are not WebAssembly modules of the package are kept' => [
+            ['kernel' => self::createRemoteEntry('kernel', version: '1.2.3')],
+            [
+                [
+                    'url' => '/kernel@1.2.3/+esm',
+                    'body' => $content = 'new Worker(new URL("worker.js",new URL("/npm/kernel@1.2.3/web.js",import.meta.url).href)),fetch(new URL("https://example.com/kernel.wasm",new URL("/npm/kernel@1.2.3/web.js",import.meta.url).href)),fetch(new URL("other.wasm",new URL("/npm/other@1.2.3/web.js",import.meta.url).href))',
+                ],
+            ],
+            [
+                'kernel' => [
+                    'content' => $content,
+                    'dependencies' => [],
+                    'extraFiles' => [],
+                ],
+            ],
+        ];
+
         yield 'make imports point to file and relative' => [
             [
                 'twig' => self::createRemoteEntry('twig', version: '1.16.0'),
@@ -788,6 +981,25 @@ class JsDelivrEsmResolverTest extends TestCase
                 'twig' => [
                     'content' => 'import e from"locutus/php/strings/sprintf";console.log()',
                     'dependencies' => ['locutus/php/strings/sprintf'],
+                    'extraFiles' => [],
+                ],
+            ],
+        ];
+
+        yield 'lazy imports are made bare' => [
+            [
+                'jspdf' => self::createRemoteEntry('jspdf', version: '4.2.1'),
+            ],
+            [
+                [
+                    'url' => '/jspdf@4.2.1/+esm',
+                    'body' => 'import{deflate as t}from"/npm/fflate@0.8.2/+esm";const e=()=>import("/npm/html2canvas/+esm").catch(t)',
+                ],
+            ],
+            [
+                'jspdf' => [
+                    'content' => 'import{deflate as t}from"fflate";const e=()=>import("html2canvas").catch(t)',
+                    'dependencies' => ['fflate', 'html2canvas'],
                     'extraFiles' => [],
                 ],
             ],
@@ -854,6 +1066,52 @@ class JsDelivrEsmResolverTest extends TestCase
                 ],
             ],
         ];
+    }
+
+    public function testDownloadRawPackageSkipsTheLazyFilesThatAreMissing()
+    {
+        $httpClient = new MockHttpClient(static fn ($method, $url) => match (true) {
+            str_ends_with($url, '/editor@1.0.0/index.js') => new MockResponse('import "./core.js"; const css = () => import("./css.js"), node = () => import("./node.js");'),
+            str_ends_with($url, '/editor@1.0.0/core.js') => new MockResponse('core'),
+            str_ends_with($url, '/editor@1.0.0/css.js') => new MockResponse('css'),
+            default => new MockResponse('Couldn\'t find the requested file.', ['http_code' => 404]),
+        });
+
+        $packages = (new JsDelivrEsmResolver($httpClient))->downloadPackages([
+            'editor' => self::createRemoteEntry('editor', '1.0.0', ImportMapType::JS, 'editor/index.js', false),
+        ]);
+
+        $this->assertSame(['/core.js' => 'core', '/css.js' => 'css'], $packages['editor']['extraFiles']);
+    }
+
+    public function testDownloadRawPackageFailsWhenALazyFileCannotBeDownloaded()
+    {
+        $httpClient = new MockHttpClient(static fn ($method, $url) => str_ends_with($url, '/editor@1.0.0/index.js')
+            ? new MockResponse('const css = () => import("./css.js");')
+            : new MockResponse('Service unavailable', ['http_code' => 503])
+        );
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Error 503 downloading extra imported files from jsDelivr for "editor".');
+
+        (new JsDelivrEsmResolver($httpClient))->downloadPackages([
+            'editor' => self::createRemoteEntry('editor', '1.0.0', ImportMapType::JS, 'editor/index.js', false),
+        ]);
+    }
+
+    public function testDownloadRawPackageFailsWhenAnImportedFileIsMissing()
+    {
+        $httpClient = new MockHttpClient(static fn ($method, $url) => str_ends_with($url, '/editor@1.0.0/index.js')
+            ? new MockResponse('const lazy = () => import("./core.js"); import "./core.js";')
+            : new MockResponse('Couldn\'t find the requested file.', ['http_code' => 404])
+        );
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Error 404 downloading extra imported files from jsDelivr for "editor".');
+
+        (new JsDelivrEsmResolver($httpClient))->downloadPackages([
+            'editor' => self::createRemoteEntry('editor', '1.0.0', ImportMapType::JS, 'editor/index.js', false),
+        ]);
     }
 
     public function testDownloadCssFileWithUrlReferences()
@@ -957,6 +1215,90 @@ class JsDelivrEsmResolverTest extends TestCase
             '/fonts/a.woff2' => 'a font contents',
             '/b.woff2' => 'b font contents',
         ], $actualReturn['some-css-package']['extraFiles']);
+    }
+
+    public function testResolvePackagesSkipsTheLazyImportsThatFail()
+    {
+        $httpClient = new MockHttpClient(static fn ($method, $url) => match (true) {
+            str_contains($url, '/unknown/resolved') => new MockResponse('Not found', ['http_code' => 404]),
+            str_contains($url, '/resolved') => new MockResponse(json_encode(['version' => '1.0.0'])),
+            str_contains($url, '/entrypoints') => new MockResponse(json_encode(['entrypoints' => []])),
+            str_ends_with($url, '/editor@1.0.0/+esm') => new MockResponse('const l=[()=>import("/npm/editor@1.0.0/css.js/+esm"),()=>import("/npm/editor@1.0.0/php.js/+esm"),()=>import("/npm/unknown/+esm"),()=>import("/npm/huge@1.0.0/+esm"),()=>import("/npm/sharp@1.0.0/+esm")]'),
+            str_ends_with($url, '/huge@1.0.0/+esm') => new MockResponse('Package size exceeded the configured limit of 150 MB.', ['http_code' => 403]),
+            str_ends_with($url, '/sharp@1.0.0/+esm') => new MockResponse('Failed to bundle sharp@1.0.0 as ESM.', ['http_code' => 500]),
+            str_ends_with($url, '/editor@1.0.0/css.js/+esm') => new MockResponse('import"/npm/css-parser@1.0.0/+esm"'),
+            default => new MockResponse('Couldn\'t find the requested file.', ['http_code' => 404]),
+        });
+
+        $provider = new JsDelivrEsmResolver($httpClient);
+        $packages = $provider->resolvePackages([new PackageRequireOptions('editor')]);
+
+        $this->assertSame(['editor', 'editor/css.js'], array_map(static fn ($package) => $package->requireOptions->packageModuleSpecifier, $packages));
+    }
+
+    #[DataProvider('provideFailingUrls')]
+    public function testResolvePackagesFailsWhenALazyImportFailsWithAnotherError(string $failingUrl, string $expectedMessage)
+    {
+        $httpClient = new MockHttpClient(static fn ($method, $url) => match (true) {
+            str_contains($url, $failingUrl) => new MockResponse('Service unavailable', ['http_code' => 503]),
+            str_contains($url, '/resolved') => new MockResponse(json_encode(['version' => '1.0.0'])),
+            str_contains($url, '/entrypoints') => new MockResponse(json_encode(['entrypoints' => []])),
+            default => new MockResponse('const l=()=>import("/npm/highlighter/+esm")'),
+        });
+
+        $provider = new JsDelivrEsmResolver($httpClient);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage($expectedMessage);
+
+        $provider->resolvePackages([new PackageRequireOptions('editor')]);
+    }
+
+    public static function provideFailingUrls(): iterable
+    {
+        yield ['/highlighter/resolved', 'Error 503 finding version from jsDelivr for the following packages: "highlighter".'];
+        yield ['/highlighter@1.0.0/+esm', 'Error 503 requiring packages from jsDelivr for "highlighter".'];
+    }
+
+    public function testResolvePackagesRequestsAModuleImportedSeveralTimesOnce()
+    {
+        $urls = [];
+        $httpClient = new MockHttpClient(static function ($method, $url) use (&$urls) {
+            $urls[] = $url;
+
+            return match (true) {
+                str_contains($url, '/resolved') => new MockResponse(json_encode(['version' => '1.0.0'])),
+                str_contains($url, '/entrypoints') => new MockResponse(json_encode(['entrypoints' => []])),
+                str_ends_with($url, '/charts@1.0.0/+esm') => new MockResponse('import"/npm/colors@1.0.0/+esm";const l=[()=>import("/npm/bar@1.0.0/+esm"),()=>import("/npm/pie@1.0.0/+esm")]'),
+                str_ends_with($url, '/shapes@1.0.0/+esm') => new MockResponse('shapes'),
+                default => new MockResponse('import"/npm/shapes@1.0.0/+esm"'),
+            };
+        });
+
+        $provider = new JsDelivrEsmResolver($httpClient);
+        $packages = $provider->resolvePackages([new PackageRequireOptions('charts')]);
+
+        $this->assertSame(['charts', 'colors', 'bar', 'pie', 'shapes'], array_map(static fn ($package) => $package->requireOptions->packageModuleSpecifier, $packages));
+        $this->assertSame(array_unique($urls), $urls);
+    }
+
+    #[TestWith(['import"/npm/css-parser@1.0.0/+esm";const l=()=>import("/npm/css-parser@1.0.0/+esm")'])]
+    #[TestWith(['const l=()=>import("/npm/css-parser@1.0.0/+esm");import"/npm/css-parser@1.0.0/+esm"'])]
+    public function testResolvePackagesFailsWhenAnImportThatIsNotLazyFails(string $content)
+    {
+        $httpClient = new MockHttpClient(static fn ($method, $url) => match (true) {
+            str_contains($url, '/resolved') => new MockResponse(json_encode(['version' => '1.0.0'])),
+            str_contains($url, '/entrypoints') => new MockResponse(json_encode(['entrypoints' => []])),
+            str_ends_with($url, '/editor@1.0.0/+esm') => new MockResponse($content),
+            default => new MockResponse('Couldn\'t find the requested file.', ['http_code' => 404]),
+        });
+
+        $provider = new JsDelivrEsmResolver($httpClient);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Error 404 requiring packages from jsDelivr for "css-parser".');
+
+        $provider->resolvePackages([new PackageRequireOptions('editor')]);
     }
 
     public function testResolvePackagesRejectsDotSegmentsInImports()
@@ -1149,12 +1491,21 @@ class JsDelivrEsmResolverTest extends TestCase
                 ['@datadog/browser-rum/esm/boot/startRecording.js', '6.3.0'],
             ],
         ];
+
+        yield 'dynamic imports without await' => [
+            'return(e.canvg?Promise.resolve(e.canvg):import("/npm/canvg/+esm")).catch(t);const a=[{id:"flowchart",load:()=>import("/npm/@mermaid-js/diagram-flowchart@13.0.0/+esm").then((t=>t.default))},{id:"abap",import:(()=>import("/npm/@shikijs/langs@4.8.2/abap/+esm"))}];',
+            [
+                ['canvg', ''],
+                ['@mermaid-js/diagram-flowchart', '13.0.0'],
+                ['@shikijs/langs/abap', '4.8.2'],
+            ],
+        ];
     }
 
-    private static function createRemoteEntry(string $importName, string $version, ImportMapType $type = ImportMapType::JS, ?string $packageSpecifier = null, bool $useEsm = true): ImportMapEntry
+    private static function createRemoteEntry(string $importName, string $version, ImportMapType $type = ImportMapType::JS, ?string $packageSpecifier = null, bool $useEsm = true, array $extraFiles = []): ImportMapEntry
     {
         $packageSpecifier ??= $importName;
 
-        return ImportMapEntry::createRemote($importName, $type, 'does not matter', $version, $packageSpecifier, false, $useEsm);
+        return ImportMapEntry::createRemote($importName, $type, 'does not matter', $version, $packageSpecifier, false, $useEsm, $extraFiles);
     }
 }

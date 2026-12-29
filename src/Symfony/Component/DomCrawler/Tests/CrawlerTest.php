@@ -13,7 +13,6 @@ namespace Symfony\Component\DomCrawler\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
-use PHPUnit\Framework\Error\Notice;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DomCrawler\Crawler;
 use Symfony\Component\DomCrawler\Form;
@@ -101,6 +100,18 @@ class CrawlerTest extends TestCase
         $this->assertEquals('foo', $crawler->filterXPath('//div')->attr('class'), '->addHtmlContent() adds nodes from an HTML string');
     }
 
+    public function testHtmlCopyPreservesTextAndSiblingOrder()
+    {
+        $crawler = $this->createCrawler();
+        $crawler->addHtmlContent('<html><body><p id="a">A &amp; B &lt;x&gt;</p><p></p><p>one<!--two--><b>three</b>four</p></body></html><!--outside-->');
+
+        $this->assertSame(['A & B <x>', '', 'onethreefour'], $crawler->filterXPath('//p')->extract(['_text']));
+        $this->assertSame('one<!--two--><b>three</b>four', $crawler->filterXPath('//p')->last()->html());
+        $document = $crawler->getNode(0)->ownerDocument;
+        $this->assertSame('A & B <x>', $document->getElementById('a')->textContent);
+        $this->assertNull($document->documentElement->nextSibling);
+    }
+
     public function testAddHtmlContentWithBaseTag()
     {
         $crawler = $this->createCrawler();
@@ -170,6 +181,11 @@ class CrawlerTest extends TestCase
         $crawler->addHtmlContent('<p><a href="1">x<a href="2">y</a>');
 
         $this->assertSame('<a href="1">x</a><a href="2">y</a>', $crawler->filterXPath('//p')->html());
+
+        $crawler = $this->createCrawler();
+        $crawler->addHtmlContent('<p><b c</strong></p>');
+
+        $this->assertSame('<b strong=""></b>', $crawler->filterXPath('//p')->html());
     }
 
     public function testAddXmlContent()
@@ -277,7 +293,7 @@ class CrawlerTest extends TestCase
     public static function provideAmplifyingXmlContent(): iterable
     {
         yield 'parameter entity' => ['<!DOCTYPE r [<!ENTITY % a "'.str_repeat('<!--c-->', 800).'">'.str_repeat('%a;', 2000).']><r/>'];
-        yield 'attribute defaults' => ['<!DOCTYPE r ['.implode('', array_map(static fn ($i) => '<!ATTLIST e a'.$i.' CDATA "v">', range(1, 500))).']><r>'.str_repeat('<e/>', 500).'</r>'];
+        yield 'attribute defaults' => ['<!DOCTYPE r ['.implode('', \array_map(static fn ($i) => '<!ATTLIST e a'.$i.' CDATA "v">', range(1, 500))).']><r>'.str_repeat('<e/>', 500).'</r>'];
     }
 
     #[RequiresPhpExtension('iconv')]
@@ -506,13 +522,6 @@ class CrawlerTest extends TestCase
     {
         $this->assertEquals('first', $this->createTestCrawler()->filterXPath('//li')->attr('class'), '->attr() returns the attribute of the first element of the node list');
 
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->attr('class');
-            $this->fail('->attr() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->attr() throws an \InvalidArgumentException if the node list is empty');
-        }
-
         $this->assertSame('my value', $this->createTestCrawler()->filterXPath('//notexists')->attr('class', 'my value'));
         $this->assertSame('my value', $this->createTestCrawler()->filterXPath('//li')->attr('attr-not-exists', 'my value'));
     }
@@ -531,25 +540,11 @@ class CrawlerTest extends TestCase
     public function testNodeName()
     {
         $this->assertEquals('li', $this->createTestCrawler()->filterXPath('//li')->nodeName(), '->nodeName() returns the node name of the first element of the node list');
-
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->nodeName();
-            $this->fail('->nodeName() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->nodeName() throws an \InvalidArgumentException if the node list is empty');
-        }
     }
 
     public function testText()
     {
         $this->assertEquals('One', $this->createTestCrawler()->filterXPath('//li')->text(), '->text() returns the node value of the first element of the node list');
-
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->text();
-            $this->fail('->text() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->text() throws an \InvalidArgumentException if the node list is empty');
-        }
 
         $this->assertSame('my value', $this->createTestCrawler(null)->filterXPath('//ol')->text('my value'));
     }
@@ -614,13 +609,6 @@ class CrawlerTest extends TestCase
     {
         $this->assertEquals('<img alt="Bar">', $this->createTestCrawler()->filterXPath('//a[5]')->html());
         $this->assertEquals('<input type="text" value="TextValue" name="TextName"><input type="submit" value="FooValue" name="FooName" id="FooId"><input type="button" value="BarValue" name="BarName" id="BarId"><button value="ButtonValue" name="ButtonName" id="ButtonId"><input type="submit" value="FooBarValue" name="FooBarName" form="FooFormId"><input type="text" value="FooTextValue" name="FooTextName" form="FooFormId"><input type="image" alt="ImageAlt" form="FooFormId"></button>', trim(preg_replace('~>\s+<~', '><', $this->createTestCrawler()->filterXPath('//form[@id="FooFormId"]')->html())));
-
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->html();
-            $this->fail('->html() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->html() throws an \InvalidArgumentException if the node list is empty');
-        }
 
         $this->assertSame('my value', $this->createTestCrawler(null)->filterXPath('//ol')->html('my value'));
     }
@@ -702,6 +690,30 @@ class CrawlerTest extends TestCase
 
         $this->assertCount(1, $crawler, '->filterXPath() lets to override the default namespace prefix');
         $this->assertSame('tag:youtube.com,2008:video:kgZRZmEc9j4', $crawler->text());
+    }
+
+    public function testFilterXPathWithCustomDefaultNamespaceInSubCrawler()
+    {
+        $crawler = $this->createTestXmlCrawler();
+        $crawler->setDefaultNamespacePrefix('x');
+
+        $this->assertSame('tag:youtube.com,2008:video:kgZRZmEc9j4', $crawler->children()->filterXPath('//x:id')->text());
+        $this->assertCount(1, $crawler->filterXPath('//x:entry'));
+    }
+
+    public function testFilterXPathWithCustomDefaultNamespaceSetAfterAQuery()
+    {
+        $crawler = $this->createTestXmlCrawler();
+
+        try {
+            $crawler->filterXPath('//x:entry');
+            $this->fail('->filterXPath() throws an \InvalidArgumentException when the prefix has no namespace');
+        } catch (\InvalidArgumentException) {
+        }
+
+        $crawler->setDefaultNamespacePrefix('x');
+
+        $this->assertCount(1, $crawler->filterXPath('//x:entry'));
     }
 
     public function testFilterXPathWithNamespace()
@@ -1232,13 +1244,6 @@ class CrawlerTest extends TestCase
 
         $crawler = $this->createTestCrawler('http://example.com/bar')->selectLink('GetLink');
         $this->assertEquals('http://example.com/bar?get=param', $crawler->link()->getUri(), '->link() returns a Link instance');
-
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->link();
-            $this->fail('->link() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->link() throws an \InvalidArgumentException if the node list is empty');
-        }
     }
 
     public function testInvalidLink()
@@ -1252,22 +1257,15 @@ class CrawlerTest extends TestCase
     public function testInvalidLinks()
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('The selected node should be instance of DOMElement');
+        $this->expectExceptionMessage('The current node list should contain only DOMElement instances');
         $crawler = $this->createTestCrawler('http://example.com/bar/');
-        $crawler->filterXPath('//li/text()')->link();
+        $crawler->filterXPath('//li/text()')->links();
     }
 
     public function testImage()
     {
         $crawler = $this->createTestCrawler('http://example.com/bar/')->selectImage('Bar');
         $this->assertInstanceOf(Image::class, $crawler->image(), '->image() returns an Image instance');
-
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->image();
-            $this->fail('->image() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->image() throws an \InvalidArgumentException if the node list is empty');
-        }
     }
 
     public function testSelectLinkAndLinkFiltered()
@@ -1328,7 +1326,7 @@ class CrawlerTest extends TestCase
         $images = $crawler->images();
         $this->assertContainsOnlyInstancesOf('Symfony\\Component\\DomCrawler\\Image', $images, '->images() returns an array of Image instances');
 
-        $this->assertEquals([], $this->createTestCrawler()->filterXPath('//ol')->links(), '->links() returns an empty array if the node selection is empty');
+        $this->assertEquals([], $this->createTestCrawler()->filterXPath('//ol')->images(), '->images() returns an empty array if the node selection is empty');
     }
 
     public function testForm()
@@ -1344,13 +1342,6 @@ class CrawlerTest extends TestCase
         $this->assertEquals(['FooName' => 'FooBar', 'TextName' => 'TextValue', 'FooTextName' => 'FooTextValue'], $crawler->form(['FooName' => 'FooBar'])->getValues(), '->form() takes an array of values to submit as its first argument');
         $this->assertEquals(['FooName' => 'FooValue', 'TextName' => 'TextValue', 'FooTextName' => 'FooTextValue'], $crawler->form()->getValues(), '->getValues() returns correct form values');
         $this->assertEquals(['FooBarName' => 'FooBarValue', 'TextName' => 'TextValue', 'FooTextName' => 'FooTextValue'], $crawler2->form()->getValues(), '->getValues() returns correct form values');
-
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->form();
-            $this->fail('->form() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->form() throws an \InvalidArgumentException if the node list is empty');
-        }
     }
 
     #[DataProvider('provideHtmlFormValues')]
@@ -1517,13 +1508,6 @@ class CrawlerTest extends TestCase
         $this->assertEquals(2, $nodes->count());
         $this->assertEquals('Two', $nodes->eq(0)->text());
         $this->assertEquals('Three', $nodes->eq(1)->text());
-
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->siblings();
-            $this->fail('->siblings() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->siblings() throws an \InvalidArgumentException if the node list is empty');
-        }
     }
 
     public static function provideMatchTests()
@@ -1860,13 +1844,6 @@ class CrawlerTest extends TestCase
         $nodes = $crawler->nextAll();
         $this->assertEquals(1, $nodes->count());
         $this->assertEquals('Three', $nodes->eq(0)->text());
-
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->nextAll();
-            $this->fail('->nextAll() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->nextAll() throws an \InvalidArgumentException if the node list is empty');
-        }
     }
 
     public function testPreviousAll()
@@ -1878,13 +1855,6 @@ class CrawlerTest extends TestCase
         $nodes = $crawler->previousAll();
         $this->assertEquals(2, $nodes->count());
         $this->assertEquals('Two', $nodes->eq(0)->text());
-
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->previousAll();
-            $this->fail('->previousAll() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->previousAll() throws an \InvalidArgumentException if the node list is empty');
-        }
     }
 
     public function testChildren()
@@ -1899,20 +1869,7 @@ class CrawlerTest extends TestCase
         $this->assertEquals('Two', $nodes->eq(1)->text());
         $this->assertEquals('Three', $nodes->eq(2)->text());
 
-        try {
-            $this->createTestCrawler()->filterXPath('//ol')->children();
-            $this->fail('->children() throws an \InvalidArgumentException if the node list is empty');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true, '->children() throws an \InvalidArgumentException if the node list is empty');
-        }
-
-        try {
-            $crawler = $this->createCrawler('<p></p>');
-            $crawler->filter('p')->children();
-            $this->assertTrue(true, '->children() does not trigger a notice if the node has no children');
-        } catch (Notice $e) {
-            $this->fail('->children() does not trigger a notice if the node has no children');
-        }
+        $this->assertCount(0, $this->createCrawler('<p></p>')->filter('p')->children());
     }
 
     public function testFilteredChildren()
@@ -1959,11 +1916,32 @@ class CrawlerTest extends TestCase
         $this->assertEquals(0, $this->createTestCrawler()->filterXPath('//html')->ancestors()->count());
     }
 
-    public function testAncestorsThrowsIfNodeListIsEmpty()
+    #[DataProvider('provideMethodsRequiringANode')]
+    public function testMethodThrowsIfNodeListIsEmpty(string $method, string ...$arguments)
     {
+        $crawler = $this->createTestCrawler()->filterXPath('//ol');
+
         $this->expectException(\InvalidArgumentException::class);
 
-        $this->createTestCrawler()->filterXPath('//ol')->ancestors();
+        $crawler->$method(...$arguments);
+    }
+
+    public static function provideMethodsRequiringANode(): iterable
+    {
+        yield ['attr', 'class'];
+        yield ['nodeName'];
+        yield ['text'];
+        yield ['html'];
+        yield ['outerHtml'];
+        yield ['link'];
+        yield ['image'];
+        yield ['form'];
+        yield ['siblings'];
+        yield ['closest', 'div'];
+        yield ['nextAll'];
+        yield ['previousAll'];
+        yield ['children'];
+        yield ['ancestors'];
     }
 
     #[DataProvider('getBaseTagData')]

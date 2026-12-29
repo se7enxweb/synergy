@@ -13,10 +13,86 @@ namespace Symfony\Component\Console\Tests\Question;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Exception\InvalidArgumentException;
 use Symfony\Component\Console\Question\ChoiceQuestion;
 
 class ChoiceQuestionTest extends TestCase
 {
+    #[DataProvider('provideReturnKeys')]
+    public function testReturnKeys(array $choices, string $answer, bool $multiselect, mixed $expected)
+    {
+        $question = new ChoiceQuestion('Pick a choice', $choices);
+        $question->setReturnKeys(true);
+        $question->setMultiselect($multiselect);
+
+        $this->assertSame($expected, $question->getValidator()($answer));
+    }
+
+    public static function provideReturnKeys(): iterable
+    {
+        yield 'list by index' => [['red', 'blue'], '1', false, '1'];
+        yield 'list by value' => [['red', 'blue'], 'blue', false, '1'];
+        yield 'numeric identifiers' => [[10 => 'red', 20 => 'blue'], '20', false, '20'];
+        yield 'duplicate labels by key' => [[10 => 'same', 20 => 'same'], '20', false, '20'];
+        yield 'multiple keys' => [['red', 'green', 'blue'], '2, 0', true, ['2', '0']];
+        yield 'multiple labels' => [['red', 'blue'], 'blue, red', true, ['1', '0']];
+        yield 'mixed keys' => [[0 => 'red', 'blue' => 'Blue'], '0', false, '0'];
+        yield 'stringable label' => [[new StringChoice('Red')], 'Red', false, '0'];
+    }
+
+    public function testReturnValuesCanBeRequestedForStringKeys()
+    {
+        $question = new ChoiceQuestion('Pick a choice', ['r' => 'red', 'b' => 'blue']);
+        $question->setReturnKeys(false);
+
+        $this->assertSame('blue', $question->getValidator()('b'));
+        $this->assertSame('red', $question->getValidator()('red'));
+    }
+
+    #[DataProvider('provideChoiceValues')]
+    public function testReturningValuesPreservesTheirTypes(mixed $value)
+    {
+        $question = new ChoiceQuestion('Pick a choice', ['key' => $value]);
+        $question->setReturnKeys(false);
+
+        $this->assertSame($value, $question->getValidator()('key'));
+    }
+
+    public static function provideChoiceValues(): iterable
+    {
+        yield 'false' => [false];
+        yield 'integer' => [42];
+        yield 'stringable' => [new StringChoice('Label')];
+    }
+
+    public function testReturnKeysCanBeResetToAutomaticBehavior()
+    {
+        $question = new ChoiceQuestion('Pick a choice', ['red', 'blue']);
+        $question->setReturnKeys(true);
+        $this->assertSame('1', $question->getValidator()('1'));
+
+        $question->setReturnKeys(null);
+        $this->assertSame('blue', $question->getValidator()('1'));
+
+        $question = new ChoiceQuestion('Pick a choice', ['r' => 'red', 'b' => 'blue']);
+        $question->setReturnKeys(false);
+        $question->setReturnKeys(null);
+        $this->assertSame('b', $question->getValidator()('blue'));
+    }
+
+    public function testReturnKeysKeepsValidationAndCustomErrorMessages()
+    {
+        $question = new ChoiceQuestion('Pick a choice', ['red', 'blue']);
+        $question->setMultiselect(true);
+        $question->setReturnKeys(true);
+        $question->setErrorMessage('Unknown choice: %s');
+        $this->assertSame(['1', '0'], $question->getValidator()('1,0'));
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Unknown choice: missing');
+        $question->getValidator()('missing');
+    }
+
     #[DataProvider('selectUseCases')]
     public function testSelectUseCases($multiSelect, $answers, $expected, $message, $default = null)
     {
@@ -130,6 +206,48 @@ class ChoiceQuestionTest extends TestCase
         ];
     }
 
+    #[DataProvider('selectByDisplayedTextProvider')]
+    public function testSelectByDisplayedText(array $choices, string $answer, mixed $expected, bool $multiselect = false)
+    {
+        $question = new ChoiceQuestion('A question', $choices);
+        $question->setMultiselect($multiselect);
+
+        $this->assertSame($expected, $question->getValidator()($answer));
+    }
+
+    public static function selectByDisplayedTextProvider(): iterable
+    {
+        yield 'a longer number after an equal shorter one' => [['8.1', '8.10', '8.2'], '8.10', '8.10'];
+        yield 'a trailing zero' => [['3.2', '3.20'], '3.20', '3.20'];
+        yield 'an integer after an equal float' => [['1.0', '1'], '1', '1'];
+        yield 'associative choices' => [['a' => '8.1', 'b' => '8.10'], '8.10', 'b'];
+        yield 'multiselect' => [['8.1', '8.10', '8.2'], '8.10,8.1', ['8.10', '8.1'], true];
+        yield 'an integer by its text' => [[10, 20], '20', 20];
+        yield 'a float by its text' => [[1.5, 2.5], '2.5', 2.5];
+        yield 'a key before a false choice' => [['enabled', false], '0', 'enabled'];
+        yield 'a true choice by its text' => [['abc', true], '1', true];
+        yield 'a key before a text with spaces' => [['dev' => 'Development', 'prod' => ' dev '], 'dev', 'dev'];
+    }
+
+    #[DataProvider('answerMatchingNoChoiceProvider')]
+    public function testAnswerMatchingNoChoice(array $choices, string $answer)
+    {
+        $question = new ChoiceQuestion('A question', $choices);
+
+        $this->expectException(InvalidArgumentException::class);
+        $question->getValidator()($answer);
+    }
+
+    public static function answerMatchingNoChoiceProvider(): iterable
+    {
+        yield 'any text for a true choice' => [['abc', true], 'xyz'];
+        yield 'any text for an associative true choice' => [['yes' => true, 'no' => false], 'nonsense'];
+        yield 'another spelling of a number' => [['8.1', '8.2'], '8.10'];
+        yield 'scientific notation' => [['-1', '10'], '1e1'];
+        yield 'a leading zero' => [[1, 2], '01'];
+        yield 'choices without a text' => [[['x'], new \stdClass()], 'x'];
+    }
+
     public function testSelectFalseChoice()
     {
         $question = new ChoiceQuestion('A question', ['enabled', false]);
@@ -160,7 +278,7 @@ class ChoiceQuestionTest extends TestCase
     {
         $question = new ChoiceQuestion('A question', ['enabled', false]);
 
-        $this->expectException(\Symfony\Component\Console\Exception\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $question->getValidator()('invalid');
     }
 

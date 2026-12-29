@@ -23,6 +23,9 @@ class ConditionalNodeTest extends AbstractNodeTestCase
             [1, new ConditionalNode(new ConstantNode(true), new ConstantNode(1), new ConstantNode(2))],
             [2, new ConditionalNode(new ConstantNode(false), new ConstantNode(1), new ConstantNode(2))],
             [3, new ConditionalNode($node = new ConstantNode(3), $node, new ConstantNode(2))],
+            [2, new ConditionalNode($node = new ConstantNode(0), $node, new ConstantNode(2))],
+            [2, new ConditionalNode($node = new ConstantNode('0'), $node, new ConstantNode(2))],
+            [2, new ConditionalNode($node = new ConstantNode([]), $node, new ConstantNode(2))],
         ];
     }
 
@@ -49,12 +52,11 @@ class ConditionalNodeTest extends AbstractNodeTestCase
         $node = new ConditionalNode($expr = new ConstantNode(3), $expr, new ConstantNode(2));
 
         $this->assertSame(<<<'EOF'
-ConditionalNode(
-    ConstantNode(value: 3)
-    ConstantNode(value: 2)
-)
-EOF
-            , (string) $node);
+            ConditionalNode(
+                ConstantNode(value: 3)
+                ConstantNode(value: 2)
+            )
+            EOF, (string) $node);
         $this->assertSame($expr, $node->nodes['expr2']);
     }
 

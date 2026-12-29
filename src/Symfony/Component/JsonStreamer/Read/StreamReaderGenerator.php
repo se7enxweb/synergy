@@ -67,7 +67,8 @@ final class StreamReaderGenerator
      */
     public function generate(Type $type, bool $decodeFromStream, array $options = []): string
     {
-        $path = \sprintf('%s%s%s.%s%s.php', $this->streamReadersDir, \DIRECTORY_SEPARATOR, hash('xxh128', StreamerDumper::FORMAT_VERSION.$type), self::cacheVariant($options), $decodeFromStream ? '.stream' : '');
+        $path = $this->getPath($type, $decodeFromStream, $options);
+
         $generateContent = function () use ($type, $decodeFromStream, $options): string {
             $this->phpGenerator ??= new PhpGenerator($this->transformers);
 
@@ -77,6 +78,14 @@ final class StreamReaderGenerator
         $this->dumper->dump($type, $path, $generateContent);
 
         return $path;
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    public function getPath(Type $type, bool $decodeFromStream, array $options = []): string
+    {
+        return \sprintf('%s%s%s.%s%s.php', $this->streamReadersDir, \DIRECTORY_SEPARATOR, hash('xxh128', StreamerDumper::FORMAT_VERSION.$type), self::cacheVariant($options), $decodeFromStream ? '.stream' : '');
     }
 
     /**
@@ -293,7 +302,7 @@ final class StreamReaderGenerator
 
             $variableTypes = [];
             foreach (array_keys($genericTypes[$groupKey][0]->getVariableTypes()) as $i) {
-                $variableTypes[] = CollectionType::mergeCollectionValueTypes(array_map(static function (GenericType $t) use ($i): Type {
+                $variableTypes[] = CollectionType::mergeCollectionValueTypes(\array_map(static function (GenericType $t) use ($i): Type {
                     $variableType = $t->getVariableTypes()[$i];
 
                     // "never" and "void" cannot be part of a union

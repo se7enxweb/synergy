@@ -11,6 +11,7 @@
 
 namespace Symfony\Component\DependencyInjection\Compiler;
 
+use Symfony\Component\DependencyInjection\Argument\EnvClosureArgument;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Exception\ParameterNotFoundException;
@@ -75,8 +76,13 @@ class ResolveParameterPlaceHoldersPass extends AbstractRecursivePass
 
             return $this->resolveArrays || !$v || !\is_array($v) ? $v : $value;
         }
+        if ($value instanceof EnvClosureArgument) {
+            return new EnvClosureArgument($this->processValue($value->getValue()) ?? $value->getValue(), $value->getDefault(), $value->isStringable());
+        }
         if ($value instanceof Definition) {
-            $value->setBindings($this->processValue($value->getBindings()));
+            if ($bindings = $value->getBindings()) {
+                $value->setBindings($this->processValue($bindings));
+            }
             $changes = $value->getChanges();
             if (isset($changes['class'])) {
                 $value->setClass($this->bag->resolveValue($value->getClass()));
@@ -93,7 +99,7 @@ class ResolveParameterPlaceHoldersPass extends AbstractRecursivePass
 
         $value = parent::processValue($value, $isRoot);
 
-        if ($value && \is_array($value)) {
+        if (\is_array($value) && !array_is_list($value)) {
             $value = array_combine($this->bag->resolveValue(array_keys($value)), $value);
         }
 

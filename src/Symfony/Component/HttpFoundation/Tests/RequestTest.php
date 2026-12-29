@@ -1041,7 +1041,34 @@ b'])]
             ['foo[Z]=B&foo[A]=B', 'foo%5BZ%5D=B&foo%5BA%5D=B', 'keeps order of keys'],
 
             ['utf8=✓', 'utf8=%E2%9C%93', 'encodes UTF-8'],
+
+            ['b=1&a.b=2', 'a.b=2&b=1', 'keeps the dots of names'],
         ];
+    }
+
+    #[DataProvider('provideQueryStringsWithNamesThatPhpMerges')]
+    public function testGetQueryStringKeepsTheOrderOfNamesThatPhpMerges(string $query, string $expectedQuery)
+    {
+        $request = new Request();
+        $request->server->set('QUERY_STRING', $query);
+
+        $this->assertSame($expectedQuery, $request->getQueryString());
+
+        parse_str($query, $params);
+        parse_str($expectedQuery, $expectedParams);
+        $this->assertSame($params, $expectedParams);
+    }
+
+    public static function provideQueryStringsWithNamesThatPhpMerges(): iterable
+    {
+        yield ['a.b=1&a_b=2', 'a.b=1&a_b=2'];
+        yield ['a_b=2&a.b=1', 'a_b=2&a.b=1'];
+        yield ['c=0&a_b=2&a%2Eb=1&a=3', 'c=0&a_b=2&a.b=1&a=3'];
+        yield ['a_b=1&a.b=2&a_b=3', 'a_b=1&a.b=2&a_b=3'];
+        yield ['a_b=2&a+b=x y', 'a_b=2&a%20b=x%20y'];
+        yield ['a_b[]=1&a.b[]=2', 'a_b%5B%5D=1&a.b%5B%5D=2'];
+        yield ['a_b=2&a[b=1', 'a_b=2&a%5Bb=1'];
+        yield ['a_b=2&&a.b&=x&c="<b>"', 'a_b=2&a.b=&=x&c=%22%3Cb%3E%22'];
     }
 
     #[DataProvider('provideQueriesWithMorePairsThanMaxInputVars')]
@@ -1299,6 +1326,7 @@ b'])]
             [['192.0.2.60'],                             '::1',       'for=192.0.2.60;proto=http;by=203.0.113.43',          ['::1']],
             [['2620:0:1cfe:face:b00c::3', '192.0.2.43'], '::1',       'for=192.0.2.43, for="[2620:0:1cfe:face:b00c::3]"',   ['::1']],
             [['2001:db8:cafe::17'],                      '::1',       'for="[2001:db8:cafe::17]:4711"',                     ['::1']],
+            [['::1'],                                    '::1',       'for="[2001:db8::1"',                                 ['::1']],
             [['::ffff:8.8.8.8', '192.0.2.43'],           '::1',       'for=192.0.2.43, for="[::ffff:8.8.8.8]"',             ['::1']],
             [['::ffff:8.8.8.8', '192.0.2.43'],           '::1',       'for=192.0.2.43, for="[::ffff:8.8.8.8]:4711"',        ['::1']],
             [['::ffff:8.8.8.8'],                         '::1',       'for="[::ffff:8.8.8.8]"',                             ['::1']],
@@ -1439,6 +1467,7 @@ b'])]
             [['127.0.0.1'], '127.0.0.1', '10.1.2.3, unknown', ['127.0.0.1']],
             [['127.0.0.1'], '127.0.0.1', '10.1.2.3, _hidden', ['127.0.0.1']],
             [['127.0.0.1'], '127.0.0.1', '10.1.2.3, unix:', ['127.0.0.1']],
+            [['127.0.0.1'], '127.0.0.1', '10.1.2.3, [2001:db8::1', ['127.0.0.1']],
             [['127.0.0.1'], '127.0.0.1', '123.45.67.89, unknown', ['127.0.0.1', '123.45.67.89']],
             [['123.45.67.89'], '127.0.0.1', '10.1.2.3, unknown, 123.45.67.89', ['127.0.0.1', '123.45.67.89']],
             [['88.88.88.88', '10.1.2.3'], '127.0.0.1', '10.1.2.3, unknown, 88.88.88.88', ['127.0.0.1']],
@@ -1551,6 +1580,57 @@ b'])]
         yield ['Forwarded', Request::HEADER_FORWARDED, ['for=192.168.1.10', 'for=203.0.113.9']];
     }
 
+    public function testPayloadRejectsStalledRequestStream()
+    {
+        $wrapper = new class {
+            public $context;
+            private string $data = '{"quantity":2}';
+
+            public function stream_open(): bool
+            {
+                return true;
+            }
+
+            public function stream_stat(): array
+            {
+                return [];
+            }
+
+            public function stream_seek(): bool
+            {
+                return true;
+            }
+
+            public function stream_tell(): int
+            {
+                return 0;
+            }
+
+            public function stream_read(): string
+            {
+                [$data, $this->data] = [$this->data, ''];
+
+                return $data;
+            }
+
+            public function stream_eof(): bool
+            {
+                return false;
+            }
+        };
+        stream_wrapper_register('stalled-request', $wrapper::class);
+
+        try {
+            $request = new Request([], [], [], [], [], [], fopen('stalled-request://body', 'r'));
+
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage('Unable to read the request body stream.');
+            $request->getPayload();
+        } finally {
+            stream_wrapper_unregister('stalled-request');
+        }
+    }
+
     public function testGetContentWorksTwiceInDefaultMode()
     {
         $req = new Request();
@@ -1565,6 +1645,23 @@ b'])]
         $this->assertIsResource($retval);
         $this->assertEquals('', fread($retval, 1));
         $this->assertTrue(feof($retval));
+    }
+
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testIncompleteRequestBodyStreamIsRejected()
+    {
+        pcntl_signal(\SIGXFSZ, \SIG_IGN);
+        if (!posix_setrlimit(\POSIX_RLIMIT_FSIZE, 65536, 65536)) {
+            $this->markTestSkipped('Cannot limit the size of files.');
+        }
+
+        $request = Request::create('/', 'POST', [], [], [], [], str_repeat('a', 3 * 1024 * 1024));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Unable to write the request body');
+        $request->getContent(true);
     }
 
     public function testGetContentReturnsResourceWhenContentSetInConstructor()
@@ -1900,6 +1997,8 @@ b'])]
         yield '"zh_Hans" is selected over "zh_TW" as the script as a greater priority over the region' => ['zh_Hans', 'zh-hans-tw, zh-hant-tw', ['zh_Hans', 'zh_tw']];
         yield '"en" is selected as "fil" is another language than "fi"' => ['en', 'fi', ['en', 'fil']];
         yield '"fil" is selected as "fil_PH" is a similar dialect' => ['fil', 'fi, fil-ph;q=0.5', ['en', 'fil']];
+        yield '"es_419" is selected as an exact match is found' => ['es_419', 'es-419,es;q=0.9,en;q=0.8', ['en', 'es', 'es-419']];
+        yield '"es" is selected as "es_419" is a similar dialect' => ['es', 'es-419,en;q=0.8', ['en', 'es']];
         yield 'No language is selected as "fr" is not acceptable' => [null, 'fr;q=0', []];
         yield '"en" selected as first choice as "fr" is not acceptable' => ['en', 'de, fr;q=0', ['en', 'fr']];
         yield '"en" selected as first choice when no header is present and locales are not a list' => ['en', null, [1 => 'en', 2 => 'fr']];
@@ -2008,6 +2107,8 @@ b'])]
         yield 'Test irregular locale' => [['zh', 'cherokee'], 'zh, i-cherokee; q=0.6'];
         yield 'Test with variants, unicode extensions and private information' => [['pt_BR', 'hy_Latn_IT', 'zh_Hans_TW'], 'pt-BR-u-ca-gregory-nu-latn, hy-Latn-IT-arevela, zh-Hans-TW-fonapi-u-islamcal-x-AZE-derbend; q=0.6'];
         yield 'Test multiple regions' => [['en_US', 'en_CA', 'en_GB', 'en'], 'en-us, en-ca, en-gb, en'];
+        yield 'Test numeric regions' => [['es_419', 'en_001', 'ar_Arab_001'], 'es-419, en-001-u-ca-gregory, ar-arab-001'];
+        yield 'Test variants that start with a digit are not regions' => [['de', 'de_DE'], 'de-1996, de-de-1996'];
         yield 'Test quality zero is not acceptable' => [['en'], 'fr;q=0, en'];
         yield 'Test duplicates are removed' => [['en', 'fr'], 'EN, en, fr'];
     }

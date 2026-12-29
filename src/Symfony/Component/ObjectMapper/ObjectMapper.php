@@ -52,6 +52,7 @@ final class ObjectMapper implements ObjectMapperInterface, ObjectMapperAwareInte
      */
     private ?\WeakMap $objectMap = null;
 
+    private readonly ObjectMapperMetadataFactoryInterface $metadataFactory;
     private readonly ClassMetadataFactoryInterface $classMetadataFactory;
     private readonly PropertyNameCollectionFactoryInterface $propertyNameCollectionFactory;
     private readonly PropertyMetadataFactoryInterface $propertyMetadataFactory;
@@ -79,7 +80,7 @@ final class ObjectMapper implements ObjectMapperInterface, ObjectMapperAwareInte
     private array $propertyMetadata = [];
 
     public function __construct(
-        private readonly ObjectMapperMetadataFactoryInterface $metadataFactory = new PropertyTypeMappingMetadataFactory(new EnumMappingMetadataFactory(new ReflectionObjectMapperMetadataFactory())),
+        ?ObjectMapperMetadataFactoryInterface $metadataFactory = null,
         private readonly ?PropertyAccessorInterface $propertyAccessor = null,
         private readonly ?ContainerInterface $transformCallableLocator = null,
         private readonly ?ContainerInterface $conditionCallableLocator = null,
@@ -88,6 +89,7 @@ final class ObjectMapper implements ObjectMapperInterface, ObjectMapperAwareInte
         ?PropertyNameCollectionFactoryInterface $propertyNameCollectionFactory = null,
         ?PropertyMetadataFactoryInterface $propertyMetadataFactory = null,
     ) {
+        $this->metadataFactory = $metadataFactory ??= new PropertyTypeMappingMetadataFactory(new EnumMappingMetadataFactory(new ReflectionObjectMapperMetadataFactory(), $propertyAccessor));
         $this->classMetadataFactory = $classMetadataFactory ?? new ReflectionClassMetadataFactory($metadataFactory);
         $this->propertyNameCollectionFactory = $propertyNameCollectionFactory ?? new ReflectionPropertyNameCollectionFactory();
         $this->propertyMetadataFactory = $propertyMetadataFactory ?? new ReflectionPropertyMetadataFactory($metadataFactory, $this->classMetadataFactory, $propertyAccessor);
@@ -202,7 +204,7 @@ final class ObjectMapper implements ObjectMapperInterface, ObjectMapperAwareInte
                     $ctorArguments[$parameterName] = $this->getRawValue($source, $parameterName, $propertyMetadata['sourceDeclared'], $propertyMetadata['readability']);
                     $sourceArguments[$parameterName] = $parameter;
                 } elseif ($parameter['hasDefault']) {
-                    $ctorArguments[$parameterName] = $parameter['default'];
+                    $ctorArguments[$parameterName] = $this->getDefaultValue($targetRefl->getName(), $parameterName, $parameter);
                 } else {
                     $ctorArguments[$parameterName] = ($parameter['variadic'] ?? false) ? [] : null;
                 }
@@ -813,13 +815,21 @@ final class ObjectMapper implements ObjectMapperInterface, ObjectMapperAwareInte
             if (\array_key_exists($parameterName, $arguments)) {
                 $positionalArguments[] = $arguments[$parameterName];
             } elseif ($parameter['hasDefault']) {
-                $positionalArguments[] = $parameter['default'];
+                $positionalArguments[] = $this->getDefaultValue($class, $parameterName, $parameter);
             } else {
                 throw new MappingException(\sprintf('Cannot pass variadic arguments to "%s::__construct()" because the required parameter "$%s" is missing.', $class, $parameterName));
             }
         }
 
         return array_merge($positionalArguments, $values);
+    }
+
+    /**
+     * @param ConstructorParameterMetadata $parameter
+     */
+    private function getDefaultValue(string $class, string $name, array $parameter): mixed
+    {
+        return ($parameter['defaultCreatesObject'] ?? false) ? (new \ReflectionParameter([$class, '__construct'], $name))->getDefaultValue() : $parameter['default'];
     }
 
     /**

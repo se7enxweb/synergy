@@ -14,17 +14,22 @@ namespace Symfony\Component\JsonStreamer\Tests;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Config\ConfigCacheFactory;
+use Symfony\Component\Config\ConfigCacheFactoryInterface;
+use Symfony\Component\Config\ConfigCacheInterface;
 use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\JsonStreamer\Exception\ExceptionInterface;
 use Symfony\Component\JsonStreamer\Exception\NotEncodableValueException;
 use Symfony\Component\JsonStreamer\JsonStreamReader;
 use Symfony\Component\JsonStreamer\JsonStreamWriter;
+use Symfony\Component\JsonStreamer\NameConverter\SnakeCaseNameConverter;
 use Symfony\Component\JsonStreamer\StreamerDumper;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Enum\DummyBackedEnum;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Enum\DummyBackedEnumWithInterface;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Enum\DummyJsonSerializableBackedEnum;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Mapping\SyntheticPropertyMetadataLoader;
+use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\CamelCaseDummy;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\ClassicDummy;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\ClassicDummyChild;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\DummyInterface;
@@ -98,7 +103,7 @@ class JsonStreamWriterTest extends TestCase
         $this->streamWritersDir = sys_get_temp_dir().'/sf_json-streamer_'.hash('xxh32', __FILE__).'/stream_writer';
 
         if (is_dir($this->streamWritersDir)) {
-            array_map('unlink', glob($this->streamWritersDir.'/*'));
+            \array_map('unlink', glob($this->streamWritersDir.'/*'));
             rmdir($this->streamWritersDir);
         }
     }
@@ -115,6 +120,28 @@ class JsonStreamWriterTest extends TestCase
             $this->assertNotEmpty(glob($dir.'/*.php'));
         } finally {
             $filesystem->remove($dir);
+        }
+    }
+
+    public function testCreateWithNameConverterUsesItsOwnDirectoryByDefault()
+    {
+        $dirs = array_map(static fn (string $class): string => sys_get_temp_dir().'/json_streamer_'.hash('xxh128', \dirname(__DIR__).$class).'/write', ['', SnakeCaseNameConverter::class]);
+        $filesystem = new Filesystem();
+        $filesystem->remove($dirs);
+
+        try {
+            $dummy = new CamelCaseDummy();
+            $dummy->firstName = 'Jane';
+            $dummy->owner = 1;
+            $type = Type::object(CamelCaseDummy::class);
+
+            $this->assertSame('{"firstName":"Jane","ownerId":1}', (string) JsonStreamWriter::create()->write($dummy, $type));
+            $this->assertSame('{"first_name":"Jane","ownerId":1}', (string) JsonStreamWriter::create(nameConverter: new SnakeCaseNameConverter())->write($dummy, $type));
+
+            $this->assertNotEmpty(glob($dirs[0].'/*.php'));
+            $this->assertNotEmpty(glob($dirs[1].'/*.php'));
+        } finally {
+            $filesystem->remove($dirs);
         }
     }
 
@@ -1274,6 +1301,56 @@ class JsonStreamWriterTest extends TestCase
 
         $this->assertFileExists($this->streamWritersDir);
         $this->assertCount(1, glob($this->streamWritersDir.'/*'));
+    }
+
+    public function testWriteAfterStreamWriterFileIsDeleted()
+    {
+        $writer = JsonStreamWriter::create([], $this->streamWritersDir);
+        $this->assertSame('true', (string) $writer->write(true, Type::bool()));
+
+        array_map('unlink', glob($this->streamWritersDir.'/*'));
+
+        $this->assertSame('true', (string) $writer->write(true, Type::bool()));
+    }
+
+    public function testCheckStreamWriterFreshnessOncePerPath()
+    {
+        $cacheFactory = $this->createMock(ConfigCacheFactoryInterface::class);
+        $cacheFactory->expects($this->exactly(3))->method('cache')->willReturnCallback(static fn (string $file, callable $callback): ConfigCacheInterface => (new ConfigCacheFactory(true))->cache($file, $callback));
+
+        $writer = new JsonStreamWriter(new Container(), new SyntheticPropertyMetadataLoader(), $this->streamWritersDir, $cacheFactory);
+
+        $this->assertSame('true', (string) $writer->write(true, Type::bool()));
+        $this->assertSame('true', (string) $writer->write(true, Type::bool()));
+        $this->assertSame('true', (string) $writer->write(true, Type::bool(), ['cache_variant' => 'other']));
+        $this->assertSame('true', (string) $writer->write(true, Type::bool(), ['cache_variant' => 'other']));
+        $this->assertSame('1', (string) $writer->write(1, Type::int()));
+        $this->assertSame('1', (string) $writer->write(1, Type::int()));
+    }
+
+    public function testGenerateStreamWriterAgainWhenItCouldNotBeLoaded()
+    {
+        $calls = 0;
+        $cacheFactory = $this->createStub(ConfigCacheFactoryInterface::class);
+        $cacheFactory->method('cache')->willReturnCallback(function (string $file, callable $callback) use (&$calls): ConfigCacheInterface {
+            return 1 === ++$calls ? $this->createStub(ConfigCacheInterface::class) : (new ConfigCacheFactory(true))->cache($file, $callback);
+        });
+
+        $writer = new JsonStreamWriter(new Container(), new SyntheticPropertyMetadataLoader(), $this->streamWritersDir, $cacheFactory);
+
+        set_error_handler(static fn (int $type, string $message) => throw new \ErrorException($message, 0, $type));
+
+        try {
+            try {
+                $writer->write(true, Type::bool());
+                $this->fail('The stream writer should not have been loaded.');
+            } catch (\ErrorException) {
+            }
+
+            $this->assertSame('true', (string) $writer->write(true, Type::bool()));
+        } finally {
+            restore_error_handler();
+        }
     }
 
     public function testCreateStreamWriterFileOnlyIfNotExists()

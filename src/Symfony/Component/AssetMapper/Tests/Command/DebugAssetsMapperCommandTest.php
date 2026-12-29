@@ -13,7 +13,11 @@ namespace Symfony\Component\AssetMapper\Tests\Command;
 
 use PHPUnit\Framework\TestCase;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
+use Symfony\Component\AssetMapper\AssetMapperInterface;
+use Symfony\Component\AssetMapper\AssetMapperRepository;
+use Symfony\Component\AssetMapper\Command\DebugAssetMapperCommand;
 use Symfony\Component\AssetMapper\Tests\Fixtures\AssetMapperTestAppKernel;
+use Symfony\Component\Console\Exception\InvalidArgumentException;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\Filesystem\Filesystem;
 
@@ -22,6 +26,30 @@ class DebugAssetsMapperCommandTest extends TestCase
     protected function tearDown(): void
     {
         (new Filesystem())->remove((new AssetMapperTestAppKernel('test', true))->getProjectDir());
+    }
+
+    public function testJsonOutput()
+    {
+        $application = new Application(new AssetMapperTestAppKernel('test', true));
+        $tester = new CommandTester($application->find('debug:asset-map'));
+        $this->assertSame(0, $tester->execute(['--format' => 'json', '--ext' => 'js', 'name' => 'file6'], ['decorated' => true]));
+        $data = json_decode($tester->getDisplay(), true, 512, \JSON_THROW_ON_ERROR);
+        $this->assertSame(['subdir/file6.js'], array_column($data['assets'], 'logical_path'));
+        $this->assertStringEndsWith('dir2'.\DIRECTORY_SEPARATOR.'subdir'.\DIRECTORY_SEPARATOR.'file6.js', $data['assets'][0]['source_path']);
+
+        $tester->execute(['--format' => 'json', '--ext' => 'css', 'name' => 'file6']);
+        $this->assertSame([], json_decode($tester->getDisplay(), true, 512, \JSON_THROW_ON_ERROR)['assets']);
+    }
+
+    public function testUnsupportedFormat()
+    {
+        $application = new Application(new AssetMapperTestAppKernel('test', true));
+        $tester = new CommandTester($application->find('debug:asset-map'));
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Supported formats are "txt" and "json".');
+
+        $tester->execute(['--format' => 'yaml']);
     }
 
     public function testCommandDumpsInformation()
@@ -53,6 +81,20 @@ class DebugAssetsMapperCommandTest extends TestCase
         $this->assertSame(0, $res);
         $this->assertStringNotContainsString('stimulus', $tester->getDisplay());
         $this->assertStringContainsString('lodash', $tester->getDisplay());
+    }
+
+    public function testCommandFindsNameInTheShortenedPartOfAPath()
+    {
+        $projectDir = (new AssetMapperTestAppKernel('test', true))->getProjectDir();
+        (new Filesystem())->mkdir($directory = $projectDir.'/assets/themes/winter-holidays/components/navigation-menu/icons');
+        $mapper = $this->createStub(AssetMapperInterface::class);
+        $mapper->method('allAssets')->willReturn([]);
+
+        $tester = new CommandTester(new DebugAssetMapperCommand($mapper, new AssetMapperRepository([$directory => ''], $projectDir), $projectDir));
+        $tester->execute(['name' => 'components']);
+
+        $this->assertStringContainsString('...', $tester->getDisplay());
+        $this->assertStringNotContainsString('No paths found.', $tester->getDisplay());
     }
 
     public function testCommandFiltersExtension()

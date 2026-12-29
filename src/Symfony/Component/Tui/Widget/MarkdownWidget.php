@@ -109,8 +109,12 @@ class MarkdownWidget extends AbstractWidget
      */
     public function setText(string $text): static
     {
-        $this->text = StringUtils::stripControlBytes(StringUtils::sanitizeUtf8($text));
-        $this->invalidate();
+        $text = StringUtils::stripControlBytes(StringUtils::sanitizeUtf8($text));
+
+        if ($this->text !== $text) {
+            $this->text = $text;
+            $this->invalidate();
+        }
 
         return $this;
     }
@@ -604,8 +608,8 @@ class MarkdownWidget extends AbstractWidget
             return [max(array_map(\strlen(...), preg_split('/[ \t\n]+/', $text))), 1];
         }
 
-        // A line can break next to any character of these scripts, as in TextWrapper
-        $words = preg_split('/[ \t\n]+|(?<=[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Bopomofo}])|(?=[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Bopomofo}])/u', $text) ?: [$text];
+        // As in TextWrapper, a line can break next to any character of these scripts, and after a soft hyphen or a zero-width space
+        $words = preg_split('/[ \t\n]+|(?<=[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Bopomofo}])|(?=[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Bopomofo}])|(?<=[\x{AD}\x{200B}])/u', $text) ?: [$text];
 
         return [
             max(array_map(AnsiUtils::visibleWidth(...), $words)),

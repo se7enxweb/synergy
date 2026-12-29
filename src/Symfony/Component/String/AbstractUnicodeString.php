@@ -167,11 +167,21 @@ abstract class AbstractUnicodeString extends AbstractString
 
         // the first word starts lowercased unless an uppercase letter follows (XMLHttpRequest, iPhone), the other ones start uppercased
         if (!preg_match('/^.\p{Lu}/u', $parts[0])) {
-            $parts[0] = preg_replace_callback('/^./u', static fn ($m) => 'İ' === $m[0] ? 'i̇' : mb_strtolower($m[0], 'UTF-8'), $parts[0]);
+            if (($parts[0][0] ?? '') < "\x80") {
+                $parts[0] = lcfirst($parts[0]);
+            } else {
+                $first = mb_substr($parts[0], 0, 1, 'UTF-8');
+                $parts[0] = ('İ' === $first ? 'i̇' : mb_strtolower($first, 'UTF-8')).substr($parts[0], \strlen($first));
+            }
         }
 
         for ($i = 1, $count = \count($parts); $i < $count; ++$i) {
-            $parts[$i] = preg_replace_callback('/^./u', static fn ($m) => mb_convert_case($m[0], \MB_CASE_TITLE, 'UTF-8'), $parts[$i]);
+            if ($parts[$i][0] < "\x80") {
+                $parts[$i] = ucfirst($parts[$i]);
+            } else {
+                $first = mb_substr($parts[$i], 0, 1, 'UTF-8');
+                $parts[$i] = mb_convert_case($first, \MB_CASE_TITLE, 'UTF-8').substr($parts[$i], \strlen($first));
+            }
         }
 
         $str->string = implode('', $parts);
@@ -340,7 +350,13 @@ abstract class AbstractUnicodeString extends AbstractString
             $replace = 'preg_replace';
         }
 
-        set_error_handler(static fn ($t, $m) => throw new InvalidArgumentException($m));
+        $previous = set_error_handler(static function ($type, $msg, $file, $line) use (&$previous) {
+            if (\E_WARNING === $type && __FILE__ === $file) {
+                throw new InvalidArgumentException($msg);
+            }
+
+            return $previous ? $previous($type, $msg, $file, $line) : false;
+        });
 
         try {
             if (null === $string = $replace($fromRegexp.'u', $to, $this->string)) {
@@ -405,7 +421,8 @@ abstract class AbstractUnicodeString extends AbstractString
 
         $limit = $allWords ? -1 : 1;
 
-        $str->string = preg_replace_callback('/\b./u', static fn (array $m): string => mb_convert_case($m[0], \MB_CASE_TITLE, 'UTF-8'), $str->string, $limit);
+        // As with MB_CASE_TITLE, an apostrophe inside a word doesn't start a new one: "don't" gives "Don't"
+        $str->string = preg_replace_callback('/(?<![\p{L}\p{M}][\'\x{2019}])\b./u', static fn (array $m): string => mb_convert_case($m[0], \MB_CASE_TITLE, 'UTF-8'), $str->string, $limit);
 
         return $str;
     }
@@ -491,7 +508,7 @@ abstract class AbstractUnicodeString extends AbstractString
             $prefix = $prefix->string;
         }
 
-        $prefix = implode('|', array_map('preg_quote', (array) $prefix));
+        $prefix = implode('|', \array_map('preg_quote', (array) $prefix));
         $str->string = preg_replace("{^(?:$prefix)}iuD", '', $this->string);
 
         return $str;
@@ -530,7 +547,7 @@ abstract class AbstractUnicodeString extends AbstractString
             $suffix = $suffix->string;
         }
 
-        $suffix = implode('|', array_map('preg_quote', (array) $suffix));
+        $suffix = implode('|', \array_map('preg_quote', (array) $suffix));
         $str->string = preg_replace("{(?:$suffix)$}iuD", '', $this->string);
 
         return $str;
@@ -595,17 +612,20 @@ abstract class AbstractUnicodeString extends AbstractString
             $s = str_replace(["\r\n", "\r"], "\n", $s);
         }
 
-        if (!$ignoreAnsiDecoration) {
-            $s = preg_replace('/[\p{Cc}\x7F]++/u', '', $s);
-        }
-
         foreach (explode("\n", $s) as $s) {
+            if (!preg_match('/[^\x20-\x7E]/', $s)) {
+                $width = max($width, \strlen($s));
+                continue;
+            }
+
             if ($ignoreAnsiDecoration) {
                 $s = preg_replace('/(?:\x1B(?:
                     \[ [\x30-\x3F]*+ [\x20-\x2F]*+ [\x40-\x7E]
                     | [P\]X^_] .*? \x1B\\\\
                     | [\x20-\x2F]*+ [\x30-\x7E]?
                 )|[\p{Cc}\x7F]++)/xu', '', $s);
+            } else {
+                $s = preg_replace('/[\p{Cc}\x7F]++/u', '', $s);
             }
 
             $lineWidth = $this->wcswidth($s);

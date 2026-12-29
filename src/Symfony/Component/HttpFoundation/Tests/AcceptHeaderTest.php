@@ -94,6 +94,9 @@ class AcceptHeaderTest extends TestCase
     {
         return [
             ['fr-FR,fr;q=0.8,en-US;q=0.6,en;q=0.4', '/fr.*/', ['fr-FR', 'fr']],
+            ['fr;q=0.4,en,fr-CA;q=0.8', '/^fr/', ['fr-CA', 'fr']],
+            ['fr-CA;q=0.5,en,fr;q=0.5', '/^fr/', ['fr-CA', 'fr']],
+            ['en,de', '/^fr/', []],
         ];
     }
 
@@ -113,6 +116,20 @@ class AcceptHeaderTest extends TestCase
             'additional attributes like "format" should be handled according RFC 9110' => ['text/*;q=0.3, text/plain;q=0.7, text/plain;format=flowed, text/plain;format=fixed;q=0.4, */*;q=0.5', ['text/plain;format=flowed', 'text/plain', '*/*', 'text/plain;format=fixed', 'text/*']],
             'additional attributes like "format" should be handled according obsoleted RFC 7231 as well' => ['text/*;q=0.3, text/html;q=0.7, text/html;level=1, text/html;level=2;q=0.4, */*;q=0.5', ['text/html;level=1', 'text/html', '*/*', 'text/html;level=2', 'text/*']],
         ];
+    }
+
+    public function testGetPreservesTheOrderOfEquallyRankedMatches()
+    {
+        $first = (new AcceptHeaderItem('text/*', ['format' => 'flowed']))->setQuality(0.5);
+        $second = (new AcceptHeaderItem('text/*', ['charset' => 'utf-8']))->setQuality(0.5);
+        $header = new AcceptHeader([$first, $second]);
+        $query = 'text/plain;format=flowed;charset=utf-8';
+
+        $this->assertSame($first, $header->get($query));
+
+        $first->setIndex(1);
+
+        $this->assertSame($second, $header->get($query));
     }
 
     #[DataProvider('provideDefaultValueData')]

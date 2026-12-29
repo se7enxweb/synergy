@@ -22,22 +22,45 @@ use Symfony\Component\Console\Helper\FormatterHelper;
 use Symfony\Component\Console\Helper\HelperSet;
 use Symfony\Component\Console\Helper\QuestionHelper;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
+use Symfony\Component\Console\Output\ConsoleSectionOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Output\StreamOutput;
 use Symfony\Component\Console\Question\ChoiceQuestion;
 use Symfony\Component\Console\Question\ConfirmationQuestion;
 use Symfony\Component\Console\Question\Question;
+use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Console\Terminal;
 use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Process\Exception\ProcessSignaledException;
 use Symfony\Component\Process\Process;
+use Symfony\Component\Validator\Constraints\Count;
+use Symfony\Component\Validator\Constraints\EqualTo;
 use Symfony\Component\Validator\Constraints\Url;
 use Symfony\Component\Validator\Validation;
 
 #[Group('tty')]
 class QuestionHelperTest extends AbstractQuestionHelperTestCase
 {
+    public function testChoiceCanReturnNumericKeysForInteractiveAndDefaultAnswers()
+    {
+        $helper = new QuestionHelper();
+        $question = new ChoiceQuestion('Pick a choice', [10 => 'same', 20 => 'same'], '20');
+        $question->setReturnKeys(true);
+
+        $this->assertSame('20', $helper->ask($this->createStreamableInputInterfaceMock($this->getInputStream("20\n")), $this->createOutputInterface(), $question));
+        $this->assertSame('20', $helper->ask($this->createStreamableInputInterfaceMock($this->getInputStream("\n")), $this->createOutputInterface(), $question));
+        $this->assertSame('20', $helper->ask($this->createStreamableInputInterfaceMock('', false), $this->createOutputInterface(), $question));
+
+        $question = new ChoiceQuestion('Pick choices', ['red', 'green', 'blue'], '2,0');
+        $question->setMultiselect(true);
+        $question->setReturnKeys(true);
+
+        $this->assertSame(['2', '0'], $helper->ask($this->createStreamableInputInterfaceMock('', false), $this->createOutputInterface(), $question));
+    }
+
     public function testAskChoice()
     {
         $questionHelper = new QuestionHelper();
@@ -279,7 +302,7 @@ class QuestionHelperTest extends AbstractQuestionHelperTestCase
         // Zzz<DELETE><NEWLINE>
         // Zzz<PAGE UP><NEWLINE>
         // Zzz<CTRL+LEFT><NEWLINE>
-        $inputStream = $this->getInputStream("Zzz\033[3~\nZzz\033[5~\nZzz\033[1;5D\n");
+        $inputStream = $this->getInputStream("Zzz\033[3~\nZzz\033[5~\nZzz\033[1;5D\n\033[200~pasted\033[201~\n");
 
         $dialog = new QuestionHelper();
         $dialog->setHelperSet(new HelperSet([new FormatterHelper()]));
@@ -290,6 +313,7 @@ class QuestionHelperTest extends AbstractQuestionHelperTestCase
         $this->assertSame('Zzz', $dialog->ask($this->createStreamableInputInterfaceMock($inputStream), $this->createOutputInterface(), $question));
         $this->assertSame('Zzz', $dialog->ask($this->createStreamableInputInterfaceMock($inputStream), $this->createOutputInterface(), $question));
         $this->assertSame('Zzz', $dialog->ask($this->createStreamableInputInterfaceMock($inputStream), $this->createOutputInterface(), $question));
+        $this->assertSame('pasted', $dialog->ask($this->createStreamableInputInterfaceMock($inputStream), $this->createOutputInterface(), $question));
     }
 
     public function testAskWithAutocompleteTrimmable()
@@ -356,7 +380,7 @@ class QuestionHelperTest extends AbstractQuestionHelperTestCase
             array_pop($inputWords);
             $suggestionBase = $inputWords ? implode(' ', $inputWords).' ' : '';
 
-            return array_map(
+            return \array_map(
                 static fn ($word) => $suggestionBase.$word.' ',
                 $knownWords
             );
@@ -462,6 +486,31 @@ class QuestionHelperTest extends AbstractQuestionHelperTestCase
         $this->assertSame('a test', $dialog->ask($this->createStreamableInputInterfaceMock($inputStream), $this->createOutputInterface(), $question));
     }
 
+    #[DataProvider('provideAnswersToQuestionsWithCommasInValues')]
+    public function testAutocompleteValuesWithCommas(string $answer, string $expected, Question $question)
+    {
+        if (!Terminal::hasSttyAvailable()) {
+            $this->markTestSkipped('`stty` is required to test autocomplete functionality');
+        }
+
+        $dialog = new QuestionHelper();
+        $dialog->setHelperSet(new HelperSet([new FormatterHelper()]));
+
+        $question->setMaxAttempts(1);
+
+        $this->assertSame($expected, $dialog->ask($this->createStreamableInputInterfaceMock($this->getInputStream($answer)), $this->createOutputInterface(), $question));
+    }
+
+    public static function provideAnswersToQuestionsWithCommasInValues()
+    {
+        $question = (new Question('Who?'))->setAutocompleterValues(['Smith, John', 'Smith, Jane']);
+
+        yield 'completed' => ["Smith, Ja\n", 'Smith, Jane', $question];
+        yield 'completed with a tab' => ["Smith, Ja\t\n", 'Smith, Jane', $question];
+        yield 'fully typed' => ["Smith, Jane\n", 'Smith, Jane', $question];
+        yield 'choice' => ["Yes, overwrite\n", 'Yes, overwrite', new ChoiceQuestion('Continue?', ['Yes, overwrite', 'No, keep it'])];
+    }
+
     public function testAutocompleteWithTrailingBackslash()
     {
         if (!Terminal::hasSttyAvailable()) {
@@ -528,6 +577,62 @@ class QuestionHelperTest extends AbstractQuestionHelperTestCase
         $question->setTrimmable(false);
 
         $this->assertEquals(' 8AM'.\PHP_EOL, $dialog->ask($this->createStreamableInputInterfaceMock($this->getInputStream(' 8AM'.\PHP_EOL)), $this->createOutputInterface(), $question));
+    }
+
+    public function testAskHiddenResponseTruncationWarning()
+    {
+        if ('\\' === \DIRECTORY_SEPARATOR) {
+            $this->markTestSkipped('This test is not supported on Windows');
+        }
+
+        $secret = str_repeat('a', 4094);
+        $question = (new Question('Secret: '))->setHidden(true);
+
+        // ConsoleOutputInterface writes the warning to error output without requiring warning()
+        $errOutput = new BufferedOutput();
+        $consoleOutput = new class($errOutput) extends BufferedOutput implements ConsoleOutputInterface {
+            public function __construct(private OutputInterface $errOutput)
+            {
+                parent::__construct();
+            }
+
+            public function getErrorOutput(): OutputInterface
+            {
+                return $this->errOutput;
+            }
+
+            public function setErrorOutput(OutputInterface $error): void
+            {
+                $this->errOutput = $error;
+            }
+
+            public function section(): ConsoleSectionOutput
+            {
+                throw new \LogicException('Not implemented.');
+            }
+        };
+        $dialog = new QuestionHelper();
+
+        $this->assertSame($secret, $dialog->ask($this->createStreamableInputInterfaceMock($this->getInputStream($secret."\n")), $consoleOutput, $question));
+        $this->assertStringContainsString('The value was possibly truncated by your shell or terminal emulator', $errOutput->fetch());
+        $this->assertStringNotContainsString('The value was possibly truncated by your shell or terminal emulator', $consoleOutput->fetch());
+
+        // Plain OutputInterface with FormatterHelper formats the warning block
+        $bufferedOutput = new BufferedOutput();
+        $dialog->setHelperSet(new HelperSet([new FormatterHelper()]));
+
+        $this->assertSame($secret, $dialog->ask($this->createStreamableInputInterfaceMock($this->getInputStream($secret."\n")), $bufferedOutput, $question));
+        $this->assertStringContainsString('The value was possibly truncated by your shell or terminal emulator', $bufferedOutput->fetch());
+
+        // StyleInterface keeps calling warning()
+        $styleBuffer = new BufferedOutput();
+        $input = $this->createStreamableInputInterfaceMock($this->getInputStream($secret."\n"));
+        $style = new SymfonyStyle($input, $styleBuffer);
+
+        $this->assertSame($secret, $dialog->ask($input, $style, $question));
+        $styleOut = $styleBuffer->fetch();
+        $this->assertStringContainsString('[WARNING]', $styleOut);
+        $this->assertStringContainsString('The value was possibly truncated by your shell or terminal emulator', $styleOut);
     }
 
     public function testAskMultilineResponseWithEOF()
@@ -879,6 +984,30 @@ class QuestionHelperTest extends AbstractQuestionHelperTestCase
         $dialog->ask($this->createStreamableInputInterfaceMock($this->getInputStream('')), $this->createOutputInterface(), $question);
     }
 
+    public function testAskThrowsExceptionOnMissingInputForHiddenQuestion()
+    {
+        if ('\\' === \DIRECTORY_SEPARATOR) {
+            $this->markTestSkipped('This test is not supported on Windows');
+        }
+
+        $this->expectException(MissingInputException::class);
+        $this->expectExceptionMessage('Aborted.');
+        (new QuestionHelper())->ask($this->createStreamableInputInterfaceMock($this->getInputStream('')), $this->createOutputInterface(), (new Question('Password?'))->setHidden(true));
+    }
+
+    public function testAskThrowsExceptionAfterLastAnswerWithoutLineBreak()
+    {
+        $dialog = new QuestionHelper();
+        $input = $this->createStreamableInputInterfaceMock($this->getInputStream("foo\nbar"));
+
+        $this->assertSame('foo', $dialog->ask($input, $this->createOutputInterface(), new Question('First?')));
+        $this->assertSame('bar', $dialog->ask($input, $this->createOutputInterface(), new Question('Last?')));
+
+        $this->expectException(MissingInputException::class);
+        $this->expectExceptionMessage('Aborted.');
+        $dialog->ask($input, $this->createOutputInterface(), new Question('Missing?'));
+    }
+
     public function testValidatorExceptionPropagatesOnEmptyInput()
     {
         $dialog = new QuestionHelper();
@@ -897,6 +1026,18 @@ class QuestionHelperTest extends AbstractQuestionHelperTestCase
 
         // Simulate setInputs(['']), which writes "\n" to the stream then EOF
         $dialog->ask($this->createStreamableInputInterfaceMock($this->getInputStream("\n")), $this->createOutputInterface(), $question);
+    }
+
+    public function testValidatorExceptionPropagatesOnLastAnswerWithoutLineBreak()
+    {
+        $question = new Question('What\'s your name?');
+        $question->setMaxAttempts(3);
+        $question->setValidator(static fn ($value) => throw new \InvalidArgumentException(\sprintf('Invalid value: "%s".', $value)));
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid value: "foo".');
+
+        (new QuestionHelper())->ask($this->createStreamableInputInterfaceMock($this->getInputStream('foo')), $this->createOutputInterface(), $question);
     }
 
     public function testQuestionValidatorRepeatsThePrompt()
@@ -1077,6 +1218,24 @@ class QuestionHelperTest extends AbstractQuestionHelperTestCase
         $p->wait();
     }
 
+    #[TestWith(['hidden', '', ['exception' => 'Aborted.']])]
+    #[TestWith(['hidden', "b\n", ['answer' => 'b']])]
+    #[TestWith(['autocomplete', '', ['exception' => 'Aborted while asking: Name? ']])]
+    #[TestWith(['autocomplete', 'a', ['exception' => 'Failed.']])]
+    #[TestWith(['autocomplete', "b\n", ['answer' => 'bar']])]
+    public function testAskRestoresTheTerminal(string $mode, string $input, array $expected)
+    {
+        if (!Process::isPtySupported()) {
+            $this->markTestSkipped('PTY is not supported on this operating system.');
+        }
+
+        $p = new Process([\PHP_BINARY, \dirname(__DIR__).'/Fixtures/question_helper_restore_terminal.php', $mode, $input], null, null, null, 10);
+        $p->setPty(true);
+        $p->mustRun();
+
+        $this->assertSame($expected + ['restored' => true], json_decode($p->getOutput(), true));
+    }
+
     #[TestWith(['single'])]
     #[TestWith(['multi'])]
     public function testReadInputDoesNotAutoloadWhileWindowsCodepageIsChanged(string $mode)
@@ -1210,6 +1369,35 @@ class QuestionHelperTest extends AbstractQuestionHelperTestCase
         rewind($output->getStream());
         $outputContent = stream_get_contents($output->getStream());
         $this->assertStringContainsString('This value is not a valid URL.', $outputContent);
+    }
+
+    public function testAskChoiceWithConstraintsValidatesTheSelectedChoice()
+    {
+        $dialog = new QuestionHelper();
+
+        $question = new ChoiceQuestion('Who is your favorite superhero?', ['Superman', 'Batman', 'Spiderman']);
+        $question->setConstraints([new EqualTo('Batman')]);
+
+        $output = $this->createOutputInterface();
+        $this->assertSame('Batman', $dialog->ask($this->createStreamableInputInterfaceMock($this->getInputStream("0\n1\n")), $output, $question));
+
+        rewind($output->getStream());
+        $this->assertStringContainsString('This value should be equal to "Batman".', stream_get_contents($output->getStream()));
+    }
+
+    public function testAskMultiselectChoiceWithConstraintsValidatesTheSelectedChoices()
+    {
+        $dialog = new QuestionHelper();
+
+        $question = new ChoiceQuestion('Who are your favorite superheros?', ['Superman', 'Batman', 'Spiderman']);
+        $question->setMultiselect(true);
+        $question->setConstraints([new Count(min: 2, minMessage: 'Select at least two superheros.')]);
+
+        $output = $this->createOutputInterface();
+        $this->assertSame(['Superman', 'Batman'], $dialog->ask($this->createStreamableInputInterfaceMock($this->getInputStream("2\n0,1\n")), $output, $question));
+
+        rewind($output->getStream());
+        $this->assertStringContainsString('Select at least two superheros.', stream_get_contents($output->getStream()));
     }
 }
 

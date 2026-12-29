@@ -78,7 +78,7 @@ class MailgunApiTransport extends AbstractApiTransport implements RemoteTemplate
         }
 
         if (200 !== $statusCode) {
-            throw new HttpTransportException('Unable to send an email: '.$result['message'].\sprintf(' (code %d).', $statusCode), $response);
+            throw new HttpTransportException('Unable to send an email: '.($result['message'] ?? $response->getContent(false)).\sprintf(' (code %d).', $statusCode), $response);
         }
 
         $sentMessage->setMessageId($result['id']);
@@ -115,10 +115,10 @@ class MailgunApiTransport extends AbstractApiTransport implements RemoteTemplate
         if ($emails = $email->getBcc()) {
             $payload['bcc'] = implode(',', $this->stringifyAddresses($emails));
         }
-        if ($email->getTextBody()) {
+        if ('' !== ($email->getTextBody() ?? '')) {
             $payload['text'] = $email->getTextBody();
         }
-        if ($html) {
+        if ('' !== ($html ?? '')) {
             $payload['html'] = $html;
         }
 

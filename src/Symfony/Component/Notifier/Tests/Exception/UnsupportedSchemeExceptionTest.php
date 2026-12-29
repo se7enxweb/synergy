@@ -43,23 +43,31 @@ final class UnsupportedSchemeExceptionTest extends TestCase
             Bridge\FacebookPage\FacebookPageTransportFactory::class => false,
             Bridge\FakeChat\FakeChatTransportFactory::class => false,
             Bridge\FakeSms\FakeSmsTransportFactory::class => false,
+            Bridge\FarazSms\FarazSmsTransportFactory::class => false,
             Bridge\Firebase\FirebaseTransportFactory::class => false,
             Bridge\FortySixElks\FortySixElksTransportFactory::class => false,
             Bridge\FreeMobile\FreeMobileTransportFactory::class => false,
             Bridge\GatewayApi\GatewayApiTransportFactory::class => false,
+            Bridge\Github\GithubTransportFactory::class => false,
+            Bridge\Gitlab\GitlabTransportFactory::class => false,
             Bridge\GoIp\GoIpTransportFactory::class => false,
             Bridge\GoogleChat\GoogleChatTransportFactory::class => false,
+            Bridge\Gotify\GotifyTransportFactory::class => false,
+            Bridge\GoSms\GoSmsTransportFactory::class => false,
             Bridge\Infobip\InfobipTransportFactory::class => false,
             Bridge\Iqsms\IqsmsTransportFactory::class => false,
             Bridge\Isendpro\IsendproTransportFactory::class => false,
             Bridge\Instagram\InstagramTransportFactory::class => false,
             Bridge\Jira\JiraTransportFactory::class => false,
             Bridge\KazInfoTeh\KazInfoTehTransportFactory::class => false,
+            Bridge\Kudosity\KudosityTransportFactory::class => false,
             Bridge\LightSms\LightSmsTransportFactory::class => false,
             Bridge\LineBot\LineBotTransportFactory::class => false,
             Bridge\LineNotify\LineNotifyTransportFactory::class => false,
             Bridge\LinkedIn\LinkedInTransportFactory::class => false,
+            Bridge\Logger\LoggerTransportFactory::class => false,
             Bridge\Lox24\Lox24TransportFactory::class => false,
+            Bridge\Mailer\MailerTransportFactory::class => false,
             Bridge\Mailjet\MailjetTransportFactory::class => false,
             Bridge\Mastodon\MastodonTransportFactory::class => false,
             Bridge\Matrix\MatrixTransportFactory::class => false,
@@ -106,6 +114,7 @@ final class UnsupportedSchemeExceptionTest extends TestCase
             Bridge\Telnyx\TelnyxTransportFactory::class => false,
             Bridge\Termii\TermiiTransportFactory::class => false,
             Bridge\Threads\ThreadsTransportFactory::class => false,
+            Bridge\Trello\TrelloTransportFactory::class => false,
             Bridge\TurboSms\TurboSmsTransportFactory::class => false,
             Bridge\Twilio\TwilioTransportFactory::class => false,
             Bridge\Twitter\TwitterTransportFactory::class => false,
@@ -154,6 +163,8 @@ final class UnsupportedSchemeExceptionTest extends TestCase
             'fakechat+logger' => Bridge\FakeChat\FakeChatTransportFactory::class,
             'fakesms+email' => Bridge\FakeSms\FakeSmsTransportFactory::class,
             'fakesms+logger' => Bridge\FakeSms\FakeSmsTransportFactory::class,
+            'logger' => Bridge\Logger\LoggerTransportFactory::class,
+            'mailer' => Bridge\Mailer\MailerTransportFactory::class,
             'mercure' => Bridge\Mercure\MercureTransportFactory::class,
         ] as $scheme => $factoryClass) {
             yield $scheme.' fromDsn' => [$scheme, $factoryClass, false];
@@ -190,11 +201,14 @@ final class UnsupportedSchemeExceptionTest extends TestCase
         yield ['facebook-page', 'symfony/facebook-page-notifier'];
         yield ['fakechat', 'symfony/fake-chat-notifier'];
         yield ['fakesms', 'symfony/fake-sms-notifier'];
+        yield ['farazsms', 'symfony/faraz-sms-notifier'];
         yield ['firebase', 'symfony/firebase-notifier'];
         yield ['forty-six-elks', 'symfony/forty-six-elks-notifier'];
         yield ['freemobile', 'symfony/free-mobile-notifier'];
         yield ['gatewayapi', 'symfony/gateway-api-notifier'];
+        yield ['gitlab', 'symfony/gitlab-notifier'];
         yield ['googlechat', 'symfony/google-chat-notifier'];
+        yield ['gotify', 'symfony/gotify-notifier'];
         yield ['infobip', 'symfony/infobip-notifier'];
         yield ['instagram', 'symfony/instagram-notifier'];
         yield ['iqsms', 'symfony/iqsms-notifier'];
@@ -205,7 +219,9 @@ final class UnsupportedSchemeExceptionTest extends TestCase
         yield ['linebot', 'symfony/line-bot-notifier'];
         yield ['linenotify', 'symfony/line-notify-notifier'];
         yield ['linkedin', 'symfony/linked-in-notifier'];
+        yield ['logger', 'symfony/logger-notifier'];
         yield ['lox24', 'symfony/lox24-notifier'];
+        yield ['mailer', 'symfony/mailer-notifier'];
         yield ['mailjet', 'symfony/mailjet-notifier'];
         yield ['mastodon', 'symfony/mastodon-notifier'];
         yield ['matrix', 'symfony/matrix-notifier'];
@@ -246,6 +262,7 @@ final class UnsupportedSchemeExceptionTest extends TestCase
         yield ['telnyx', 'symfony/telnyx-notifier'];
         yield ['termii', 'symfony/termii-notifier'];
         yield ['threads', 'symfony/threads-notifier'];
+        yield ['trello', 'symfony/trello-notifier'];
         yield ['turbosms', 'symfony/turbo-sms-notifier'];
         yield ['twilio', 'symfony/twilio-notifier'];
         yield ['twitter', 'symfony/twitter-notifier'];
@@ -256,6 +273,7 @@ final class UnsupportedSchemeExceptionTest extends TestCase
         yield ['zendesk', 'symfony/zendesk-notifier'];
         yield ['zulip', 'symfony/zulip-notifier'];
         yield ['goip', 'symfony/go-ip-notifier'];
+        yield ['gosms', 'symfony/go-sms-notifier'];
     }
 
     #[DataProvider('messageWhereSchemeIsNotPartOfSchemeToPackageMapProvider')]

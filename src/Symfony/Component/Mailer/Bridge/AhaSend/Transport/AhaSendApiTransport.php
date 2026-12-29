@@ -144,7 +144,7 @@ final class AhaSendApiTransport extends AbstractApiTransport
      */
     private function formatAddresses(array $addresses): array
     {
-        return array_map(fn (Address $address) => $this->formatAddress($address), $addresses);
+        return \array_map(fn (Address $address) => $this->formatAddress($address), $addresses);
     }
 
     private function getPayload(Email $email, Envelope $envelope): array
@@ -156,10 +156,10 @@ final class AhaSendApiTransport extends AbstractApiTransport
             'subject' => $email->getSubject(),
         ];
 
-        if ($text = $email->getTextBody()) {
+        if ('' !== $text = $email->getTextBody() ?? '') {
             $payload['text_content'] = $text;
         }
-        if ($html = $email->getHtmlBody()) {
+        if ('' !== $html = $email->getHtmlBody() ?? '') {
             $payload['html_content'] = $html;
         }
         if ($replyTo = $email->getReplyTo()) {
@@ -199,10 +199,10 @@ final class AhaSendApiTransport extends AbstractApiTransport
             ],
         ];
 
-        if ($text = $email->getTextBody()) {
+        if ('' !== $text = $email->getTextBody() ?? '') {
             $payload['content']['text_body'] = $text;
         }
-        if ($html = $email->getHtmlBody()) {
+        if ('' !== $html = $email->getHtmlBody() ?? '') {
             $payload['content']['html_body'] = $html;
         }
         if ($replyTo = $email->getReplyTo()) {
@@ -270,13 +270,13 @@ final class AhaSendApiTransport extends AbstractApiTransport
             $headers = $attachment->getPreparedHeaders();
 
             $contentType = $headers->get('Content-Type')->getBody();
-            $base64 = 'text/plain' !== $contentType;
+            $body = $attachment->getBody();
+            // Without base64, AhaSend reads the data as UTF-8 text
+            $base64 = 'text/plain' !== $contentType || !preg_match('//u', $body);
             $disposition = $headers->getHeaderBody('Content-Disposition');
 
             if ($base64) {
-                $body = base64_encode($attachment->getBody());
-            } else {
-                $body = $attachment->getBody();
+                $body = base64_encode($body);
             }
 
             $att = [
@@ -302,7 +302,7 @@ final class AhaSendApiTransport extends AbstractApiTransport
     {
         $formattedAddress = ['email' => $address->getEncodedAddress()];
 
-        if ($address->getName()) {
+        if ('' !== $address->getName()) {
             $formattedAddress['name'] = $address->getName();
         }
 

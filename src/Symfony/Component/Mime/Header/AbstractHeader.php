@@ -42,7 +42,7 @@ abstract class AbstractHeader implements HeaderInterface
     public function __construct(string $name)
     {
         if (!preg_match('/^[\x21-\x7E]++$/D', $name)) {
-            throw new RfcComplianceException(sprintf('The header name "%s" contains characters that are not allowed in a header name.', $name));
+            throw new RfcComplianceException(\sprintf('The header name "%s" contains characters that are not allowed in a header name.', $name));
         }
 
         $this->name = $name;
@@ -123,7 +123,9 @@ abstract class AbstractHeader implements HeaderInterface
                 }
                 $phraseStr = $this->encodeWords($header, $string, $usedLength);
             }
-        } elseif (str_contains($phraseStr, '(')) {
+        } elseif (str_contains($phraseStr, '(') || (str_contains($phraseStr, '"') && !preg_match('/^"[^"]*+"$/D', $phraseStr))) {
+            // comments and the quotes around a quoted-string are not displayed, so the name is escaped;
+            // without parentheses, a name that is one quoted-string is kept, as it can have been quoted on purpose
             foreach (['\\', '"'] as $char) {
                 $phraseStr = str_replace($char, '\\'.$char, $phraseStr);
             }
@@ -138,6 +140,11 @@ abstract class AbstractHeader implements HeaderInterface
      */
     protected function encodeWords(HeaderInterface $header, string $input, int $usedLength = -1): string
     {
+        // Custom headers may decide which words to encode one token at a time.
+        if ((UnstructuredHeader::class === static::class || ParameterizedHeader::class === static::class) && !$this->tokenNeedsEncoding($input)) {
+            return $input;
+        }
+
         $value = '';
         $tokens = $this->getEncodableWordTokens($input);
         foreach ($tokens as $token) {

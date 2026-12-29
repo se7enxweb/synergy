@@ -17,6 +17,7 @@ use Symfony\Component\Mailer\Bridge\Azure\Transport\AzureTransportFactory;
 use Symfony\Component\Mailer\Bridge\Brevo\Transport\BrevoTransportFactory;
 use Symfony\Component\Mailer\Bridge\Cloudflare\Transport\CloudflareTransportFactory;
 use Symfony\Component\Mailer\Bridge\Google\Transport\GmailTransportFactory;
+use Symfony\Component\Mailer\Bridge\Groundmail\Transport\GroundmailTransportFactory;
 use Symfony\Component\Mailer\Bridge\Infobip\Transport\InfobipTransportFactory;
 use Symfony\Component\Mailer\Bridge\Mailchimp\Transport\MandrillTransportFactory;
 use Symfony\Component\Mailer\Bridge\MailerSend\Transport\MailerSendTransportFactory;
@@ -26,6 +27,7 @@ use Symfony\Component\Mailer\Bridge\MailKite\Transport\MailKiteTransportFactory;
 use Symfony\Component\Mailer\Bridge\Mailomat\Transport\MailomatTransportFactory;
 use Symfony\Component\Mailer\Bridge\MailPace\Transport\MailPaceTransportFactory;
 use Symfony\Component\Mailer\Bridge\Mailtrap\Transport\MailtrapTransportFactory;
+use Symfony\Component\Mailer\Bridge\Mailway\Transport\MailwayTransportFactory;
 use Symfony\Component\Mailer\Bridge\MicrosoftGraph\Transport\MicrosoftGraphTransportFactory;
 use Symfony\Component\Mailer\Bridge\Postal\Transport\PostalTransportFactory;
 use Symfony\Component\Mailer\Bridge\Postmark\Transport\PostmarkTransportFactory;
@@ -33,6 +35,9 @@ use Symfony\Component\Mailer\Bridge\PufferPost\Transport\PufferPostTransportFact
 use Symfony\Component\Mailer\Bridge\Resend\Transport\ResendTransportFactory;
 use Symfony\Component\Mailer\Bridge\Scaleway\Transport\ScalewayTransportFactory;
 use Symfony\Component\Mailer\Bridge\Sendgrid\Transport\SendgridTransportFactory;
+use Symfony\Component\Mailer\Bridge\Sendly\Transport\SendlyTransportFactory;
+use Symfony\Component\Mailer\Bridge\Sendora\Transport\SendoraTransportFactory;
+use Symfony\Component\Mailer\Bridge\SendPulse\Transport\SendPulseTransportFactory;
 use Symfony\Component\Mailer\Bridge\Sweego\Transport\SweegoTransportFactory;
 use Symfony\Component\Mailer\Bridge\Teneo\Transport\TeneoTransportFactory;
 use Symfony\Component\Mailer\Bridge\TurboSmtp\Transport\TurboSmtpTransportFactory;
@@ -61,6 +66,7 @@ return static function (ContainerConfigurator $container) {
         'brevo' => BrevoTransportFactory::class,
         'cloudflare' => CloudflareTransportFactory::class,
         'gmail' => GmailTransportFactory::class,
+        'groundmail' => GroundmailTransportFactory::class,
         'infobip' => InfobipTransportFactory::class,
         'mailchimp' => MandrillTransportFactory::class,
         'mailersend' => MailerSendTransportFactory::class,
@@ -76,10 +82,14 @@ return static function (ContainerConfigurator $container) {
         'postmark' => PostmarkTransportFactory::class,
         'pufferpost' => PufferPostTransportFactory::class,
         'mailtrap' => MailtrapTransportFactory::class,
+        'mailway' => MailwayTransportFactory::class,
         'resend' => ResendTransportFactory::class,
         'scaleway' => ScalewayTransportFactory::class,
         'sendgrid' => SendgridTransportFactory::class,
+        'sendly' => SendlyTransportFactory::class,
+        'sendpulse' => SendPulseTransportFactory::class,
         'sendmail' => SendmailTransportFactory::class,
+        'sendora' => SendoraTransportFactory::class,
         'smtp' => EsmtpTransportFactory::class,
         'sweego' => SweegoTransportFactory::class,
         'teneo' => TeneoTransportFactory::class,

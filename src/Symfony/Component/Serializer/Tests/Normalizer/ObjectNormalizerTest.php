@@ -497,6 +497,54 @@ class ObjectNormalizerTest extends TestCase
         $this->assertEquals('rab', $obj->getInner()->bar);
     }
 
+    #[DataProvider('provideNullableAttributesWithNonNullablePhpDoc')]
+    public function testDenormalizeNullWhenOnlyTheNativeTypeIsNullable(string $attribute)
+    {
+        $extractor = new PropertyInfoExtractor([], [new PhpDocExtractor(), new ReflectionExtractor()]);
+        $serializer = new Serializer([new ArrayDenormalizer(), new ObjectNormalizer(null, null, null, $extractor)]);
+
+        $object = $serializer->denormalize([$attribute => null], NullablePropertiesWithNonNullablePhpDocDummy::class);
+
+        $this->assertNull($object->$attribute);
+    }
+
+    public static function provideNullableAttributesWithNonNullablePhpDoc(): iterable
+    {
+        yield 'object' => ['object'];
+        yield 'array' => ['array'];
+        yield 'int' => ['int'];
+        yield 'setter' => ['withSetter'];
+    }
+
+    #[DataProvider('provideAttributesWithoutNullableNativeType')]
+    public function testDenormalizeNullWhenTheNativeTypeIsNotNullable(string $attribute)
+    {
+        $extractor = new PropertyInfoExtractor([], [new PhpDocExtractor(), new ReflectionExtractor()]);
+        $serializer = new Serializer([new ObjectNormalizer(null, null, null, $extractor)]);
+
+        $this->expectException(NotNormalizableValueException::class);
+        $this->expectExceptionMessage('must be one of "int" ("null" given)');
+
+        $serializer->denormalize([$attribute => null], NullablePropertiesWithNonNullablePhpDocDummy::class);
+    }
+
+    public static function provideAttributesWithoutNullableNativeType(): iterable
+    {
+        yield 'setter' => ['withNonNullableSetter'];
+        yield 'untyped property' => ['untyped'];
+    }
+
+    public function testDenormalizeNullWhenTheNativeTypeIsMixed()
+    {
+        $extractor = new PropertyInfoExtractor([], [new PhpDocExtractor(), new ReflectionExtractor()]);
+        $serializer = new Serializer([new ObjectNormalizer(null, null, null, $extractor)]);
+
+        $this->expectException(NotNormalizableValueException::class);
+        $this->expectExceptionMessage('must be one of "int" ("null" given)');
+
+        $serializer->denormalize(['mixed' => null], NullablePropertiesWithNonNullablePhpDocDummy::class);
+    }
+
     public function testConstructorWithUnconstructableNullableObjectTypeHintDenormalize()
     {
         $data = [
@@ -1125,6 +1173,17 @@ class ObjectNormalizerTest extends TestCase
         }
 
         $this->assertLessThanOrEqual(1001, \count((new \ReflectionProperty(ObjectNormalizer::class, 'isWritableCache'))->getValue()));
+    }
+
+    public function testIsWritableCacheSkipsLongKeys()
+    {
+        $isWritableCache = new \ReflectionProperty(ObjectNormalizer::class, 'isWritableCache');
+        $isWritableCache->setValue(null, []);
+
+        $dummy = $this->normalizer->denormalize([str_repeat('a', 100000) => 'value', 'foo' => 'bar'], ObjectDummy::class);
+
+        $this->assertSame('bar', $dummy->getFoo());
+        $this->assertSame([ObjectDummy::class.'::foo::'], array_keys($isWritableCache->getValue()));
     }
 
     public function testThrowUnexpectedValueException()
@@ -2306,6 +2365,29 @@ class ObjectNormalizerTest extends TestCase
         $this->assertSame(['a'], $object->categories);
     }
 
+    public function testAliasesOfIgnoredAttributesFollowTheContext()
+    {
+        $class = (new class {
+            public array $written = [];
+
+            public function setBarData(int $barData): void
+            {
+                $this->written[] = 'barData';
+            }
+
+            public function setBazData(int $bazData): void
+            {
+                $this->written[] = 'bazData';
+            }
+        })::class;
+        $normalizer = new ObjectNormalizer();
+        $data = ['BARDATA' => 1, 'BAZDATA' => 2];
+
+        $this->assertSame(['bazData'], $normalizer->denormalize($data, $class, null, [AbstractNormalizer::IGNORED_ATTRIBUTES => ['barData']])->written);
+        $this->assertSame(['barData'], $normalizer->denormalize($data, $class, null, [AbstractNormalizer::IGNORED_ATTRIBUTES => ['bazData']])->written);
+        $this->assertSame(['barData', 'bazData'], $normalizer->denormalize($data, $class)->written);
+    }
+
     #[DataProvider('provideExcludedCollections')]
     public function testExcludedCollectionCannotBeWrittenThroughAnotherNameOfItsAdder(string $class, string $key, array $context)
     {
@@ -2339,6 +2421,31 @@ class ObjectNormalizerTest extends TestCase
         // a name that isn't a property doesn't own the collection of the property
         $object = $normalizer->denormalize(['people' => ['ROLE_ADMIN']], ObjectWithGroupedPeople::class, null, ['groups' => ['admin']]);
         $this->assertSame(['ROLE_USER', 'ROLE_ADMIN'], $object->getCollection());
+    }
+
+    public function testExclusionOfACollectionFollowsTheContextOnTheSameNormalizer()
+    {
+        $normalizer = new ObjectNormalizer(new ClassMetadataFactory(new AttributeLoader()));
+
+        foreach ([false, true, false, true] as $excluded) {
+            $object = $normalizer->denormalize(['role' => ['ROLE_ADMIN']], ObjectWithGroupedCollection::class, null, ['groups' => $excluded ? ['user'] : ['user', 'admin']]);
+
+            $this->assertSame($excluded ? ['ROLE_USER'] : ['ROLE_USER', 'ROLE_ADMIN'], $object->getCollection());
+        }
+
+        $object = $normalizer->denormalize(['role' => ['ROLE_ADMIN']], ObjectWithGroupedCollection::class, null, ['ignored_attributes' => ['roles']]);
+        $this->assertSame(['ROLE_USER'], $object->getCollection());
+    }
+
+    public function testAttributeNamedLikeACacheKeyDoesNotChangeWhatIsWritable()
+    {
+        $context = ['enable_getter_setter_extraction' => true];
+        $normalizer = new ObjectNormalizer(new ClassMetadataFactory(new AttributeLoader()));
+
+        // the name ends with the hash of the context, the way the cache keys of the writable attributes do
+        $normalizer->denormalize(['email'.hash('xxh128', serialize($context)) => 'mallory@example.com'], ObjectWithEmail::class);
+
+        $this->assertSame('alice@example.com', $normalizer->denormalize(['email' => 'alice@example.com'], ObjectWithEmail::class, null, $context)->getEmail());
     }
 
     public function testMetadataIsAppliedToTheRightValue()
@@ -3508,6 +3615,40 @@ class NullableArrayWithObjectsDummy
     }
 }
 
+class NullablePropertiesWithNonNullablePhpDocDummy
+{
+    /** @var ObjectTypedDummy The object */
+    public ?ObjectTypedDummy $object = null;
+
+    /** @var ObjectTypedDummy[] The objects */
+    public ?array $array = null;
+
+    /** @var int The number */
+    public ?int $int = null;
+
+    /** @var int The number */
+    public mixed $mixed = 1;
+
+    /** @var ObjectTypedDummy The object */
+    public $withSetter;
+
+    /** @var int The number */
+    public $untyped;
+
+    /** @var int The number */
+    private ?int $withNonNullableSetter = null;
+
+    public function setWithSetter(?ObjectTypedDummy $withSetter): void
+    {
+        $this->withSetter = $withSetter;
+    }
+
+    public function setWithNonNullableSetter(int $withNonNullableSetter): void
+    {
+        $this->withNonNullableSetter = $withNonNullableSetter;
+    }
+}
+
 class NullableArrayItemDummy
 {
     public function __construct(
@@ -3733,5 +3874,20 @@ class ObjectWithRoleAndRoles
     public function getCollection(): array
     {
         return $this->roles;
+    }
+}
+
+class ObjectWithEmail
+{
+    private ?string $email = null;
+
+    public function getEmail(): ?string
+    {
+        return $this->email;
+    }
+
+    public function setEmail(string $email): void
+    {
+        $this->email = $email;
     }
 }

@@ -44,6 +44,12 @@ final class ObjectNormalizer extends AbstractObjectNormalizer
     private static array $constructorParametersCache = [];
     private static array $acceptsArrayCache = [];
 
+    /** @var array<string, PropertyWriteInfo|false> */
+    private array $adderWriteInfoCache = [];
+
+    private array $ignoredAttributes = [];
+    private array $foldedIgnoredAttributes = [];
+
     protected PropertyAccessorInterface $propertyAccessor;
     protected $propertyInfoExtractor;
     private $writeInfoExtractor;
@@ -170,17 +176,20 @@ final class ObjectNormalizer extends AbstractObjectNormalizer
 
         if ($context['_read_attributes'] ?? true) {
             $context = array_intersect_key($context, ['enable_getter_setter_extraction' => true, 'enable_magic_methods_extraction' => true]);
-            $cacheKey = $class.'::'.$attribute.hash('xxh128', serialize($context));
+            // with an empty context, the key ends with "::" so that an attribute name ending like a hash cannot match the key of another context
+            $cacheKey = $class.'::'.$attribute.'::'.($context ? hash('xxh128', serialize($context)) : '');
 
             return self::$isReadableCache[$cacheKey] ??= $this->isPropertyPath($attribute) || $this->propertyInfoExtractor->isReadable($class, $attribute, $context) || $this->hasAttributeAccessorMethod($class, $attribute) || (\is_object($classOrObject) && $this->propertyAccessor->isReadable($classOrObject, $attribute));
         }
 
         if ($ignoredAttributes = $context[self::IGNORED_ATTRIBUTES] ?? $this->defaultContext[self::IGNORED_ATTRIBUTES]) {
-            $foldedAttribute = strtolower(str_replace(['_', ' '], '', $attribute));
-            foreach ($ignoredAttributes as $ignoredAttribute) {
-                if ($foldedAttribute === strtolower(str_replace(['_', ' '], '', $ignoredAttribute)) && $this->isWrittenByMethod($class, $attribute, $context)) {
-                    return false;
-                }
+            if ($ignoredAttributes !== $this->ignoredAttributes) {
+                $this->foldedIgnoredAttributes = array_fill_keys(array_map(static fn ($ignoredAttribute) => strtolower(str_replace(['_', ' '], '', $ignoredAttribute)), $ignoredAttributes), true);
+                $this->ignoredAttributes = $ignoredAttributes;
+            }
+
+            if (isset($this->foldedIgnoredAttributes[strtolower(str_replace(['_', ' '], '', $attribute))]) && $this->isWrittenByMethod($class, $attribute, $context)) {
+                return false;
             }
         }
 
@@ -190,15 +199,10 @@ final class ObjectNormalizer extends AbstractObjectNormalizer
         }
 
         $context = array_intersect_key($context, ['enable_getter_setter_extraction' => true, 'enable_magic_methods_extraction' => true, 'enable_constructor_extraction' => true, 'enable_adder_remover_extraction' => true]);
-        $cacheKey = $class.'::'.$attribute.hash('xxh128', serialize($context));
+        $cacheKey = $class.'::'.$attribute.'::'.($context ? hash('xxh128', serialize($context)) : '');
 
         if (isset(self::$isWritableCache[$cacheKey])) {
             return self::$isWritableCache[$cacheKey];
-        }
-
-        if (1000 < \count(self::$isWritableCache)) {
-            // stop memory leak if there are many keys
-            self::$isWritableCache = \array_slice(self::$isWritableCache, 500, null, true);
         }
 
         // constructor parameters can be set when instantiating, even when property info reports them as not writable
@@ -207,13 +211,24 @@ final class ObjectNormalizer extends AbstractObjectNormalizer
             (($context['enable_constructor_extraction'] ?? true) && $this->isConstructorParameter($class, $attribute))
             || (null !== ($name = $this->getWritableAttributeName($class, $attribute)) && $this->propertyInfoExtractor->isWritable($class, $name, $context))
         ) {
-            return self::$isWritableCache[$cacheKey] = true;
+            $isWritable = true;
+        } else {
+            $writeType = $this->writeInfoExtractor->getWriteInfo($class, $attribute, $context)?->getType();
+            $isWritable = !\in_array($writeType, [null, PropertyWriteInfo::TYPE_NONE], true)
+                && (PropertyWriteInfo::TYPE_PROPERTY !== $writeType || !property_exists($class, $attribute));
         }
 
-        $writeType = $this->writeInfoExtractor->getWriteInfo($class, $attribute, $context)?->getType();
+        // Avoid retaining arbitrarily long keys from the input.
+        if (256 < \strlen($attribute)) {
+            return $isWritable;
+        }
 
-        return self::$isWritableCache[$cacheKey] = !\in_array($writeType, [null, PropertyWriteInfo::TYPE_NONE], true)
-            && (PropertyWriteInfo::TYPE_PROPERTY !== $writeType || !property_exists($class, $attribute));
+        if (1000 < \count(self::$isWritableCache)) {
+            // stop memory leak if there are many keys
+            self::$isWritableCache = \array_slice(self::$isWritableCache, 500, null, true);
+        }
+
+        return self::$isWritableCache[$cacheKey] = $isWritable;
     }
 
     /**
@@ -241,9 +256,17 @@ final class ObjectNormalizer extends AbstractObjectNormalizer
      */
     private function isAdderOfExcludedCollection(string $class, string $attribute, ?string $format, array $context): bool
     {
-        $writeInfo = $this->writeInfoExtractor->getWriteInfo($class, $attribute, ['enable_constructor_extraction' => false]);
+        if (null === $writeInfo = $this->adderWriteInfoCache[$cacheKey = $class.'::'.$attribute] ?? null) {
+            if (1000 < \count($this->adderWriteInfoCache)) {
+                // stop memory leak if there are many keys
+                $this->adderWriteInfoCache = \array_slice($this->adderWriteInfoCache, 500, null, true);
+            }
 
-        if (!$writeInfo || PropertyWriteInfo::TYPE_ADDER_AND_REMOVER !== $writeInfo->getType()) {
+            $writeInfo = $this->writeInfoExtractor->getWriteInfo($class, $attribute, ['enable_constructor_extraction' => false]);
+            $writeInfo = $this->adderWriteInfoCache[$cacheKey] = $writeInfo && PropertyWriteInfo::TYPE_ADDER_AND_REMOVER === $writeInfo->getType() ? $writeInfo : false;
+        }
+
+        if (!$writeInfo) {
             return false;
         }
 

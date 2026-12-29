@@ -11,6 +11,7 @@
 
 namespace Symfony\Component\Tui\Widget;
 
+use Symfony\Component\Tui\Ansi\AnsiUtils;
 use Symfony\Component\Tui\Event\CancelEvent;
 use Symfony\Component\Tui\Event\ChangeEvent;
 use Symfony\Component\Tui\Event\SubmitEvent;
@@ -48,9 +49,12 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
     private int $minVisibleLines = 0;
     private ?int $maxVisibleLines = null;
     private bool $verticallyExpanded = false;
+    private ?int $lastMaxVisibleLines = null;
     private int $lastColumns = \PHP_INT_MAX;
 
     private bool $submitted = false;
+    private string $placeholder = '';
+    private bool $readOnly = false;
 
     public function __construct(
         ?Keybindings $keybindings = null,
@@ -98,6 +102,72 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         return $this;
+    }
+
+    /**
+     * Sets the hint drawn on the first row while the text is empty, styled by the "placeholder" element.
+     *
+     * @return $this
+     */
+    public function setPlaceholder(string $placeholder): static
+    {
+        $placeholder = StringUtils::singleLine($placeholder);
+        if ($this->placeholder !== $placeholder) {
+            $this->placeholder = $placeholder;
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    public function getPlaceholder(): string
+    {
+        return $this->placeholder;
+    }
+
+    /**
+     * A read-only editor keeps the focus and its cursor, and ignores edits and pastes, undo and redo included.
+     *
+     * @return $this
+     */
+    public function setReadOnly(bool $readOnly = true): static
+    {
+        if ($this->readOnly !== $readOnly) {
+            $this->readOnly = $readOnly;
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    public function isReadOnly(): bool
+    {
+        return $this->readOnly;
+    }
+
+    /**
+     * Limits the number of characters (grapheme clusters) that typing, pasting and yanking can bring the text to.
+     *
+     * A line break counts as one character. A text given to setText() is not limited, nor one brought back by undo or redo.
+     *
+     * @param int|null $maxLength null for no limit
+     *
+     * @return $this
+     */
+    public function setMaxLength(?int $maxLength): static
+    {
+        $maxLength = null !== $maxLength ? max(0, $maxLength) : null;
+        if ($this->document->getMaxLength() !== $maxLength) {
+            $this->document->setMaxLength($maxLength);
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    public function getMaxLength(): ?int
+    {
+        return $this->document->getMaxLength();
     }
 
     /**
@@ -197,8 +267,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         // Handle bracketed paste
-        if (null !== $pastedText = $this->processBracketedPaste($data)) {
-            $this->document->handlePaste($pastedText);
+        if (null !== ($pastedText = $this->processBracketedPaste($data)) && !$this->readOnly && $this->document->handlePaste($pastedText)) {
             $this->notifyChange();
         }
 
@@ -240,7 +309,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
 
         // Undo/Redo
         if ($kb->matches($data, 'undo')) {
-            if ($this->document->undo()) {
+            if (!$this->readOnly && $this->document->undo()) {
                 $this->notifyChange();
             }
 
@@ -248,7 +317,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         if ($kb->matches($data, 'redo')) {
-            if ($this->document->redo()) {
+            if (!$this->readOnly && $this->document->redo()) {
                 $this->notifyChange();
             }
 
@@ -257,7 +326,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
 
         // Kill ring
         if ($kb->matches($data, 'yank')) {
-            if ($this->document->yank()) {
+            if (!$this->readOnly && $this->document->yank()) {
                 $this->notifyChange();
             }
 
@@ -265,7 +334,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         if ($kb->matches($data, 'yank_pop')) {
-            if ($this->document->yankPop()) {
+            if (!$this->readOnly && $this->document->yankPop()) {
                 $this->notifyChange();
             }
 
@@ -274,8 +343,9 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
 
         // New line (check before submit to allow Shift+Enter)
         if ($kb->matches($data, 'new_line')) {
-            $this->document->insertNewLine();
-            $this->notifyChange();
+            if (!$this->readOnly && $this->document->insertNewLine()) {
+                $this->notifyChange();
+            }
 
             return;
         }
@@ -291,7 +361,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         // Navigation
         if ($kb->matches($data, 'cursor_up')) {
             if (!$this->document->moveCursorUp($this->lastColumns)) {
-                $this->document->moveToLineStart();
+                $this->document->moveToLineEdgeByRows(false);
             }
             $this->invalidate();
 
@@ -300,7 +370,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
 
         if ($kb->matches($data, 'cursor_down')) {
             if (!$this->document->moveCursorDown($this->lastColumns)) {
-                $this->document->moveToLineEnd();
+                $this->document->moveToLineEdgeByRows(true);
             }
             $this->invalidate();
 
@@ -387,7 +457,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
 
         // Deletion (line-level, then word-level, then char-level)
         if ($kb->matches($data, 'delete_line')) {
-            if ($this->document->deleteLine()) {
+            if (!$this->readOnly && $this->document->deleteLine()) {
                 $this->notifyChange();
             }
 
@@ -395,7 +465,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         if ($kb->matches($data, 'delete_to_line_end')) {
-            if ($this->document->deleteToLineEnd()) {
+            if (!$this->readOnly && $this->document->deleteToLineEnd()) {
                 $this->notifyChange();
             }
 
@@ -403,7 +473,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         if ($kb->matches($data, 'delete_to_line_start')) {
-            if ($this->document->deleteToLineStart()) {
+            if (!$this->readOnly && $this->document->deleteToLineStart()) {
                 $this->notifyChange();
             }
 
@@ -411,7 +481,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         if ($kb->matches($data, 'delete_word_backward')) {
-            if ($this->document->deleteWordBackward()) {
+            if (!$this->readOnly && $this->document->deleteWordBackward()) {
                 $this->notifyChange();
             }
 
@@ -419,7 +489,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         if ($kb->matches($data, 'delete_word_forward')) {
-            if ($this->document->deleteWordForward()) {
+            if (!$this->readOnly && $this->document->deleteWordForward()) {
                 $this->notifyChange();
             }
 
@@ -427,7 +497,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         if ($kb->matches($data, 'delete_char_backward')) {
-            if ($this->document->deleteCharBackward()) {
+            if (!$this->readOnly && $this->document->deleteCharBackward()) {
                 $this->notifyChange();
             }
 
@@ -435,7 +505,7 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         }
 
         if ($kb->matches($data, 'delete_char_forward')) {
-            if ($this->document->deleteCharForward()) {
+            if (!$this->readOnly && $this->document->deleteCharForward()) {
                 $this->notifyChange();
             }
 
@@ -452,21 +522,16 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
 
         // Shift+Space - insert regular space
         if ($this->getKeybindings()->matches($data, 'insert_space')) {
-            $this->document->insertText(' ');
-            $this->notifyChange();
+            if (!$this->readOnly && $this->document->insertText(' ')) {
+                $this->notifyChange();
+            }
 
             return;
         }
 
         // Regular character input
         $data = $kb->getParser()->decodePrintable($data) ?? $data;
-        if (!StringUtils::hasControlChars($data)) {
-            $data = StringUtils::sanitizeUtf8($data);
-            if ('' === $data) {
-                return;
-            }
-
-            $this->document->insertText($data);
+        if (!$this->readOnly && !StringUtils::hasControlChars($data) && $this->document->insertText($data)) {
             $this->notifyChange();
         }
     }
@@ -495,11 +560,13 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
         $viewport = $this->viewport->computeViewport(
             $this->document->getLines(),
             $this->document->getCursorLine(),
+            $this->document->getCursorCol(),
             $maxDisplayRows,
             $columns,
             $this->verticallyExpanded && $context->getRows() > 0,
             $minVisibleLines,
         );
+        $this->lastMaxVisibleLines = $maxDisplayRows;
         $this->lastColumns = $columns;
 
         // Render content
@@ -515,7 +582,15 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
             $this->focused,
             $cursorStyle->getCursorShape() ?? CursorShape::Block,
             $this->resolveElement('frame'),
+            $cursorStyle->getColor(),
         );
+
+        if ('' !== $this->placeholder && [''] === $this->document->getLines()) {
+            // On the row under the top border, with the cursor on the first character of the placeholder
+            $marker = $this->focused ? AnsiUtils::cursorMarker($cursorStyle->getCursorShape() ?? CursorShape::Block, $cursorStyle->getColor()) : '';
+            $placeholder = AnsiUtils::truncateToWidth($this->placeholder, $columns, '');
+            $result[1] = $marker.$this->applyElement('placeholder', $placeholder).str_repeat(' ', max(0, $columns - AnsiUtils::visibleWidth($placeholder)));
+        }
 
         return $result;
     }
@@ -578,8 +653,8 @@ class EditorWidget extends AbstractWidget implements FocusableInterface, Vertica
 
     private function getPageSize(): int
     {
-        if (null !== $pageSize = $this->viewport->getPageSize()) {
-            return $pageSize;
+        if (null !== $this->lastMaxVisibleLines) {
+            return $this->lastMaxVisibleLines;
         }
 
         $terminalRows = $this->getContext()?->getTerminalRows() ?? 24;

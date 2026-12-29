@@ -87,7 +87,7 @@ final class ClickSendTransport extends AbstractTransport
 
         $response = $this->client->request('POST', $endpoint, [
             'auth_basic' => [$this->apiUsername, $this->apiKey],
-            'json' => ['messages' => [array_filter($options)]],
+            'json' => ['messages' => [array_filter($options, static fn ($value): bool => !\in_array($value, ['', [], null], true))]],
         ]);
 
         try {
@@ -99,6 +99,16 @@ final class ClickSendTransport extends AbstractTransport
         if (200 !== $statusCode) {
             $error = $response->getContent(false);
             throw new TransportException(\sprintf('Unable to send the SMS - "%s".', $error ?: 'unknown failure'), $response);
+        }
+
+        $results = json_decode($response->getContent(false), true)['data']['messages'] ?? [];
+        foreach ($results as $result) {
+            if ('SUCCESS' === ($result['status'] ?? 'SUCCESS')) {
+                return new SentMessage($message, (string) $this);
+            }
+        }
+        if ($results) {
+            throw new TransportException('Unable to send the SMS: '.$results[0]['status'], $response);
         }
 
         return new SentMessage($message, (string) $this);

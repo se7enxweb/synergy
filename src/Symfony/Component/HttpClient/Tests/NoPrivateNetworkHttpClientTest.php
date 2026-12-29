@@ -403,6 +403,7 @@ class NoPrivateNetworkHttpClientTest extends TestCase
     {
         TestSocketServer::start('tls/redirect-server.php', self::port(8059));
         $client = new NoPrivateNetworkHttpClient(new NativeHttpClient([
+            'base_uri' => 'http://127.0.0.1:'.self::port(8059).'/',
             'auth_bearer' => 'foo',
             'headers' => ['Cookie' => 'a=b', 'X-Custom' => 'kept'],
         ]), '10.0.0.0/8');
@@ -422,7 +423,7 @@ class NoPrivateNetworkHttpClientTest extends TestCase
     public function testRedirectToAnotherOriginDropsDefaultCredentials()
     {
         $requests = [];
-        $mockClient = new MockHttpClient(function (string $method, string $url, array $options) use (&$requests) {
+        $mockClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$requests) {
             $requests[] = [$url, $options['normalized_headers']['authorization'][0] ?? null, $options['normalized_headers']['cookie'][0] ?? null, $options['auth_ntlm'] ?? null];
 
             switch (\count($requests) % 4) {
@@ -434,6 +435,7 @@ class NoPrivateNetworkHttpClientTest extends TestCase
         });
 
         $client = new NoPrivateNetworkHttpClient($mockClient->withOptions([
+            'base_uri' => 'https://104.26.14.6/',
             'auth_basic' => 'foo:bar',
             'headers' => ['Cookie' => 'a=b'],
             'auth_ntlm' => 'foo:bar',
@@ -441,12 +443,13 @@ class NoPrivateNetworkHttpClientTest extends TestCase
         $client->request('GET', 'https://104.26.14.6/')->getContent();
 
         $client = (new NoPrivateNetworkHttpClient($mockClient))->withOptions([
+            'base_uri' => 'https://104.26.14.6/',
             'auth_bearer' => 'foo',
             'headers' => ['Cookie' => 'a=b'],
         ]);
         $client->request('GET', 'https://104.26.14.6/')->getContent();
 
-        $client = new NoPrivateNetworkHttpClient(new TraceableHttpClient($mockClient->withOptions(['headers' => ['Authorization' => 'Bearer foo']])));
+        $client = new NoPrivateNetworkHttpClient(new TraceableHttpClient($mockClient->withOptions(['base_uri' => 'https://104.26.14.6/', 'headers' => ['Authorization' => 'Bearer foo']])));
         $client->request('GET', 'https://104.26.14.6/', ['auth_ntlm' => 'foo:bar'])->getContent();
 
         $this->assertSame([
@@ -468,12 +471,13 @@ class NoPrivateNetworkHttpClientTest extends TestCase
     public function testRedirectToAnotherOriginDropsDefaultCredentialsBehindOtherDecorators()
     {
         $requests = [];
-        $mockClient = new MockHttpClient(function (string $method, string $url, array $options) use (&$requests) {
+        $mockClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$requests) {
             $requests[] = [$url, $options['normalized_headers']['authorization'][0] ?? null, $options['normalized_headers']['cookie'][0] ?? null, $options['auth_ntlm'] ?? null];
 
             return 1 === \count($requests) % 2 ? new MockResponse('', ['http_code' => 302, 'redirect_url' => 'https://104.26.14.7/other-origin']) : new MockResponse('OK');
         });
         $mockClient = $mockClient->withOptions([
+            'base_uri' => 'https://104.26.14.6/',
             'auth_bearer' => 'foo',
             'headers' => ['Cookie' => 'a=b'],
             'auth_ntlm' => 'foo:bar',
@@ -510,7 +514,7 @@ class NoPrivateNetworkHttpClientTest extends TestCase
     public function testClearedCredentialsAreNotAddedBackByTheDecoratedClient(array $defaultOptions, array $options)
     {
         $requests = [];
-        $mockClient = new MockHttpClient(function (string $method, string $url, array $options) use (&$requests) {
+        $mockClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$requests) {
             $requests[] = [$url, $options['normalized_headers']['authorization'][0] ?? null, $options['normalized_headers']['cookie'][0] ?? null];
 
             return 1 === \count($requests) % 2 ? new MockResponse('', ['http_code' => 302, 'redirect_url' => 'https://104.26.14.6/same-origin']) : new MockResponse('OK');
@@ -539,7 +543,7 @@ class NoPrivateNetworkHttpClientTest extends TestCase
     public function testRedirectTargetsAreNotExpandedAsUriTemplates()
     {
         $requests = [];
-        $mockClient = new MockHttpClient(function (string $method, string $url, array $options) use (&$requests) {
+        $mockClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$requests) {
             $requests[] = [$url, $options['normalized_headers']['authorization'][0] ?? null];
 
             switch (\count($requests)) {
@@ -614,7 +618,7 @@ class NoPrivateNetworkHttpClientTest extends TestCase
             $client = new NoPrivateNetworkHttpClient(new MockHttpClient(static function () use (&$requests) {
                 ++$requests;
 
-                return new MockResponse('', ['http_code' => 307, 'redirect_url' => 'https://104.26.14.7/']);
+                return new MockResponse('', ['http_code' => 307, 'redirect_url' => 'https://104.26.14.7/?token=secret']);
             }));
             $response = $client->request('POST', 'https://104.26.14.6/', ['body' => $body]);
 
@@ -622,7 +626,7 @@ class NoPrivateNetworkHttpClientTest extends TestCase
                 $response->getStatusCode();
                 $this->fail(\sprintf('%s expected with a %s.', TransportException::class, $type));
             } catch (TransportException $e) {
-                $this->assertSame('Cannot follow the redirect to "https://104.26.14.7/": the request body cannot be read again.', $e->getMessage(), $type);
+                $this->assertSame('Cannot follow the redirect to "https://104.26.14.7/?token=REDACTED": the request body cannot be read again.', $e->getMessage(), $type);
             }
 
             $this->assertSame(1, $requests, $type);
@@ -665,7 +669,7 @@ class NoPrivateNetworkHttpClientTest extends TestCase
     public function testDecoratedClientAppliesItsDefaultOptions()
     {
         $requests = [];
-        $mockClient = new MockHttpClient(function (string $method, string $url, array $options) use (&$requests) {
+        $mockClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$requests) {
             $requests[] = [$url, $options['cafile'] ?? null, $options['proxy'] ?? null, $options['timeout'], $options['max_redirects'], $options['normalized_headers']['accept']];
 
             return 1 === \count($requests) % 2 ? new MockResponse('', ['http_code' => 302, 'redirect_url' => 'https://104.26.14.7/']) : new MockResponse('OK');

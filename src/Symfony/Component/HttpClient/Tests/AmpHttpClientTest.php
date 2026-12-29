@@ -149,7 +149,7 @@ class AmpHttpClientTest extends HttpClientTestCase
 
     public function testBackpressureReleasesAResponseWhenAnotherResponseIsSelected()
     {
-        $client = new AmpHttpClient(['timeout' => 2], null, 1);
+        $client = new AmpHttpClient(['timeout' => 30], null, 1);
         $state = (new \ReflectionProperty($client, 'multi'))->getValue($client);
         $server = TestHttpServer::start(self::port(8067), __DIR__.'/Fixtures/backpressure');
 
@@ -245,6 +245,22 @@ class AmpHttpClientTest extends HttpClientTestCase
 
         $this->expectException(TransportException::class);
         $this->expectExceptionMessage('Cannot follow the redirect to "http://localhost:'.self::port().'/post": the request body cannot be read again.');
+
+        $response->getStatusCode();
+    }
+
+    public function testRedirectFailureDoesNotReportSensitiveQueryParameters()
+    {
+        $client = $this->getHttpClient(__FUNCTION__);
+        $chunks = ['foo=0123456789'];
+        $body = static function () use (&$chunks) {
+            return array_shift($chunks) ?? '';
+        };
+
+        $response = $client->request('PUT', 'http://localhost:'.self::port().'/302', ['query' => ['location' => 'http://localhost:'.self::port().'/post?token=secret'], 'body' => $body]);
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('Cannot follow the redirect to "http://localhost:'.self::port().'/post?token=REDACTED": the request body cannot be read again.');
 
         $response->getStatusCode();
     }

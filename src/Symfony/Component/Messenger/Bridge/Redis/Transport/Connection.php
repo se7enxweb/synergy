@@ -60,12 +60,24 @@ class Connection
         'cluster' => false, // force use of cluster
     ];
 
+    private const PENDING_PAGE_SIZE = 100;
+
     private const CLAIM_DELAYED_MESSAGE_SCRIPT = <<<'LUA'
         local message = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'WITHSCORES', 'LIMIT', 0, 1)
         if message[1] then
             redis.call('ZADD', KEYS[1], 'XX', ARGV[2], message[1])
         end
         return message
+        LUA;
+
+    // claims a pending message only if the consumer still owns it
+    // replicate_commands() allows the write after XPENDING on Redis < 7.0 with "lua-replicate-commands no"
+    private const CLAIM_HELD_MESSAGE_SCRIPT = <<<'LUA'
+        redis.replicate_commands()
+        if redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1, ARGV[2])[1] then
+            return redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[3], unpack(ARGV, 4))
+        end
+        return {}
         LUA;
 
     private \Redis|Relay|\RedisCluster|null $redis = null;
@@ -126,6 +138,11 @@ class Connection
 
         if ((\is_array($host) && null === $sentinelMaster) || $redis instanceof \RedisCluster || filter_var($options['cluster'], \FILTER_VALIDATE_BOOLEAN)) {
             $hosts = \is_string($host) ? [$host.':'.$port] : $host; // Always ensure we have an array
+            // phpredis needs a stream context to use TLS for nodes discovered after connecting.
+            if (null === $options['ssl'] && \is_string($firstHost = reset($hosts)) && str_starts_with($firstHost, 'tls://')) {
+                $options['ssl'] = [];
+            }
+
             $this->redisInitializer = static fn () => self::initializeRedisCluster($redis, $hosts, $auth, $options);
         } else {
             $this->redisInitializer = static function () use ($redis, $sentinelMaster, $host, $port, $options, $auth, $sentinelAuth) {
@@ -252,10 +269,7 @@ class Connection
      */
     private static function initializeRedisCluster(?\RedisCluster $redis, array $hosts, #[\SensitiveParameter] string|array|null $auth, #[\SensitiveParameter] array $params): \RedisCluster
     {
-        // phpredis connects over TLS to the nodes it discovers only when it is given a stream context
-        $ssl = $params['ssl'] ?? (\is_string($host = reset($hosts)) && str_starts_with($host, 'tls://') ? [] : null);
-
-        $redis ??= new \RedisCluster(null, $hosts, $params['timeout'], $params['read_timeout'], (bool) ($params['persistent'] ?? false), $auth, ...\defined('Redis::SCAN_PREFIX') ? [$ssl] : []);
+        $redis ??= new \RedisCluster(null, $hosts, $params['timeout'], $params['read_timeout'], (bool) ($params['persistent'] ?? false), $auth, ...\defined('Redis::SCAN_PREFIX') ? [$params['ssl']] : []);
         $redis->setOption(\Redis::OPT_SERIALIZER, $params['serializer']);
 
         return $redis;
@@ -361,6 +375,9 @@ class Connection
                         throw new InvalidArgumentException(\sprintf('Invalid Redis DSN: query parameter "host[%s]" must be like "host[hostname:port]" or "host[/path/to/socket:]".', $host));
                     }
                 }
+                if (\is_string($params['host'] ?? null)) {
+                    array_unshift($hosts, ['scheme' => $tcpScheme, 'host' => $tls ? substr($params['host'], \strlen('tls://')) : $params['host'], 'port' => $params['port'] ?? $options['port']]);
+                }
                 $params['host'] = array_values($hosts);
             }
         }
@@ -374,7 +391,7 @@ class Connection
             $options['group'] = $pathParts[2] ?? $options['group'];
             $options['consumer'] = $pathParts[3] ?? $options['consumer'];
         } else {
-            $options['host'] = $params['path'];
+            $options['host'] = $params['path'] ?? throw new InvalidArgumentException('Invalid Redis DSN: missing host.');
             $options['port'] = 0;
         }
 
@@ -410,7 +427,8 @@ class Connection
             return 'file:'.($m[1] ?? '');
         }, $url);
 
-        if (false === $params = parse_url($url)) {
+        // parse_url() rejects "//" when no host nor path follows
+        if (false === $params = parse_url(preg_replace('#^file://\?#', 'file:?', $url))) {
             throw new InvalidArgumentException('The given Redis DSN is invalid.');
         }
 
@@ -430,47 +448,62 @@ class Connection
 
     private function claimOldPendingMessages(): void
     {
+        if (null === $id = $this->findAbandonedMessage()) {
+            $this->nextClaim = microtime(true) + $this->claimInterval;
+
+            return;
+        }
+
         $redis = $this->getRedis();
 
         try {
-            $pendingMessages = $redis->xpending($this->stream, $this->group, '-', '+', 1) ?: [];
+            $claimed = $redis->xclaim(
+                $this->stream,
+                $this->group,
+                $this->consumer,
+                $this->redeliverTimeout,
+                [$id],
+                ['JUSTID']
+            );
+            $this->checkPendingResult($claimed, 'XCLAIM');
+
+            $this->lastPendingMessageId = '0';
         } catch (\RedisException|\RedisClusterException|\Relay\Exception $e) {
             $this->redis = null;
 
             throw new TransportException($e->getMessage(), 0, $e);
         }
+    }
 
-        if (!$pendingMessages) {
-            $this->nextClaim = microtime(true) + $this->claimInterval;
+    private function findAbandonedMessage(): ?string
+    {
+        $start = '-';
 
-            return;
-        }
+        do {
+            $pendingMessages = $this->getPendingMessages($start);
 
-        $pendingMessage = $pendingMessages[0];
+            foreach ($pendingMessages as [$id, $consumer, $idle]) {
+                // Messages that are still being handled must not hide the abandoned ones that come after them
+                if ($consumer !== $this->consumer && $idle >= $this->redeliverTimeout) {
+                    return $id;
+                }
+            }
 
-        if ($pendingMessage[1] === $this->consumer) {
-            $this->nextClaim = microtime(true) + $this->claimInterval;
+            // Exclusive ranges need Redis 6.2: the next page starts with the last message of this one
+            $start = $id ?? $start;
+        } while (self::PENDING_PAGE_SIZE === \count($pendingMessages));
 
-            return;
-        }
+        return null;
+    }
 
-        if ($pendingMessage[2] < $this->redeliverTimeout) {
-            $this->nextClaim = microtime(true) + $this->claimInterval;
-
-            return;
-        }
+    private function getPendingMessages(string $start): array
+    {
+        $redis = $this->getRedis();
 
         try {
-            $redis->xclaim(
-                $this->stream,
-                $this->group,
-                $this->consumer,
-                $this->redeliverTimeout,
-                [$pendingMessage[0]],
-                ['JUSTID']
-            );
+            $messages = $redis->xpending($this->stream, $this->group, $start, '+', self::PENDING_PAGE_SIZE);
 
-            $this->lastPendingMessageId = '0';
+            return $this->checkPendingResult($messages, 'XPENDING');
         } catch (\RedisException|\RedisClusterException|\Relay\Exception $e) {
             $this->redis = null;
 
@@ -543,9 +576,12 @@ class Connection
             [$queuedMessage, $expiry] = $message;
 
             $decodedQueuedMessage = json_decode($queuedMessage, true);
+            if (!\is_string($decodedQueuedMessage['body'] ?? $queuedMessage) || !\is_array($decodedQueuedMessage['headers'] ?? [])) {
+                $decodedQueuedMessage = null;
+            }
 
             try {
-                $this->add(\is_array($decodedQueuedMessage) && \array_key_exists('body', $decodedQueuedMessage) ? $decodedQueuedMessage['body'] : $queuedMessage, $decodedQueuedMessage['headers'] ?? [], 0);
+                $this->add($decodedQueuedMessage['body'] ?? $queuedMessage, $decodedQueuedMessage['headers'] ?? [], 0);
             } catch (\Throwable $e) {
                 try {
                     $this->rawCommand('ZADD', 'XX', $expiry, $queuedMessage);
@@ -654,8 +690,8 @@ class Connection
             $acknowledged = $redis->xack($this->stream, $this->group, [$id]);
 
             // the ack decides the outcome: the entry may already be gone from the stream (e.g. trimmed), deleting it is best effort
-            if ($acknowledged && $this->deleteAfterAck && false === $redis->xdel($this->stream, [$id])) {
-                $redis->clearLastError();
+            if ($acknowledged && $this->deleteAfterAck) {
+                $this->deleteStreamEntry($redis, $id);
             } elseif (!$acknowledged && $this->deleteAfterAck) {
                 // entries listed with find() or findAll() were never delivered to the group, deleting them is the only way to ack them
                 $acknowledged = $redis->xdel($this->stream, [$id]);
@@ -684,8 +720,8 @@ class Connection
             $rejected = $redis->xack($this->stream, $this->group, [$id]);
 
             // same as in ack(): the entry may already be gone from the stream, deleting it is best effort
-            if ($rejected && $this->deleteAfterReject && false === $redis->xdel($this->stream, [$id])) {
-                $redis->clearLastError();
+            if ($rejected && $this->deleteAfterReject) {
+                $this->deleteStreamEntry($redis, $id);
             } elseif (!$rejected && $this->deleteAfterReject) {
                 $rejected = $redis->xdel($this->stream, [$id]);
             }
@@ -706,6 +742,33 @@ class Connection
         }
 
         unset($this->inflightIds[$id]);
+    }
+
+    /**
+     * Makes a pending message eligible for claiming again if this consumer still owns it.
+     */
+    public function release(string $id): void
+    {
+        if (!isset($this->inflightIds[$id])) {
+            return;
+        }
+
+        unset($this->inflightIds[$id]);
+        $this->lastPendingMessageId = '0';
+
+        // a message that was delivered at the Unix epoch is older than any redeliver timeout
+        $this->claimHeldMessage($id, 'TIME', '0', 'JUSTID');
+    }
+
+    private function deleteStreamEntry(\Redis|Relay|\RedisCluster $redis, string $id): void
+    {
+        try {
+            if (false === $redis->xdel($this->stream, [$id])) {
+                $redis->clearLastError();
+            }
+        } catch (\RedisException|\RedisClusterException|\Relay\Exception) {
+            $this->redis = null;
+        }
     }
 
     public function add(string $body, array $headers, int $delayInMs = 0): string
@@ -829,16 +892,18 @@ class Connection
         $redis = $this->getRedis();
 
         try {
-            $redis->xgroup('CREATE', $this->stream, $this->group, 0, true);
+            $created = $redis->xgroup('CREATE', $this->stream, $this->group, 0, true);
         } catch (\RedisException|\RedisClusterException|\Relay\Exception $e) {
             $this->redis = null;
 
             throw new TransportException($e->getMessage(), 0, $e);
         }
 
-        // group might already exist, ignore
-        if ($redis->getLastError()) {
+        if ($error = $redis->getLastError()) {
             $redis->clearLastError();
+            if (false === $created && !str_starts_with($error, 'BUSYGROUP ')) {
+                throw new TransportException($error);
+            }
         }
 
         if ($this->deleteAfterAck || $this->deleteAfterReject) {
@@ -865,20 +930,8 @@ class Connection
             throw new TransportException(\sprintf('Redis redeliver_timeout (%ds) cannot be smaller than the keepalive interval (%ds).', $this->redeliverTimeout / 1000, $seconds));
         }
 
-        try {
-            $this->getRedis()->xclaim(
-                $this->stream,
-                $this->group,
-                $this->consumer,
-                0,
-                [$id],
-                ['JUSTID']
-            );
-        } catch (\RedisException|\RedisClusterException|\Relay\Exception $e) {
-            $this->redis = null;
-
-            throw new TransportException($e->getMessage(), 0, $e);
-        }
+        // a late keepalive must not take back a message that another consumer claimed after the redeliver timeout
+        $this->claimHeldMessage($id, 'JUSTID');
     }
 
     public function cleanup(): void
@@ -1060,6 +1113,26 @@ class Connection
         $this->inflightIds = [];
     }
 
+    private function claimHeldMessage(string $id, string ...$options): void
+    {
+        try {
+            $redis = $this->getRedis();
+            $claimed = $redis->eval(self::CLAIM_HELD_MESSAGE_SCRIPT, [$this->stream, $this->group, $this->consumer, $id, ...$options], 1);
+        } catch (\RedisException|\RedisClusterException|\Relay\Exception $e) {
+            $this->redis = null;
+
+            throw new TransportException($e->getMessage(), 0, $e);
+        }
+
+        // an empty array means that there is nothing left to claim
+        if (false === $claimed) {
+            if ($error = $redis->getLastError() ?: null) {
+                $redis->clearLastError();
+            }
+            throw new TransportException($error ?? \sprintf('Could not claim redis message "%s".', $id));
+        }
+    }
+
     /**
      * @return array{?string, string, ?string} The id of a delayed message, the message, and the score of a delayed message
      */
@@ -1198,5 +1271,23 @@ class Connection
         }
 
         return $messages;
+    }
+
+    private function checkPendingResult(mixed $result, string $command): array
+    {
+        if (\is_array($result)) {
+            return $result;
+        }
+
+        $redis = $this->getRedis();
+        $error = $redis->getLastError();
+        $redis->clearLastError();
+
+        if ($this->recreateMissingGroup && str_starts_with($error ?? '', 'NOGROUP')) {
+            // the next read creates the group again
+            return [];
+        }
+
+        throw new TransportException($error ?: \sprintf('Could not run "%s" on the Redis stream.', $command));
     }
 }

@@ -618,6 +618,13 @@ END'],
 
                 ['Última Prueba', 'última prueba', true],
                 ['ÚLTIMA PRUEBA', 'úLTIMA pRUEBA', true],
+
+                // Apostrophes inside a word
+                ["I'm Sure They're Bill's Friends", "i'm sure they're bill's friends", true],
+                ['Don’t Stop', 'don’t stop', true],
+                ["L'homme Qui Rit Aujourd'hui", "l'homme qui rit aujourd'hui", true],
+                ["Mr O'brien", "mr o'brien", true],
+                ["Cafe\u{301}'s 'Quoted' Text", "cafe\u{301}'s 'quoted' text", true],
             ]
         );
     }
@@ -823,6 +830,9 @@ END'],
             parent::provideCamel(),
             [
                 ['symfonyIstÄußerstCool', 'symfony_ist_äußerst_cool'],
+                ['écOLE', 'ÉcOLE'],
+                ['symfonyÉCOLE', 'symfony ÉCOLE'],
+                ['symfonyǅungla', 'symfony ǆungla'],
             ]
         );
     }
@@ -875,6 +885,11 @@ END'],
             parent::provideEqualsToIgnoreCase(),
             [
                 [true, 'Äußerst', 'äußerst'],
+                [true, 'Straße', 'STRAẞE'],
+                [true, 'STRAẞE', 'Straße'],
+                [false, 'Straße!', 'STRAẞE'],
+                [false, 'İ!', "i\u{0307}"],
+                [false, 'a', "a\xFF"],
                 [false, 'Bär', 'Bar'],
             ]
         );

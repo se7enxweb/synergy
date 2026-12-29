@@ -113,6 +113,23 @@ class TextPartTest extends TestCase
         yield 'encoding null' => ['encoding', null];
     }
 
+    public function testFormDataBodyCannotEndBeforeEof()
+    {
+        if (!\function_exists('stream_socket_pair')) {
+            $this->markTestSkipped('Socket pairs are required.');
+        }
+
+        [$reader, $writer] = stream_socket_pair('\\' === \DIRECTORY_SEPARATOR ? \STREAM_PF_INET : \STREAM_PF_UNIX, \STREAM_SOCK_STREAM, \STREAM_IPPROTO_IP);
+        stream_set_blocking($reader, false);
+        fwrite($writer, 'partial');
+
+        $part = new TextPart($reader);
+        $part->setDisposition('form-data');
+
+        $this->expectException(RuntimeException::class);
+        $part->getBody();
+    }
+
     public function testConstructor()
     {
         $p = new TextPart('content');
@@ -138,6 +155,101 @@ class TextPartTest extends TestCase
         $this->assertEquals('content', $p->bodyToString());
         $this->assertEquals('content', implode('', iterator_to_array($p->bodyToIterable())));
         fclose($f);
+    }
+
+    public function testBodyReadFailsWhenRewindFails()
+    {
+        $wrapper = new class {
+            public $context;
+            private bool $seekable = true;
+
+            public function stream_open($path, $mode, $options, &$openedPath): bool
+            {
+                return true;
+            }
+
+            public function stream_seek($offset, $whence): bool
+            {
+                if (!$this->seekable) {
+                    return false;
+                }
+                $this->seekable = false;
+
+                return true;
+            }
+
+            public function stream_tell(): int
+            {
+                return 7;
+            }
+
+            public function stream_read($length): string
+            {
+                return '';
+            }
+
+            public function stream_eof(): bool
+            {
+                return true;
+            }
+        };
+        stream_wrapper_register('failedrewind', $wrapper::class);
+        try {
+            $part = new TextPart(fopen('failedrewind://body', 'r'));
+
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('Unable to rewind the content stream.');
+            $part->getBody();
+        } finally {
+            stream_wrapper_unregister('failedrewind');
+        }
+    }
+
+    public function testNonSeekableBodyReadFailureIsReported()
+    {
+        $stream = popen(escapeshellarg(\PHP_BINARY).' -r "echo 123;"', 'r');
+        $filter = new class extends \php_user_filter {
+            public function filter($in, $out, &$consumed, bool $closing): int
+            {
+                while ($bucket = stream_bucket_make_writeable($in)) {
+                    $consumed += $bucket->datalen;
+                }
+
+                return \PSFS_ERR_FATAL;
+            }
+        };
+        stream_filter_register('mime.body.failure', $filter::class);
+        stream_filter_append($stream, 'mime.body.failure', \STREAM_FILTER_READ);
+
+        $part = new TextPart($stream);
+        $failures = 0;
+
+        for ($i = 0; $i < 2; ++$i) {
+            try {
+                $part->getBody();
+            } catch (RuntimeException) {
+                ++$failures;
+            }
+        }
+        pclose($stream);
+
+        $this->assertSame(2, $failures);
+    }
+
+    public function testNonSeekableResourceCanBeReadSeveralTimes()
+    {
+        $open = static fn () => popen(escapeshellarg(\PHP_BINARY).' -r "echo str_repeat(chr(97), 20000);"', 'r');
+        $body = str_repeat('a', 20000);
+
+        $p = new TextPart($open(), 'utf-8', 'plain', '8bit');
+        $this->assertSame($body, $p->getBody());
+        $this->assertSame($body, $p->bodyToString());
+        $this->assertSame($body, implode('', iterator_to_array($p->bodyToIterable())));
+
+        $p = new TextPart($open(), 'utf-8', 'plain', '8bit');
+        $this->assertSame($body, implode('', iterator_to_array($p->bodyToIterable())));
+        $this->assertSame($body, implode('', iterator_to_array($p->bodyToIterable())));
+        $this->assertSame($body, $p->getBody());
     }
 
     #[DataProvider('provideResourceBodies')]
@@ -219,6 +331,28 @@ class TextPartTest extends TestCase
 
         $this->assertSame('', $headers->getHeaderParameter('Content-Type', 'name'));
         $this->assertSame('0', $headers->getHeaderParameter('Content-Disposition', 'name'));
+    }
+
+    #[DataProvider('provideStreamEncodings')]
+    public function testStreamReadFailure(string $encoding)
+    {
+        $stream = $this->createFailingStream($encoding);
+        $part = new TextPart($stream, null, 'plain', $encoding);
+        $this->expectException(RuntimeException::class);
+        iterator_to_array($part->bodyToIterable());
+    }
+
+    public static function provideStreamEncodings(): iterable
+    {
+        yield ['base64'];
+        yield ['8bit'];
+    }
+
+    public function testSerializationFailsWhenTheBodyCannotBeRead()
+    {
+        $part = new TextPart($this->createFailingStream('serialization'));
+        $this->expectException(RuntimeException::class);
+        serialize($part);
     }
 
     public function testEncoding()
@@ -352,5 +486,26 @@ class TextPartTest extends TestCase
 
         $this->assertStringContainsString('method=REQUEST', $n->getPreparedHeaders()->get('Content-Type')->toString());
         $this->assertStringNotContainsString('PUBLISH', $n->getPreparedHeaders()->get('Content-Type')->toString());
+    }
+
+    private function createFailingStream(string $encoding)
+    {
+        $stream = fopen('php://temp', 'w+');
+        fwrite($stream, 'data');
+        rewind($stream);
+        $filter = new class extends \php_user_filter {
+            public function filter($in, $out, &$consumed, bool $closing): int
+            {
+                while ($bucket = stream_bucket_make_writeable($in)) {
+                    $consumed += $bucket->datalen;
+                }
+
+                return \PSFS_ERR_FATAL;
+            }
+        };
+        stream_filter_register('mime.encoder.'.$encoding, $filter::class);
+        stream_filter_append($stream, 'mime.encoder.'.$encoding, \STREAM_FILTER_READ);
+
+        return $stream;
     }
 }

@@ -4,9 +4,14 @@ CHANGELOG
 8.3
 ---
 
+ * Add `assertQueuedMessage()` to match queued messages and their stamps with a callback
+ * Add `--path-prefix` to `debug:router` to filter routes by path
  * Add the `framework.secrets.algorithm` option and the `$algorithm` argument of `SodiumVault` to create post-quantum X-Wing keys
  * Add support for the `serializer` option of the `#[MapRequestPayload]`, `#[MapQueryString]` and `#[Serialize]` attributes
+ * Add `assertEmailHasAttachment()` and `assertEmailNotHasAttachment()` to check attachment names and content types
  * Run the `configure_container` callback before bundles boot and support it in `KernelTestCase::bootKernel()`
+ * Allow filtering `assertHttpClientRequestCount()` by URL and HTTP method
+ * Add `--resolve-env` to `debug:container --parameter` to resolve environment variables in parameter values
 
 8.2
 ---

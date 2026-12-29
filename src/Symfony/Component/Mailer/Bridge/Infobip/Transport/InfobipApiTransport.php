@@ -93,6 +93,11 @@ final class InfobipApiTransport extends AbstractApiTransport
             throw new HttpTransportException(\sprintf('Unable to send an email: "%s" (code %d).', $response->getContent(false), $statusCode), $response, 0, $e);
         }
 
+        $messages = $result['messages'] ?? [];
+        if ($messages && !array_filter($messages, static fn ($message) => 'REJECTED' !== ($message['status']['groupName'] ?? null))) {
+            throw new HttpTransportException('Unable to send an email: '.($messages[0]['status']['name'] ?? 'REJECTED'), $response);
+        }
+
         if (isset($result['messages'][0]['messageId'])) {
             $sentMessage->setMessageId($result['messages'][0]['messageId']);
         }
@@ -126,11 +131,11 @@ final class InfobipApiTransport extends AbstractApiTransport
             $this->addressesFormData($fields, 'replyto', $email->getReplyTo());
         }
 
-        if ($email->getTextBody()) {
+        if ('' !== ($email->getTextBody() ?? '')) {
             $fields['text'] = $email->getTextBody();
         }
 
-        if ($email->getHtmlBody()) {
+        if ('' !== ($email->getHtmlBody() ?? '')) {
             $fields['HTML'] = $email->getHtmlBody();
         }
 

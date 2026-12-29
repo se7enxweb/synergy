@@ -45,6 +45,10 @@ class StringInputTest extends TestCase
     {
         return [
             ['', [], '->tokenize() parses an empty string'],
+            ['""', [''], 'Double quotes preserve an empty argument'],
+            ["foo '' bar", ['foo', '', 'bar'], 'An empty argument keeps its position'],
+            ['"" ""', ['', ''], 'Separate empty arguments stay separate'],
+            ['--name="" next', ['--name=', 'next'], 'An empty option value stays attached to the option'],
             ['foo', ['foo'], '->tokenize() parses arguments'],
             ['  foo  bar  ', ['foo', 'bar'], '->tokenize() ignores whitespaces between arguments'],
             ['"quoted"', ['quoted'], '->tokenize() parses quoted arguments'],
@@ -53,6 +57,7 @@ class StringInputTest extends TestCase
             ["'a'\r'b'\n'c'\t'd'", ['a', 'b', 'c', 'd'], '->tokenize() parses whitespace chars between args as spaces'],
             ['\"quoted\"', ['"quoted"'], '->tokenize() parses escaped-quoted arguments'],
             ["\'quoted\'", ['\'quoted\''], '->tokenize() parses escaped-quoted arguments'],
+            ['--title=foo\:bar" baz"', ['--title=foo:bar baz'], '->tokenize() handles escapes before a quoted part'],
             ['-a', ['-a'], '->tokenize() parses short options'],
             ['-azc', ['-azc'], '->tokenize() parses aggregated short options'],
             ['-awithavalue', ['-awithavalue'], '->tokenize() parses short options with a value'],

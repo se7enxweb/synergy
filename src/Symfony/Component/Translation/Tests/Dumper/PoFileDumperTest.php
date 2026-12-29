@@ -14,6 +14,7 @@ namespace Symfony\Component\Translation\Tests\Dumper;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Translation\Dumper\PoFileDumper;
+use Symfony\Component\Translation\Loader\PoFileLoader;
 use Symfony\Component\Translation\MessageCatalogue;
 
 class PoFileDumperTest extends TestCase
@@ -133,7 +134,8 @@ class PoFileDumperTest extends TestCase
             'irish (three forms)' => ['ga', 'nplurals=3; plural=(n==1 ? 0 : n==2 ? 1 : 2);'],
             'lithuanian (three forms)' => ['lt', 'nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && (n%100<10 || n%100>=20) ? 1 : 2);'],
             'slovenian (four forms)' => ['sl', 'nplurals=4; plural=(n%100==1 ? 0 : n%100==2 ? 1 : n%100==3 || n%100==4 ? 2 : 3);'],
-            'macedonian (two forms)' => ['mk', 'nplurals=2; plural=(n%10==1 ? 0 : 1);'],
+            'icelandic (two forms)' => ['is', 'nplurals=2; plural=(n%10==1 && n%100!=11 ? 0 : 1);'],
+            'macedonian (two forms)' => ['mk', 'nplurals=2; plural=(n%10==1 && n%100!=11 ? 0 : 1);'],
             'maltese (four forms)' => ['mt', 'nplurals=4; plural=(n==1 ? 0 : n==0 || (n%100>1 && n%100<11) ? 1 : n%100>10 && n%100<20 ? 2 : 3);'],
             'latvian (three forms)' => ['lv', 'nplurals=3; plural=(n==0 ? 0 : n%10==1 && n%100!=11 ? 1 : 2);'],
             'polish (three forms)' => ['pl', 'nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);'],
@@ -146,5 +148,23 @@ class PoFileDumperTest extends TestCase
             'en_US_POSIX is kept as-is' => ['en_US_POSIX', 'nplurals=2; plural=(n != 1);'],
             'unknown locale falls back to a single form' => ['xx', 'nplurals=1; plural=0;'],
         ];
+    }
+
+    public function testDumpKeepsSpacesAroundPipes()
+    {
+        $messages = [
+            'Home | My site' => 'Accueil | Mon site',
+            'one apple | %count% apples' => 'une pomme | %count% pommes',
+            ' {0} no foos | one foo ' => ' {0} no bars | one bar ',
+        ];
+        $file = tempnam(sys_get_temp_dir(), 'po');
+
+        try {
+            file_put_contents($file, (new PoFileDumper())->formatCatalogue(new MessageCatalogue('en', ['messages' => $messages]), 'messages'));
+
+            $this->assertSame($messages, (new PoFileLoader())->load($file, 'en')->all('messages'));
+        } finally {
+            unlink($file);
+        }
     }
 }

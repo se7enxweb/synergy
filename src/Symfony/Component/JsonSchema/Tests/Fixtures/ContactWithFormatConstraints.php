@@ -52,7 +52,21 @@ class ContactWithFormatConstraints
     #[Assert\Ulid]
     public ?string $ulid = null;
 
+    #[Assert\Ulid(format: Assert\Ulid::FORMAT_BASE_58)]
+    public ?string $base58Ulid = null;
+
+    #[Assert\Ulid(format: Assert\Ulid::FORMAT_RFC_4122)]
+    public ?string $rfc4122Ulid = null;
+
     /** @var list<string> */
     #[Assert\Choice(choices: ['email', 'sms', 'push'], multiple: true, min: 1, max: 2)]
     public array $channels = [];
+
+    #[Assert\NotBlank]
+    #[Assert\Email]
+    public string $email = '';
+
+    #[Assert\Length(min: 1)]
+    #[Assert\Uuid]
+    public ?string $reference = null;
 }

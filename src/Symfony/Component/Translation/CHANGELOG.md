@@ -4,9 +4,15 @@ CHANGELOG
 8.3
 ---
 
+ * Add a repeatable `--domain` option to `lint:translations`
  * Add `--format=json` and `--format=github` to `lint:translations`, with GitHub annotations enabled by default in GitHub Actions
+ * Add `--format=txt|json` to `debug:translation`
  * Include container-discovered PHP translation calls when passing a bundle or directory to `translation:extract` or `debug:translation`
  * Add `TranslatableMoney` to format an amount in a given currency with the locale of the translation
+ * Add a `gitlab` output format to the `lint:xliff` command
+ * Add an `--exclude` option to `lint:xliff` to skip files and directories
+ * Add support for dumping XLIFF 2.1 and 2.2 files
+ * Add `xlf21` and `xlf22` formats to `translation:extract`, `translation:pull` and `translation:update-xliff-sources`
 
 8.2
 ---

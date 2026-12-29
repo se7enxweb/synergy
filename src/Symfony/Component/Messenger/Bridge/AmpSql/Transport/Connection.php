@@ -25,6 +25,8 @@ use Fabpot\Amp\Sqlite\SqliteConnectionPool;
 use Symfony\Component\Messenger\Bridge\AmpSql\Transport\Backend\BackendInterface;
 use Symfony\Component\Messenger\Exception\TransportException;
 
+use function Amp\async;
+
 /**
  * @internal
  */
@@ -50,6 +52,17 @@ final class Connection
     private bool $versionValidated = false;
     private ?SqlConnection $connection = null;
     private ?Future $closing = null;
+    /**
+     * The "delivered_at" this connection wrote for the messages it delivered and that were not acknowledged, rejected nor released since, by ID.
+     *
+     * A message whose "delivered_at" changed since was delivered again, e.g. to another consumer after the redeliver timeout.
+     *
+     * @var array<int|string, mixed>
+     */
+    private array $deliveredAt = [];
+
+    /** @var array<int|string, true> The keepalive requests that wait for the event loop to run, by message ID */
+    private array $queuedKeepalives = [];
 
     /**
      * @param \Closure(): (SqlConnection|MysqlConnectionPool|PostgresConnectionPool|SqliteConnectionPool) $connectionFactory Creates the connection on first use and after close()
@@ -146,16 +159,17 @@ final class Connection
             $now = $this->backend->getNowExpression();
             [$criteria, $params] = $this->getAvailabilityCriteria($now);
             $result = $transaction->execute(
-                \sprintf('SELECT id, body, headers FROM %s WHERE %s ORDER BY available_at ASC, delivered_at ASC, id ASC LIMIT ?%s', $this->tableName, $criteria, $this->backend->getClaimLockSql()),
+                \sprintf('SELECT id, body, headers, %s AS now FROM %s WHERE %s ORDER BY available_at ASC, delivered_at ASC, id ASC LIMIT ?%s', $now, $this->tableName, $criteria, $this->backend->getClaimLockSql()),
                 [...$params, max(1, $fetchSize)],
             );
 
             $rows = iterator_to_array($result, false);
+            $deliveredAt = $rows[0]['now'] ?? null;
             if ($rows) {
                 $placeholders = implode(', ', array_fill(0, \count($rows), '?'));
                 $transaction->execute(
-                    \sprintf('UPDATE %s SET delivered_at = %s WHERE id IN (%s)', $this->tableName, $now, $placeholders),
-                    array_column($rows, 'id'),
+                    \sprintf('UPDATE %s SET delivered_at = ? WHERE id IN (%s)', $this->tableName, $placeholders),
+                    [$deliveredAt, ...array_column($rows, 'id')],
                 );
             }
             $transaction->commit();
@@ -167,10 +181,16 @@ final class Connection
         try {
             // rows are normalized after the claim is committed so that an undecodable
             // row is claimed anyway and cannot block the queue until its claim expires
-            return array_map(self::normalizeRow(...), $rows);
+            $messages = array_map(self::normalizeRow(...), $rows);
         } catch (\Throwable $e) {
             throw $this->createTransportException('Could not receive messages from AMPHP SQL.', $e);
         }
+
+        foreach ($messages as $message) {
+            $this->deliveredAt[$message['id']] = $deliveredAt;
+        }
+
+        return $messages;
     }
 
     public function ack(int|string $id): void
@@ -189,14 +209,67 @@ final class Connection
             throw new TransportException(\sprintf('AMPHP SQL redeliver_timeout (%ds) cannot be smaller than the keepalive interval (%ds).', $this->redeliverTimeout, $seconds));
         }
 
-        $this->ensureSetup();
         try {
-            $this->getConnection()->execute(
-                \sprintf('UPDATE %s SET delivered_at = %s WHERE id = ? AND queue_name = ?', $this->tableName, $this->backend->getNowExpression()),
-                [$id, $this->queueName],
-            );
+            // PHP refuses to switch fibers in a signal handler, where the worker calls this method
+            (new \Fiber(static fn () => null))->start();
+        } catch (\FiberError) {
+            if (isset($this->queuedKeepalives[$id])) {
+                throw new TransportException('Could not keep the AMPHP SQL message alive: the event loop is blocked.');
+            }
+
+            $this->queuedKeepalives[$id] = true;
+            async(function () use ($id): void {
+                if (isset($this->queuedKeepalives[$id])) {
+                    unset($this->queuedKeepalives[$id]);
+                    $this->keepalive($id);
+                }
+            })->ignore();
+
+            return;
+        }
+
+        $this->ensureSetup();
+        $deliveredAt = $this->deliveredAt[$id] ?? null;
+
+        try {
+            if (null === $deliveredAt) {
+                $this->getConnection()->execute(
+                    \sprintf('UPDATE %s SET delivered_at = %s WHERE id = ? AND queue_name = ?', $this->tableName, $this->backend->getNowExpression()),
+                    [$id, $this->queueName],
+                );
+
+                return;
+            }
+
+            // a late keepalive must not renew a message that was delivered again since, e.g. to another consumer after the redeliver timeout
+            $now = $this->getConnection()->execute(\sprintf('SELECT %s AS now', $this->backend->getNowExpression()))->fetchRow()['now'] ?? throw new \UnexpectedValueException('The AMPHP SQL time is invalid.');
+            $updated = $this->getConnection()->execute(\sprintf('UPDATE %s SET delivered_at = ? WHERE id = ? AND queue_name = ? AND delivered_at = ?', $this->tableName), [$now, $id, $this->queueName, $deliveredAt])->getRowCount();
         } catch (\Throwable $e) {
             throw $this->createTransportException('Could not keep the AMPHP SQL message alive.', $e);
+        }
+
+        if (0 < $updated && $deliveredAt === ($this->deliveredAt[$id] ?? null)) {
+            $this->deliveredAt[$id] = $now;
+        }
+    }
+
+    /**
+     * Makes a message that get() returned available again, unless it was delivered again since, e.g. to another consumer after the redeliver timeout.
+     */
+    public function release(int|string $id): void
+    {
+        if (null === $deliveredAt = $this->deliveredAt[$id] ?? null) {
+            return;
+        }
+
+        unset($this->deliveredAt[$id]);
+        unset($this->queuedKeepalives[$id]);
+        $this->ensureSetup();
+
+        try {
+            $this->getConnection()->execute(\sprintf('UPDATE %s SET delivered_at = NULL WHERE id = ? AND queue_name = ? AND delivered_at = ?', $this->tableName), [$id, $this->queueName, $deliveredAt]);
+        } catch (\Throwable $e) {
+            throw $this->createTransportException('Could not release the AMPHP SQL message.', $e);
         }
     }
 
@@ -208,6 +281,33 @@ final class Connection
             $this->autoSetup = false;
         } catch (\Throwable $e) {
             throw $this->createTransportException('Could not set up the AMPHP SQL transport.', $e);
+        }
+    }
+
+    /** @return array{count: int, delayed: int, oldest_ready_age: int|null} */
+    public function getQueueStats(): array
+    {
+        $this->ensureSetup();
+
+        try {
+            $row = $this->getConnection()->execute(
+                \sprintf(
+                    'SELECT COUNT(*) AS total, COUNT(CASE WHEN available_at <= %1$s THEN 1 END) AS ready, %1$s - MIN(available_at) AS age'
+                    .' FROM %2$s WHERE queue_name = ? AND (delivered_at IS NULL OR delivered_at < %1$s - ?)',
+                    $this->backend->getNowExpression(),
+                    $this->tableName,
+                ),
+                [$this->queueName, $this->redeliverTimeout * 1000],
+            )->fetchRow();
+            $ready = (int) $row['ready'];
+
+            return [
+                'count' => $ready,
+                'delayed' => (int) $row['total'] - $ready,
+                'oldest_ready_age' => $ready ? intdiv((int) $row['age'], 1000) : null,
+            ];
+        } catch (\Throwable $e) {
+            throw $this->createTransportException('Could not get queue statistics in AMPHP SQL.', $e);
         }
     }
 
@@ -328,6 +428,7 @@ final class Connection
         }
 
         $this->connection = null;
+        $this->queuedKeepalives = [];
         $closed = new DeferredFuture();
         $connection->onClose(static fn () => $closed->complete());
         $connection->close();
@@ -347,6 +448,8 @@ final class Connection
 
     private function delete(int|string $id, string $operation): void
     {
+        unset($this->deliveredAt[$id]);
+        unset($this->queuedKeepalives[$id]);
         $this->ensureSetup();
         try {
             $this->getConnection()->execute(\sprintf('DELETE FROM %s WHERE id = ? AND queue_name = ?', $this->tableName), [$id, $this->queueName]);

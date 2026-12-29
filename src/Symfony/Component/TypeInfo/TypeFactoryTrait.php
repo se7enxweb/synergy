@@ -15,13 +15,18 @@ use Symfony\Component\TypeInfo\Exception\InvalidArgumentException;
 use Symfony\Component\TypeInfo\Type\ArrayShapeType;
 use Symfony\Component\TypeInfo\Type\BackedEnumType;
 use Symfony\Component\TypeInfo\Type\BuiltinType;
+use Symfony\Component\TypeInfo\Type\ClassStringType;
 use Symfony\Component\TypeInfo\Type\CollectionType;
 use Symfony\Component\TypeInfo\Type\EnumType;
+use Symfony\Component\TypeInfo\Type\FloatRangeType;
 use Symfony\Component\TypeInfo\Type\GenericType;
 use Symfony\Component\TypeInfo\Type\IntersectionType;
+use Symfony\Component\TypeInfo\Type\IntRangeType;
+use Symfony\Component\TypeInfo\Type\LiteralType;
 use Symfony\Component\TypeInfo\Type\NullableType;
 use Symfony\Component\TypeInfo\Type\ObjectShapeType;
 use Symfony\Component\TypeInfo\Type\ObjectType;
+use Symfony\Component\TypeInfo\Type\StringRefinementType;
 use Symfony\Component\TypeInfo\Type\TemplateType;
 use Symfony\Component\TypeInfo\Type\UnionType;
 
@@ -200,7 +205,7 @@ trait TypeFactoryTrait
      */
     public static function arrayShape(array $shape, bool $sealed = true, ?Type $extraKeyType = null, ?Type $extraValueType = null): ArrayShapeType
     {
-        $shape = array_map(static fn (array|Type $item): array => $item instanceof Type
+        $shape = \array_map(static fn (array|Type $item): array => $item instanceof Type
                 ? ['type' => $item, 'optional' => false]
                 : ['type' => $item['type'], 'optional' => $item['optional'] ?? false], $shape);
 
@@ -242,7 +247,7 @@ trait TypeFactoryTrait
      */
     public static function objectShape(array $shape): ObjectShapeType
     {
-        $shape = array_map(
+        $shape = \array_map(
             static fn (array|Type $item): array => $item instanceof Type
                 ? ['type' => $item, 'optional' => false]
                 : ['type' => $item['type'], 'optional' => $item['optional'] ?? false],
@@ -250,6 +255,45 @@ trait TypeFactoryTrait
         );
 
         return new ObjectShapeType($shape);
+    }
+
+    public static function intRange(?int $min = null, ?int $max = null): IntRangeType
+    {
+        return new IntRangeType($min, $max);
+    }
+
+    public static function floatRange(?float $min = null, ?float $max = null): FloatRangeType
+    {
+        return new FloatRangeType($min, $max);
+    }
+
+    /**
+     * @template U of int|float|string
+     *
+     * @param U $value
+     *
+     * @return LiteralType<U>
+     */
+    public static function literal(int|float|string $value): LiteralType
+    {
+        return new LiteralType($value);
+    }
+
+    public static function stringRefinement(StringRefinement $refinement): StringRefinementType
+    {
+        return new StringRefinementType($refinement);
+    }
+
+    /**
+     * @template U of ObjectType
+     *
+     * @param U $objectType
+     *
+     * @return ClassStringType<U>
+     */
+    public static function classString(StringRefinement $refinement, ObjectType $objectType): ClassStringType
+    {
+        return new ClassStringType($refinement, $objectType);
     }
 
     /**

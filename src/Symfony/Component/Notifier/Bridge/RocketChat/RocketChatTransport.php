@@ -18,7 +18,6 @@ use Symfony\Component\Notifier\Message\MessageInterface;
 use Symfony\Component\Notifier\Message\SentMessage;
 use Symfony\Component\Notifier\Transport\AbstractTransport;
 use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
-use Symfony\Contracts\HttpClient\Exception\DecodingExceptionInterface;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -63,7 +62,7 @@ final class RocketChatTransport extends AbstractTransport
 
         $endpoint = \sprintf('%s://%s/hooks/%s', $this->getHttpScheme(), $this->getEndpoint(), $this->accessToken);
         $response = $this->client->request('POST', $endpoint, [
-            'json' => array_filter($options),
+            'json' => array_filter($options, static fn ($value): bool => !\in_array($value, ['', [], null], true)),
         ]);
 
         try {
@@ -77,9 +76,7 @@ final class RocketChatTransport extends AbstractTransport
             throw new TransportException(\sprintf('Unable to post the RocketChat message: %s.', $content), $response);
         }
 
-        try {
-            $result = $response->toArray(false);
-        } catch (DecodingExceptionInterface|TransportExceptionInterface $e) {
+        if (!\is_array($result = json_decode($content, true))) {
             throw new TransportException('Unable to post the RocketChat message: Invalid response.', $response, $statusCode);
         }
 

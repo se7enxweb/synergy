@@ -75,7 +75,9 @@ final class MailtrapApiTransport extends AbstractApiTransport implements RemoteT
         }
 
         if (200 !== $statusCode) {
-            throw new HttpTransportException(\sprintf('Unable to send email: "%s" (status code %d).', implode(', ', $result['errors']), $statusCode), $response);
+            $message = \is_array($result['errors'] ?? null) ? implode(', ', $result['errors']) : $response->getContent(false);
+
+            throw new HttpTransportException(\sprintf('Unable to send email: "%s" (status code %d).', $message, $statusCode), $response);
         }
 
         return $response;
@@ -87,9 +89,9 @@ final class MailtrapApiTransport extends AbstractApiTransport implements RemoteT
 
         $payload = [
             'from' => self::encodeEmail($envelope->getSender()),
-            'to' => array_map(self::encodeEmail(...), $email->getTo()),
-            'cc' => array_map(self::encodeEmail(...), $email->getCc()),
-            'bcc' => array_map(self::encodeEmail(...), $email->getBcc()),
+            'to' => \array_map(self::encodeEmail(...), $this->getRecipients($email, $envelope)),
+            'cc' => \array_map(self::encodeEmail(...), $email->getCc()),
+            'bcc' => \array_map(self::encodeEmail(...), $email->getBcc()),
         ];
         if (null === $template) {
             $payload['subject'] = $email->getSubject();
@@ -164,7 +166,7 @@ final class MailtrapApiTransport extends AbstractApiTransport implements RemoteT
 
     private static function encodeEmail(Address $address): array
     {
-        return array_filter(['email' => $address->getEncodedAddress(), 'name' => $address->getName()]);
+        return array_filter(['email' => $address->getEncodedAddress(), 'name' => $address->getName()], static fn (string $value) => '' !== $value);
     }
 
     private function getEndpoint(): string

@@ -484,12 +484,14 @@ class FailureIntegrationTest extends TestCase
         $dispatcher->addSubscriber(new SendFailedMessageForRetryListener($locator, $retryStrategyLocator));
         $dispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(1));
 
-        $transport->send(new Envelope(new DummyMessage('API')));
+        $previous = new HandledStamp(null, 'previous');
+        $transport->send(new Envelope(new DummyMessage('API'), [$previous]));
         (new Worker(['transport' => $transport], $bus, $dispatcher))->run();
 
         $this->assertSame(1, $handler->getTimesCalled());
         $this->assertSame(1, $delayedHandler->getTimesCalled());
         $this->assertCount(1, $transport->getMessagesWaitingToBeReceived());
+        $this->assertEquals([$previous], $transport->getMessagesWaitingToBeReceived()[0]->all(HandledStamp::class));
 
         $delayedHandler->setShouldThrow(false);
         (new Worker(['transport' => $transport], $bus, $dispatcher))->run();
@@ -529,12 +531,14 @@ class FailureIntegrationTest extends TestCase
         $dispatcher->addSubscriber(new SendFailedMessageForRetryListener($locator, $retryStrategyLocator));
         $dispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(1));
 
-        $transport->send(new Envelope(new DummyMessage('API')));
+        $previous = new HandledStamp(null, 'previous');
+        $transport->send(new Envelope(new DummyMessage('API'), [$previous]));
         (new Worker(['transport' => $transport], $bus, $dispatcher))->run();
 
         $this->assertSame(1, $handler->getTimesCalled());
         $this->assertSame(0, $delayedHandler->getTimesCalled());
         $this->assertCount(1, $transport->getMessagesWaitingToBeReceived());
+        $this->assertEquals([$previous], $transport->getMessagesWaitingToBeReceived()[0]->all(HandledStamp::class));
 
         $failingHandler->setShouldThrow(false);
         (new Worker(['transport' => $transport], $bus, $dispatcher))->run();
@@ -1751,7 +1755,7 @@ class FailureIntegrationTest extends TestCase
         $acknowledged = $transport->getAcknowledged();
         $this->assertCount(2, $acknowledged);
         $this->assertSame([], $transport->getRejected());
-        $this->assertSame(['Closure@a', 'Closure@b'], array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $acknowledged[1]->all(HandledStamp::class)));
+        $this->assertSame(['Closure@a', 'Closure@b'], \array_map(static fn (HandledStamp $stamp) => $stamp->getHandlerName(), $acknowledged[1]->all(HandledStamp::class)));
     }
 
     public function testFailedMessageMovesFromJsonToXmlFailureTransport()

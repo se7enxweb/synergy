@@ -40,6 +40,10 @@ class UnsupportedSchemeException extends LogicException
             'class' => Bridge\Google\Transport\GmailTransportFactory::class,
             'package' => 'symfony/google-mailer',
         ],
+        'groundmail' => [
+            'class' => Bridge\Groundmail\Transport\GroundmailTransportFactory::class,
+            'package' => 'symfony/groundmail-mailer',
+        ],
         'infobip' => [
             'class' => Bridge\Infobip\Transport\InfobipTransportFactory::class,
             'package' => 'symfony/infobip-mailer',
@@ -88,6 +92,10 @@ class UnsupportedSchemeException extends LogicException
             'class' => Bridge\Mailtrap\Transport\MailtrapTransportFactory::class,
             'package' => 'symfony/mailtrap-mailer',
         ],
+        'mailway' => [
+            'class' => Bridge\Mailway\Transport\MailwayTransportFactory::class,
+            'package' => 'symfony/mailway-mailer',
+        ],
         'microsoftgraph' => [
             'class' => Bridge\MicrosoftGraph\Transport\MicrosoftGraphTransportFactory::class,
             'package' => 'symfony/microsoft-graph-mailer',
@@ -103,6 +111,18 @@ class UnsupportedSchemeException extends LogicException
         'sendgrid' => [
             'class' => Bridge\Sendgrid\Transport\SendgridTransportFactory::class,
             'package' => 'symfony/sendgrid-mailer',
+        ],
+        'sendly' => [
+            'class' => Bridge\Sendly\Transport\SendlyTransportFactory::class,
+            'package' => 'symfony/sendly-mailer',
+        ],
+        'sendora' => [
+            'class' => Bridge\Sendora\Transport\SendoraTransportFactory::class,
+            'package' => 'symfony/sendora-mailer',
+        ],
+        'sendpulse' => [
+            'class' => Bridge\SendPulse\Transport\SendPulseTransportFactory::class,
+            'package' => 'symfony/send-pulse-mailer',
         ],
         'ses' => [
             'class' => Bridge\Amazon\Transport\SesTransportFactory::class,
@@ -126,7 +146,7 @@ class UnsupportedSchemeException extends LogicException
         ],
     ];
 
-    public function __construct(Dsn $dsn, ?string $name = null, array $supported = [])
+    public function __construct(#[\SensitiveParameter] Dsn $dsn, ?string $name = null, array $supported = [])
     {
         $provider = $dsn->getScheme();
         if (false !== $pos = strpos($provider, '+')) {

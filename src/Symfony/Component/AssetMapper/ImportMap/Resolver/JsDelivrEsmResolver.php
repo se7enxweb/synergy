@@ -12,6 +12,7 @@
 namespace Symfony\Component\AssetMapper\ImportMap\Resolver;
 
 use Symfony\Component\AssetMapper\Compiler\CssAssetUrlCompiler;
+use Symfony\Component\AssetMapper\Compiler\Parser\JavaScriptImportScanner;
 use Symfony\Component\AssetMapper\Exception\RuntimeException;
 use Symfony\Component\AssetMapper\ImportMap\BatchHttpClient;
 use Symfony\Component\AssetMapper\ImportMap\ImportMapEntry;
@@ -30,9 +31,8 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
     public const URL_PATTERN_DIST = self::URL_PATTERN_DIST_CSS.'/+esm';
     public const URL_PATTERN_ENTRYPOINT = 'https://data.jsdelivr.com/v1/packages/npm/%s@%s/entrypoints';
 
-    public const IMPORT_REGEX = '#(?:import\s*(?:[\w$]+,)?(?:(?:\{[^}]*\}|[\w$]+|\*\s*as\s+[\w$]+)\s*\bfrom\s*)?|export\s*(?:\{[^}]*\}|\*)\s*from\s*|await\simport\()("/npm/((?:@[^/]+/)?[^@]+?)(?:@([^/]+))?((?:/[^/]+)*?)/\+esm")(?:\)*)#';
+    public const IMPORT_REGEX = '#(?:import\s*(?:[\w$]+,)?(?:(?:\{[^}]*\}|[\w$]+|\*\s*as\s+[\w$]+)\s*\bfrom\s*)?|export\s*(?:\{[^}]*\}|\*)\s*from\s*|import\()("/npm/((?:@[^/]+/)?[^@]+?)(?:@([^/]+))?((?:/[^/]+)*?)/\+esm")(?:\)*)#';
 
-    private const RELATIVE_IMPORT_REGEX = '#(?:import\s*(?:[\w$]+,)?(?:(?:\{[^}]*\}|[\w$]+|\*\s*as\s+[\w$]+)\s*\bfrom\s*)?|export\s*(?:\{[^}]*\}|\*)\s*from\s*|await\simport\()([\'"](\.{1,2}/[^\'"]+)[\'"])(?:\)*)#';
     private const ES_MODULE_SHIMS = 'es-module-shims';
 
     private readonly HttpClientInterface $httpClient;
@@ -47,6 +47,8 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
     public function resolvePackages(array $packagesToRequire): array
     {
         $resolvedPackages = [];
+        /** @var \WeakMap<PackageRequireOptions, true> $lazyPackages */
+        $lazyPackages = new \WeakMap();
 
         resolve_packages:
 
@@ -81,7 +83,11 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
         $entrypointResponses = [];
         foreach ($requiredPackages as $i => [$options, $response, $packageName, $filePath]) {
             if (200 !== $response->getStatusCode()) {
-                $findVersionErrors[] = [$packageName, $response];
+                if (404 === $response->getStatusCode() && isset($lazyPackages[$options])) {
+                    unset($requiredPackages[$i]);
+                } else {
+                    $findVersionErrors[] = [$packageName, $response];
+                }
                 continue;
             }
 
@@ -113,7 +119,10 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
         $getContentErrors = [];
         foreach ($requiredPackages as [$options, $response, $packageName, $filePath, $version]) {
             if (200 !== $response->getStatusCode()) {
-                $getContentErrors[] = [$options->packageModuleSpecifier, $response];
+                // the package works without the modules that it imports lazily and that jsDelivr cannot find (404), build (500), or that are too big for it (403)
+                if (!isset($lazyPackages[$options]) || !\in_array($response->getStatusCode(), [403, 404, 500], true)) {
+                    $getContentErrors[] = [$options->packageModuleSpecifier, $response];
+                }
                 continue;
             }
 
@@ -121,7 +130,21 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
             $type = str_starts_with($contentType, 'text/css') ? ImportMapType::CSS : ImportMapType::JS;
             $resolvedPackages[$options->packageModuleSpecifier] = new ResolvedImportMapPackage($options, $version, $type);
 
-            $packagesToRequire = array_merge($packagesToRequire, $this->fetchPackageRequirementsFromImports($response->getContent()));
+            foreach ($this->fetchPackageRequirementsFromImports($response->getContent()) as [$dependency, $isLazy]) {
+                $isLazy = $isLazy || isset($lazyPackages[$options]);
+                $id = $dependency->packageModuleSpecifier.'@'.$dependency->versionConstraint;
+
+                // many modules can import the same one
+                if ($isLazy && isset($packagesToRequire[$id])) {
+                    continue;
+                }
+
+                $packagesToRequire[$id] = $dependency;
+
+                if ($isLazy) {
+                    $lazyPackages[$dependency] = true;
+                }
+            }
         }
 
         try {
@@ -175,32 +198,45 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
      */
     public function downloadPackages(array $importMapEntries, ?callable $progressCallback = null): array
     {
-        /** @var array<string, array{0: ResponseInterface, 1: ImportMapEntry}> $responses */
+        /** @var array<string, ResponseInterface> $responses */
         $responses = [];
         foreach ($importMapEntries as $package => $entry) {
             $url = $this->getPackageUrl($entry);
 
-            $responses[$package] = [$this->httpClient->request('GET', $url), $entry];
+            $responses[$package] = $this->httpClient->request('GET', $url);
         }
 
         $errors = [];
         $contents = [];
         $extraFileResponses = [];
         $requestedExtraFiles = [];
-        foreach ($responses as $package => [$response, $entry]) {
+        $wasmUrls = [];
+        foreach ($importMapEntries as $package => $entry) {
+            // don't keep the content of all the responses in memory
+            $response = $responses[$package];
+            unset($responses[$package]);
+
             if (200 !== $response->getStatusCode()) {
                 $errors[] = [$package, $response];
                 continue;
             }
 
             if ($progressCallback) {
-                $progressCallback($package, 'started', $response, \count($responses));
+                $progressCallback($package, 'started', $response, \count($importMapEntries));
             }
 
             $dependencies = [];
             $extraFiles = [];
+            foreach ($entry->extraFiles as $file) {
+                $extraFiles[Path::canonicalize('/'.$file)] = false;
+            }
+            $content = $this->makeImportsBare($response->getContent(), $dependencies, $extraFiles, $entry->type, $entry->getPackagePathString(), $entry->useEsm);
+            if (ImportMapType::JS === $entry->type && $entry->useEsm) {
+                $wasmUrls[$package] = $this->findWasmUrls($content, $entry);
+                $extraFiles += array_fill_keys($wasmUrls[$package], true);
+            }
             $contents[$package] = [
-                'content' => $this->makeImportsBare($response->getContent(), $dependencies, $extraFiles, $entry->type, $entry->getPackagePathString(), $entry->useEsm),
+                'content' => $content,
                 'dependencies' => $dependencies,
                 'extraFiles' => [],
             ];
@@ -210,18 +246,18 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
             }
 
             if ($extraFiles) {
-                foreach ($extraFiles as $extraFile) {
+                foreach ($extraFiles as $extraFile => $isLazy) {
                     if (isset($requestedExtraFiles[$package][$extraFile])) {
                         continue;
                     }
 
                     $requestedExtraFiles[$package][$extraFile] = true;
-                    $extraFileResponses[$package][] = [$this->httpClient->request('GET', \sprintf(self::URL_PATTERN_DIST_CSS, $entry->getPackageName(), $entry->version, $extraFile)), $extraFile, $entry->getPackageName(), $entry->version];
+                    $extraFileResponses[$package][] = [$this->httpClient->request('GET', \sprintf(self::URL_PATTERN_DIST_CSS, $entry->getPackageName(), $entry->version, $extraFile)), $extraFile, $entry->getPackageName(), $entry->version, $isLazy];
                 }
             }
 
             if ($progressCallback) {
-                $progressCallback($package, 'finished', $response, \count($responses));
+                $progressCallback($package, 'finished', $response, \count($importMapEntries));
             }
         }
 
@@ -239,9 +275,12 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
         $packageFileResponses = $extraFileResponses;
         $extraFileResponses = [];
         foreach ($packageFileResponses as $package => $responses) {
-            foreach ($responses as [$response, $extraFile, $packageName, $version]) {
+            foreach ($responses as [$response, $extraFile, $packageName, $version, $isLazy]) {
                 if (200 !== $response->getStatusCode()) {
-                    $extraFileErrors[] = [$package, $response];
+                    // the package works without the missing files that it imports lazily, and it may work without its WebAssembly modules
+                    if (!$isLazy || (404 !== $response->getStatusCode() && !\in_array($extraFile, $wasmUrls[$package] ?? [], true))) {
+                        $extraFileErrors[] = [$package, $response];
+                    }
                     continue;
                 }
 
@@ -258,13 +297,13 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
                 $contents[$package]['extraFiles'][$extraFile] = $content;
 
                 if ($extraFiles) {
-                    foreach ($extraFiles as $newExtraFile) {
+                    foreach ($extraFiles as $newExtraFile => $isNewLazy) {
                         if (isset($requestedExtraFiles[$package][$newExtraFile])) {
                             continue;
                         }
 
                         $requestedExtraFiles[$package][$newExtraFile] = true;
-                        $extraFileResponses[$package][] = [$this->httpClient->request('GET', \sprintf(self::URL_PATTERN_DIST_CSS, $packageName, $version, $newExtraFile)), $newExtraFile, $packageName, $version];
+                        $extraFileResponses[$package][] = [$this->httpClient->request('GET', \sprintf(self::URL_PATTERN_DIST_CSS, $packageName, $version, $newExtraFile)), $newExtraFile, $packageName, $version, $isLazy || $isNewLazy];
                     }
                 }
             }
@@ -281,6 +320,18 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
             $packages = implode('", "', array_column($extraFileErrors, 0));
 
             throw new RuntimeException(\sprintf('Error %d downloading extra imported files from jsDelivr for "%s". Response: ', $response->getStatusCode(), $packages).$response->getContent(false), 0, $e);
+        }
+
+        foreach ($wasmUrls as $package => $urls) {
+            $directory = Path::canonicalize(\dirname('/'.$importMapEntries[$package]->getPackagePathString()));
+
+            foreach ($urls as $url => $file) {
+                // the package may work without the file, so keep the URL when the file can't be downloaded
+                if (isset($contents[$package]['extraFiles'][$file])) {
+                    $path = Path::makeRelative($file, $directory);
+                    $contents[$package]['content'] = str_replace($url, \sprintf('new URL(import.meta.resolve("%s"))', str_starts_with($path, '../') ? $path : './'.$path), $contents[$package]['content']);
+                }
+            }
         }
 
         if (!$this->downloadLicenses) {
@@ -349,7 +400,7 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
      * records the package as a dependency, so it can be downloaded and
      * added to the importmap.
      *
-     * @return PackageRequireOptions[]
+     * @return list<array{PackageRequireOptions, bool}> The packages and whether they are imported lazily
      */
     private function fetchPackageRequirementsFromImports(string $content): array
     {
@@ -361,7 +412,7 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
             $packageName .= $matches[4][$index]; // add the path if any
 
             self::checkPackagePath($packageName);
-            $dependencies[] = new PackageRequireOptions($packageName, $version);
+            $dependencies[] = [new PackageRequireOptions($packageName, $version), str_starts_with($matches[0][$index], 'import(')];
         }
 
         return $dependencies;
@@ -385,9 +436,11 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
                     return str_replace($matches[1], \sprintf('"%s"', $packageName), $matches[0]);
                 }, $content);
             } else {
-                preg_match_all(self::RELATIVE_IMPORT_REGEX, $content, $matches);
-                foreach ($matches[2] as $path) {
-                    $extraFiles[] = $this->resolveRelativePackagePath($sourceFilePath, $path);
+                foreach (JavaScriptImportScanner::scan($content) as [, $path, $isLazy]) {
+                    if (preg_match('{^\.\.?/}', $path)) {
+                        $path = $this->resolveRelativePackagePath($sourceFilePath, $path);
+                        $extraFiles[$path] = $isLazy && ($extraFiles[$path] ?? true);
+                    }
                 }
             }
 
@@ -410,10 +463,32 @@ final class JsDelivrEsmResolver implements PackageResolverInterface, PackageUrlR
                 continue;
             }
 
-            $extraFiles[] = Path::join(\dirname('/'.$sourceFilePath), $path);
+            $extraFiles[Path::join(\dirname('/'.$sourceFilePath), $path)] = false;
         }
 
         return preg_replace('{/\*# sourceMappingURL=[^ ]*+ \*/}', '', $content);
+    }
+
+    /**
+     * Finds the WebAssembly modules that the package loads.
+     *
+     * jsDelivr turns "new URL('file.wasm', import.meta.url)" into
+     * "new URL('file.wasm',new URL("/npm/package@version/path/to/source.js",import.meta.url).href)".
+     *
+     * @return array<string, string> The paths of the files in the package, indexed by the code that creates their URL
+     */
+    private function findWasmUrls(string $content, ImportMapEntry $entry): array
+    {
+        $pattern = \sprintf('#new URL\((["\'`])((?![a-z][a-z\d+.-]*:|/)[^"\'`\\\\$?\#]+\.wasm)\1,new URL\("/npm/%s@[^/"]+(/[^"]+)",import\.meta\.url\)\.href\)#i', preg_quote($entry->getPackageName(), '#'));
+
+        preg_match_all($pattern, $content, $matches, \PREG_SET_ORDER);
+
+        $urls = [];
+        foreach ($matches as [$url, , $path, $sourcePath]) {
+            $urls[$url] = $this->resolveRelativePackagePath($sourcePath, $path);
+        }
+
+        return $urls;
     }
 
     private function resolveRelativePackagePath(string $sourceFilePath, string $path): string

@@ -25,6 +25,11 @@ class WeekToArrayTransformerTest extends TestCase
         $this->assertSame(['year' => 2019, 'week' => 1], $transformer->transform('2019-W01'));
     }
 
+    public function testTransformEmptyString()
+    {
+        $this->assertSame(['year' => null, 'week' => null], (new WeekToArrayTransformer())->transform(''));
+    }
+
     public function testTransformEmpty()
     {
         $transformer = new WeekToArrayTransformer();
@@ -46,6 +51,9 @@ class WeekToArrayTransformerTest extends TestCase
     {
         return [
             'malformed string' => ['lorem', 'Given data does not follow the date format "Y-\WW".'],
+            'unpadded week' => ['2024-W1', 'Given data does not follow the date format "Y-\WW".'],
+            'short year' => ['024-W01', 'Given data does not follow the date format "Y-\WW".'],
+            'weekday suffix' => ['2024-W01-1', 'Given data does not follow the date format "Y-\WW".'],
             'non-string' => [[], 'Value is expected to be a string but was "array".'],
         ];
     }

@@ -28,6 +28,7 @@ class ScopingHttpClient implements HttpClientInterface, ResetInterface
     use HttpClientTrait;
 
     private array $configuredOptions = [];
+    private array $baseUris = [];
 
     /**
      * @param array $defaultOptionsByRegexp The default options, indexed by the regexp that the URL of a request must match.
@@ -74,17 +75,29 @@ class ScopingHttpClient implements HttpClientInterface, ResetInterface
 
         $defaultOptions['base_uri'] = $baseUris[0];
 
-        return new self($client, [$regexp => $defaultOptions], $regexp);
+        $client = new self($client, [$regexp => $defaultOptions], $regexp);
+        $client->baseUris = $baseUris;
+
+        return $client;
     }
 
     public function request(string $method, string $url, array $options = []): ResponseInterface
     {
+        $defaultCredentials = [];
+
         if ($this->configuredOptions) {
             // The options given to withOptions() are defaults too, but they take precedence over the ones of the scopes
-            $options = self::mergeDefaultOptions($options, $this->configuredOptions, true);
+            $options = self::mergeDefaultOptions($options, $this->configuredOptions, true, $defaultCredentials);
 
             // Headers given as empty must keep removing the ones of the scopes
             $options['headers'] += array_filter($options['normalized_headers'], static fn ($h) => !$h);
+        }
+
+        $scopeBaseUri = null;
+        if (\in_array($options['base_uri'] ?? null, $this->baseUris, true)) {
+            // like the default base URI, the other ones of the scope come with its query and its options
+            $scopeBaseUri = $options['base_uri'];
+            unset($options['base_uri']);
         }
 
         $e = null;
@@ -105,6 +118,9 @@ class ScopingHttpClient implements HttpClientInterface, ResetInterface
 
             $requestOptions = $options;
             $defaultOptions = $this->defaultOptionsByRegexp[$this->defaultRegexp];
+            if (null !== $scopeBaseUri) {
+                $defaultOptions['base_uri'] = $scopeBaseUri;
+            }
             $options = self::mergeDefaultOptions($options, $defaultOptions, true);
             if (\is_string($options['base_uri'] ?? null)) {
                 $options['base_uri'] = self::parseUrl($options['base_uri']);
@@ -131,6 +147,14 @@ class ScopingHttpClient implements HttpClientInterface, ResetInterface
                 }
                 break;
             }
+        }
+
+        if ($options['normalized_headers']['authorization'] ?? false) {
+            unset($defaultCredentials['auth_basic'], $defaultCredentials['auth_bearer']);
+        }
+
+        if ($defaultCredentials) {
+            self::checkDefaultCredentials($defaultCredentials, self::parseUrl($url), $this->configuredOptions['base_uri'] ?? (null !== $this->defaultRegexp ? $this->defaultOptionsByRegexp[$this->defaultRegexp]['base_uri'] ?? null : null));
         }
 
         return $this->client->request($method, $url, $options);

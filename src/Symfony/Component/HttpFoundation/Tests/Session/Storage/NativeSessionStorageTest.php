@@ -50,7 +50,7 @@ class NativeSessionStorageTest extends TestCase
     protected function tearDown(): void
     {
         session_write_close();
-        array_map('unlink', glob($this->savePath.'/*'));
+        \array_map('unlink', glob($this->savePath.'/*'));
         if (is_dir($this->savePath)) {
             @rmdir($this->savePath);
         }
@@ -301,6 +301,24 @@ class NativeSessionStorageTest extends TestCase
         $storage->registerBag($bag);
 
         $this->assertEquals($storage->getBag('flashes'), $bag);
+    }
+
+    public function testRegenerateInvalidSessionIdWhenSaveHandlerIsAlreadyRegistered()
+    {
+        ini_set('session.save_handler', 'files');
+
+        // the first instance changes the "session.save_handler" ini setting to "user"
+        new NativeSessionStorage();
+        $this->assertSame('user', \ini_get('session.save_handler'));
+
+        $_COOKIE[session_name()] = '&~[';
+        session_id('&~[');
+        $storage = new NativeSessionStorage();
+
+        $this->assertSame('files', $storage->getSaveHandler()->getSaveHandlerName());
+        $this->assertTrue($storage->start());
+        $this->assertMatchesRegularExpression('/^[a-zA-Z0-9,-]{22,250}$/', session_id());
+        $storage->save();
     }
 
     public function testRegenerateInvalidSessionIdForNativeFileSessionHandler()

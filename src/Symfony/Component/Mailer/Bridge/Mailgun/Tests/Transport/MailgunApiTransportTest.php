@@ -389,6 +389,24 @@ class MailgunApiTransportTest extends TestCase
         $transport->send($mail);
     }
 
+    public function testSendThrowsForErrorResponseWithoutMessage()
+    {
+        $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse(['error' => 'Internal Server Error'], [
+            'http_code' => 500,
+        ]));
+        $transport = new MailgunApiTransport('ACCESS_KEY', 'symfony', 'us', $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('saif.gmati@symfony.com', 'Saif Eddin'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->text('Hello There!');
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Unable to send an email: {"error":"Internal Server Error"} (code 500).');
+        $transport->send($mail);
+    }
+
     public function testSendThrowsForErrorResponseWithContentTypeTextHtml()
     {
         $client = new MockHttpClient(function (string $method, string $url, array $options): ResponseInterface {
@@ -529,5 +547,17 @@ class MailgunApiTransportTest extends TestCase
         $this->assertSame('no', $payload['o:tracking-opens']);
         $this->assertArrayNotHasKey('o:tracking-clicks', $payload);
         $this->assertArrayNotHasKey('h:X-Track', $payload);
+    }
+
+    public function testBodiesEqualToZero()
+    {
+        $email = (new Email())->from('foo@example.com')->to('bar@example.com')->text('0')->html('0');
+        $envelope = new Envelope(new Address('foo@example.com'), [new Address('bar@example.com')]);
+
+        $method = new \ReflectionMethod(MailgunApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new MailgunApiTransport('ACCESS_KEY', 'DOMAIN'), $email, $envelope);
+
+        $this->assertSame('0', $payload['text'] ?? null);
+        $this->assertSame('0', $payload['html'] ?? null);
     }
 }

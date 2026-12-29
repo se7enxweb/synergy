@@ -29,14 +29,37 @@ use Symfony\Component\HttpClient\Retry\RetryStrategyInterface;
 use Symfony\Component\HttpClient\RetryableHttpClient;
 use Symfony\Component\HttpClient\Tests\Fixtures\ResettableClient;
 use Symfony\Component\HttpClient\Tests\Fixtures\ShutdownAwareClient;
+use Symfony\Component\RateLimiter\LimiterInterface;
+use Symfony\Component\RateLimiter\RateLimit;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 use Symfony\Contracts\HttpClient\Test\TestHttpServer;
 
+// must be loaded before the first pause, because PHP keeps the function that it finds then
+require_once __DIR__.'/Fixtures/time_nanosleep.php';
+
 class RetryableHttpClientTest extends TestCase
 {
     use TestServerPortTrait;
+
+    public function testLongRetryAfterWithoutPauseHandler()
+    {
+        $GLOBALS['recorded_pauses'] = [];
+        $client = new RetryableHttpClient(new MockHttpClient([
+            new MockResponse('', ['http_code' => 503, 'response_headers' => ['Retry-After: 4295']]),
+            new MockResponse('ok'),
+        ]));
+
+        try {
+            $this->assertSame('ok', $client->request('GET', 'https://example.com')->getContent());
+            $this->assertSame([[4295, 0]], $GLOBALS['recorded_pauses']);
+        } finally {
+            unset($GLOBALS['recorded_pauses']);
+        }
+    }
 
     public function testRetryOnError()
     {
@@ -52,6 +75,80 @@ class RetryableHttpClientTest extends TestCase
         $response = $client->request('GET', 'http://example.com/foo-bar');
 
         self::assertSame(200, $response->getStatusCode());
+    }
+
+    public function testRetryBudgetIsSharedAcrossRequests()
+    {
+        $budget = (new RateLimiterFactory([
+            'id' => 'retries',
+            'policy' => 'fixed_window',
+            'limit' => 1,
+            'interval' => '1 hour',
+        ], new InMemoryStorage()))->create();
+
+        $transport = new MockHttpClient([
+            new MockResponse('first', ['http_code' => 503]),
+            new MockResponse('second', ['http_code' => 503]),
+            new MockResponse('third', ['http_code' => 503]),
+        ]);
+        $client = new RetryableHttpClient($transport, new GenericRetryStrategy([503], 0), 3, null, $budget);
+
+        $client = $client->withOptions(['base_uri' => ['https://a.example.com/', 'https://b.example.com/']]);
+
+        $response = $client->request('GET', 'first');
+        self::assertSame('second', $response->getContent(false));
+        self::assertSame('https://b.example.com/first', $response->getInfo('url'));
+        self::assertSame(1, $response->getInfo('retry_count'));
+
+        $response = $client->withOptions([])->request('GET', 'second');
+        self::assertSame('https://a.example.com/second', $response->getInfo('url'));
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame('third', $response->getContent(false));
+    }
+
+    public function testExhaustedRetryBudgetPreservesBufferedResponse()
+    {
+        $strategy = new class extends GenericRetryStrategy {
+            public function shouldRetry(AsyncContext $context, ?string $responseContent, ?TransportExceptionInterface $exception): ?bool
+            {
+                return null === $responseContent ? null : 'retry me' === $responseContent;
+            }
+        };
+        $budget = $this->createMock(LimiterInterface::class);
+        $budget->expects($this->once())->method('consume')->willReturn(new RateLimit(0, new \DateTimeImmutable(), false, 1));
+        $transport = new MockHttpClient(new MockResponse(['retry ', 'me'], ['http_code' => 503]));
+        $client = new RetryableHttpClient($transport, $strategy, 3, $logger = new TestLogger(), $budget);
+
+        $response = $client->request('GET', 'https://example.com/');
+        self::assertSame('retry me', $response->getContent(false));
+        self::assertSame('budget_exhausted', $response->getInfo('retry_skipped_reason'));
+        self::assertSame(['Skipping retry: budget_exhausted.'], $logger->logs);
+        self::assertSame(1, $transport->getRequestsCount());
+    }
+
+    public function testExhaustedRetryBudgetPreservesDnsError()
+    {
+        $budget = $this->createMock(LimiterInterface::class);
+        $budget->expects($this->once())->method('consume')->willReturn(new RateLimit(0, new \DateTimeImmutable(), false, 1));
+        $transport = new MockHttpClient(new MockResponse('', ['error' => 'Could not resolve host', 'primary_ip' => '']));
+        $client = new RetryableHttpClient($transport, new GenericRetryStrategy([], 0), 3, null, $budget);
+
+        $this->expectException(TransportExceptionInterface::class);
+        $this->expectExceptionMessage('Could not resolve host');
+        $client->request('GET', 'https://example.com/')->getContent();
+    }
+
+    public function testRetrySkippedReasonIsNullWhenTheRetriesAreUsedUp()
+    {
+        $client = new RetryableHttpClient(new MockHttpClient([
+            new MockResponse('', ['http_code' => 503]),
+            new MockResponse('', ['http_code' => 503]),
+        ]), new GenericRetryStrategy([503], 0), 1);
+
+        $response = $client->request('GET', 'https://example.com/');
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame(1, $response->getInfo('retry_count'));
+        self::assertNull($response->getInfo('retry_skipped_reason'));
     }
 
     public function testRetryRespectStrategy()
@@ -160,6 +257,24 @@ class RetryableHttpClientTest extends TestCase
         }
     }
 
+    public function testRetryRewindsTheDefaultBody()
+    {
+        $body = fopen('php://temp', 'r+');
+        fwrite($body, 'payload');
+        rewind($body);
+
+        $sent = [];
+        $client = new RetryableHttpClient(new MockHttpClient(static function (string $method, string $url, array $options) use (&$sent) {
+            $sent[] = self::readBody($options['body']);
+
+            return new MockResponse('', ['http_code' => 1 === \count($sent) ? 503 : 200]);
+        }), new GenericRetryStrategy([503], 0), 1);
+
+        $response = $client->withOptions(['body' => $body])->request('PUT', 'http://example.com/');
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(['payload', 'payload'], $sent);
+    }
+
     public function testRetrySendsTheStreamBodyAgain()
     {
         $body = fopen('php://temp', 'r+');
@@ -193,6 +308,28 @@ class RetryableHttpClientTest extends TestCase
         $this->assertSame(200, $client->request('POST', 'http://example.com/', ['body' => ['form' => ['file' => $file]]])->getStatusCode());
         $this->assertCount(2, $sentBodies);
         $this->assertStringContainsString("\r\n\r\npayload\r\n", $sentBodies[1]);
+    }
+
+    public function testRetryPreservesMultipartStreamsPassedByReference()
+    {
+        $file = fopen('php://temp', 'r+');
+        fwrite($file, 'payload');
+        rewind($file);
+        $body = ['form' => ['file' => &$file]];
+
+        $sentBodies = [];
+        $client = new RetryableHttpClient(new MockHttpClient(static function (string $method, string $url, array $options) use (&$sentBodies) {
+            $sentBodies[] = self::readBody($options['body']);
+
+            return new MockResponse('', ['http_code' => 1 === \count($sentBodies) ? 503 : 200]);
+        }), new GenericRetryStrategy([503], 0), 1);
+
+        $this->assertSame(200, $client->request('POST', 'http://example.com/', ['body' => $body])->getStatusCode());
+        $this->assertIsResource($file);
+        $this->assertCount(2, $sentBodies);
+        foreach ($sentBodies as $sentBody) {
+            $this->assertStringContainsString("\r\n\r\npayload\r\n", $sentBody);
+        }
     }
 
     public function testRetrySendsTheStreamsNestedInObjectsAgain()
@@ -237,12 +374,21 @@ class RetryableHttpClientTest extends TestCase
 
     public function testRetrySendsTheBodiesThatAreBuiltForEachRequestAgain()
     {
+        $parts = new \AppendIterator();
+        $parts->append(new \ArrayIterator(['pay']));
+        $parts->append(new \ArrayIterator(['load']));
+        $queue = new \SplQueue();
+        $queue->enqueue('payload');
+
         $bodies = [
+            'appended iterators' => $parts,
+            'queue' => $queue,
             'generator closure' => static function () {
                 yield 'pay';
                 yield 'load';
             },
             'iterator' => new \ArrayIterator(['pay', 'load']),
+            'filtered iterator' => new \CallbackFilterIterator(new \ArrayIterator(['pay', 'load']), static fn () => true),
         ];
 
         foreach ($bodies as $type => $body) {
@@ -261,7 +407,28 @@ class RetryableHttpClientTest extends TestCase
     public function testNoRetryWhenTheBodyCannotBeSentAgain()
     {
         $chunks = ['pay', 'load'];
+        $parts = new \AppendIterator();
+        $parts->append(new \ArrayIterator(['pay']));
+        $parts->append(new \NoRewindIterator(new \ArrayIterator(['load'])));
+        $queue = new \SplQueue();
+        $queue->enqueue('payload');
+        $queue->setIteratorMode(\SplQueue::IT_MODE_DELETE);
+        $heap = new \SplMaxHeap();
+        $heap->insert('payload');
+        $priorityQueue = new \SplPriorityQueue();
+        $priorityQueue->insert('payload', 1);
+
         $bodies = [
+            'appended non-rewindable iterator' => $parts,
+            'queue in delete mode' => $queue,
+            'heap' => $heap,
+            'priority queue' => $priorityQueue,
+            'non-rewindable iterator' => new \NoRewindIterator(new \ArrayIterator(['pay', 'load'])),
+            'filtered non-rewindable iterator' => new \CallbackFilterIterator(new \NoRewindIterator(new \ArrayIterator(['pay', 'load'])), static fn () => true),
+            'filtered generator' => new \CallbackFilterIterator((static function () {
+                yield 'pay';
+                yield 'load';
+            })(), static fn () => true),
             'generator' => (static function () {
                 yield 'pay';
                 yield 'load';
@@ -272,14 +439,18 @@ class RetryableHttpClientTest extends TestCase
         ];
 
         foreach ($bodies as $type => $body) {
+            $budget = $this->createMock(LimiterInterface::class);
+            $budget->expects($this->never())->method('consume');
             $sentBodies = [];
             $client = new RetryableHttpClient(new MockHttpClient(static function (string $method, string $url, array $options) use (&$sentBodies) {
                 $sentBodies[] = self::readBody($options['body']);
 
                 return new MockResponse('', ['http_code' => 1 === \count($sentBodies) ? 503 : 200]);
-            }), new GenericRetryStrategy([503], 0), 1);
+            }), new GenericRetryStrategy([503], 0), 1, null, $budget);
 
-            $this->assertSame(503, $client->request('PUT', 'http://example.com/', ['body' => $body])->getStatusCode(), $type);
+            $response = $client->request('PUT', 'http://example.com/', ['body' => $body]);
+            $this->assertSame(503, $response->getStatusCode(), $type);
+            $this->assertSame('body_not_replayable', $response->getInfo('retry_skipped_reason'), $type);
             $this->assertSame(['payload'], $sentBodies, $type);
         }
     }
@@ -319,6 +490,7 @@ class RetryableHttpClientTest extends TestCase
 
         $chunks = ['foo=', '0123456789'];
         $bodies = [
+            'non-rewindable iterator' => new \NoRewindIterator(new \ArrayIterator(['foo=', '0123456789'])),
             'generator' => (static function () {
                 yield 'foo=';
                 yield '0123456789';

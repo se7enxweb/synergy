@@ -30,6 +30,7 @@ use Symfony\Bundle\FrameworkBundle\Command\SecretsListCommand;
 use Symfony\Bundle\FrameworkBundle\Command\SecretsRemoveCommand;
 use Symfony\Bundle\FrameworkBundle\Command\SecretsRevealCommand;
 use Symfony\Bundle\FrameworkBundle\Command\SecretsSetCommand;
+use Symfony\Bundle\FrameworkBundle\Command\XliffLintCommand;
 use Symfony\Bundle\FrameworkBundle\Command\YamlLintCommand;
 use Symfony\Bundle\FrameworkBundle\Command\YamlLintSchemaResolver;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
@@ -41,7 +42,6 @@ use Symfony\Component\ErrorHandler\Command\ErrorDumpCommand;
 use Symfony\Component\Form\Command\DebugCommand;
 use Symfony\Component\HttpKernel\Command\ExpressionLintCommand;
 use Symfony\Component\Serializer\Command\DebugCommand as SerializerDebugCommand;
-use Symfony\Component\Translation\Command\XliffLintCommand;
 use Symfony\Component\Validator\Command\DebugCommand as ValidatorDebugCommand;
 use Symfony\Component\Yaml\Schema\FileHeaderSchemaResolver;
 use Symfony\Component\Yaml\Schema\SchemaValidator;
@@ -99,6 +99,7 @@ return static function (ContainerConfigurator $container) {
             ->tag('console.command')
 
         ->set('console.command.container_debug', ContainerDebugCommand::class)
+            ->arg('$envVarProcessors', service('container.env_var_processors_locator'))
             ->tag('console.command')
 
         ->set('console.command.container_lint', ContainerLintCommand::class)

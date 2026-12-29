@@ -66,7 +66,8 @@ final class StreamWriterGenerator
      */
     public function generate(Type $type, array $options = []): string
     {
-        $path = \sprintf('%s%s%s.%s.php', $this->streamWritersDir, \DIRECTORY_SEPARATOR, hash('xxh128', StreamerDumper::FORMAT_VERSION.$type), self::cacheVariant($options));
+        $path = $this->getPath($type, $options);
+
         $generateContent = function () use ($type, $options): string {
             $this->phpGenerator ??= new PhpGenerator($this->transformers);
 
@@ -76,6 +77,14 @@ final class StreamWriterGenerator
         $this->dumper->dump($type, $path, $generateContent);
 
         return $path;
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    public function getPath(Type $type, array $options = []): string
+    {
+        return \sprintf('%s%s%s.%s.php', $this->streamWritersDir, \DIRECTORY_SEPARATOR, hash('xxh128', StreamerDumper::FORMAT_VERSION.$type), self::cacheVariant($options));
     }
 
     /**
@@ -260,7 +269,7 @@ final class StreamWriterGenerator
 
             $variableTypes = [];
             foreach (array_keys($genericTypes[$groupKey][0]->getVariableTypes()) as $i) {
-                $variableTypes[] = CollectionType::mergeCollectionValueTypes(array_map(static function (GenericType $t) use ($i): Type {
+                $variableTypes[] = CollectionType::mergeCollectionValueTypes(\array_map(static function (GenericType $t) use ($i): Type {
                     $variableType = $t->getVariableTypes()[$i];
 
                     // like "null", "never" and "void" are written as null, but they cannot be part of a union

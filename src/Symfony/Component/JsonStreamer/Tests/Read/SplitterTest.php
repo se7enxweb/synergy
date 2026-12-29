@@ -37,6 +37,7 @@ class SplitterTest extends TestCase
     public function testSplitDict()
     {
         $this->assertDictBoundaries([], '{}');
+        $this->assertDictBoundaries([], '[]');
         $this->assertDictBoundaries(['k' => [5, 2]], '{"k":10}');
         $this->assertDictBoundaries(['k' => [5, 4]], '{"k":[10]}');
     }
@@ -424,7 +425,7 @@ class SplitterTest extends TestCase
         yield ['{"1": 1}'];
         yield ['{"0": 1, "2": 2}'];
         yield ['{"a": 1}'];
-        yield ['{"0": 1}'];
+        yield ['{"\u0030": 1}'];
         yield ['{"00": 1}'];
         yield ['{"-0": 1}'];
         yield ['{"0": 1, "0": 2}'];
@@ -470,7 +471,7 @@ class SplitterTest extends TestCase
     {
         $splitSeconds = static function (array $keys): float {
             $resource = fopen('php://temp', 'w+');
-            fwrite($resource, '{'.implode(',', array_map(static fn ($key) => '"'.$key.'":0', $keys)).'}');
+            fwrite($resource, '{'.implode(',', \array_map(static fn ($key) => '"'.$key.'":0', $keys)).'}');
             rewind($resource);
 
             $start = hrtime(true);
@@ -482,10 +483,10 @@ class SplitterTest extends TestCase
         // "Ez" and "FY" have the same hash, and so do all the strings made of as many of them
         $keys = [''];
         for ($i = 0; $i < 15; ++$i) {
-            $keys = [...array_map(static fn ($key) => $key.'Ez', $keys), ...array_map(static fn ($key) => $key.'FY', $keys)];
+            $keys = [...\array_map(static fn ($key) => $key.'Ez', $keys), ...\array_map(static fn ($key) => $key.'FY', $keys)];
         }
 
-        $this->assertLessThan(5 * $splitSeconds(array_map(static fn ($i) => \sprintf('%030d', $i), range(1, 32768))) + 0.5, $splitSeconds($keys));
+        $this->assertLessThan(5 * $splitSeconds(\array_map(static fn ($i) => \sprintf('%030d', $i), range(1, 32768))) + 0.5, $splitSeconds($keys));
     }
 
     #[DataProvider('unexpectedRootDataProvider')]

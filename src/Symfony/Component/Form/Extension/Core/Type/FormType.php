@@ -193,6 +193,7 @@ class FormType extends BaseType
             'is_empty_callback' => null,
             'getter' => null,
             'setter' => null,
+            'error_translation_locale' => null,
         ]);
 
         $resolver->setAllowedTypes('label_attr', 'array');
@@ -204,9 +205,11 @@ class FormType extends BaseType
         $resolver->setAllowedTypes('is_empty_callback', ['null', 'callable']);
         $resolver->setAllowedTypes('getter', ['null', 'callable']);
         $resolver->setAllowedTypes('setter', ['null', 'callable']);
+        $resolver->setAllowedTypes('error_translation_locale', ['null', 'string']);
 
         $resolver->setInfo('getter', 'A callable that accepts two arguments (the view data and the current form field) and must return a value.');
         $resolver->setInfo('setter', 'A callable that accepts three arguments (a reference to the view data, the submitted value and the current form field).');
+        $resolver->setInfo('error_translation_locale', 'The locale to translate the error messages of the form in, null to use the locale of the translator. Only the option of the root form is used.');
     }
 
     public function getParent(): ?string
@@ -272,22 +275,37 @@ class FormType extends BaseType
      */
     private static function collectFormAttr(FormView $view, FormInterface $form, bool $all, ?string &$identifier, array &$referencing): void
     {
-        foreach ($form as $name => $child) {
-            if (!isset($view->children[$name])) {
-                continue;
-            }
+        $children = [];
 
+        foreach ($form as $name => $child) {
+            if (isset($view->children[$name])) {
+                $children[] = [$view->children[$name], $child];
+            }
+        }
+
+        // the prototypes of a collection are not among its children
+        if (isset($view->vars['prototype']) && $prototype = $form->getConfig()->getAttribute('prototype')) {
+            $children[] = [$view->vars['prototype'], $prototype];
+        }
+
+        foreach ($form->getConfig()->getAttribute('prototypes', []) as $name => $prototype) {
+            if (isset($view->vars['prototypes'][$name])) {
+                $children[] = [$view->vars['prototypes'][$name], $prototype];
+            }
+        }
+
+        foreach ($children as [$childView, $child]) {
             $formAttr = $child->getConfig()->getOption('form_attr', false);
 
             if ($all || $formAttr) {
-                $referencing[] = $view->children[$name];
+                $referencing[] = $childView;
             }
 
             if (null === $identifier && \is_string($formAttr) && '' !== $formAttr) {
                 $identifier = $formAttr;
             }
 
-            self::collectFormAttr($view->children[$name], $child, $all, $identifier, $referencing);
+            self::collectFormAttr($childView, $child, $all, $identifier, $referencing);
         }
     }
 }

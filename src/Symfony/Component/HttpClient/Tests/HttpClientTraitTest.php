@@ -13,6 +13,7 @@ namespace Symfony\Component\HttpClient\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -92,6 +93,22 @@ class HttpClientTraitTest extends TestCase
         ], $defaults);
 
         $this->assertContains('Content-Type: application/x-www-form-urlencoded; charset=utf-8', $options['headers']);
+    }
+
+    public function testNormalizeBodyAllowsRepeatedObjects()
+    {
+        $item = (object) ['id' => 42];
+
+        $this->assertSame('a%5Bid%5D=42&b%5Bid%5D=42', self::normalizeBody(['a' => $item, 'b' => $item]));
+    }
+
+    public function testNormalizeBodyRejectsCircularObjectReferences()
+    {
+        $order = new \stdClass();
+        $order->line = (object) ['order' => $order];
+
+        $this->expectException(InvalidArgumentException::class);
+        self::normalizeBody(['order' => $order]);
     }
 
     public function testNormalizeBodyWithObjectWithoutPublicProperties()
@@ -295,6 +312,34 @@ class HttpClientTraitTest extends TestCase
         yield [['Content-Length: 9, 9'], false];
     }
 
+    public function testMultipartLengthAccountsForTheStreamOffset()
+    {
+        $file = fopen('php://memory', 'r+');
+        fwrite($file, 'skipped payload');
+        fseek($file, 8);
+
+        $headers = [];
+        $body = self::normalizeBody(['file' => $file], $headers);
+        $result = '';
+        while ('' !== $data = $body(self::$CHUNK_SIZE)) {
+            $result .= $data;
+        }
+
+        $this->assertStringContainsString("\r\n\r\npayload\r\n", $result);
+        $this->assertSame(['Content-Length: '.\strlen($result)], $headers['content-length']);
+    }
+
+    public function testMultipartStreamThatWasNotRewound()
+    {
+        $file = fopen('php://memory', 'r+');
+        fwrite($file, 'payload');
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('Uploaded stream ended for body part "file".');
+
+        self::normalizeBody(['file' => $file]);
+    }
+
     #[DataProvider('provideNormalizeBodyMultipartStreamNotMatchingItsLength')]
     public function testNormalizeBodyMultipartStreamNotMatchingItsLength(string $content, string $expectedMessage)
     {
@@ -458,6 +503,21 @@ b'])]
     public function testParseUrlKeepsIpv6ZoneIdentifier()
     {
         $this->assertSame('//[fe80::1%25eth0]:8080', self::parseUrl('http://[FE80::1%25eth0]:8080/')['authority']);
+    }
+
+    public static function provideInvalidUrlsWithSensitiveQueryParameters()
+    {
+        yield ['ftp://example.com/?token=secret', [], 'Unsupported scheme in "ftp://example.com/?token=REDACTED": "http" or "https" expected.'];
+        yield ['//example.com/?token=secret', [], 'Invalid URL: scheme is missing in "//example.com/?token=REDACTED". Did you forget to add "http(s)://"?'];
+        yield ['/foo', ['base_uri' => 'https://example.com/?token=secret '], 'Malformed URL "https://example.com/?token=REDACTED": leading/trailing ASCII control characters or spaces are not allowed.'];
+    }
+
+    #[DataProvider('provideInvalidUrlsWithSensitiveQueryParameters')]
+    public function testInvalidUrlWithSensitiveQueryParameters(string $url, array $options, string $expectedMessage)
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($expectedMessage);
+        self::prepareRequest('GET', $url, $options, HttpClientInterface::OPTIONS_DEFAULTS);
     }
 
     #[DataProvider('provideParseUrl')]
@@ -699,6 +759,99 @@ b'])]
         [$url, $options] = self::prepareRequest('GET', 'http://foo:bar@example.com/', ['auth_ntlm' => 'baz:qux'], HttpClientInterface::OPTIONS_DEFAULTS, true);
         $this->assertSame('http://example.com/', implode('', $url));
         $this->assertArrayNotHasKey('authorization', $options['normalized_headers']);
+    }
+
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
+    #[DataProvider('provideDefaultCredentials')]
+    public function testDefaultCredentialsSentToAnotherOrigin(array $credentials, string $names)
+    {
+        [, $defaults] = self::prepareRequest(null, null, $credentials + ['base_uri' => 'https://example.com/api/'], HttpClientInterface::OPTIONS_DEFAULTS + ['auth_ntlm' => null]);
+
+        $this->expectUserDeprecationMessage(\sprintf('Since symfony/http-client 8.3: Sending credentials from the default options (%s) to "https://other.example.com" is deprecated, as it\'s not the origin of the default "base_uri" option ("https://example.com"). They won\'t be sent in 9.0: set "base_uri" to the origin they belong to (absolute URLs keep working), pass them as options of the request, or use "Symfony\Component\HttpClient\ScopingHttpClient::forBaseUris()".', $names));
+
+        self::prepareRequest('GET', 'https://other.example.com/api/', [], $defaults);
+    }
+
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
+    #[DataProvider('provideDefaultCredentials')]
+    public function testDefaultCredentialsSentWithoutBaseUri(array $credentials, string $names)
+    {
+        [, $defaults] = self::prepareRequest(null, null, $credentials, HttpClientInterface::OPTIONS_DEFAULTS + ['auth_ntlm' => null]);
+
+        $this->expectUserDeprecationMessage(\sprintf('Since symfony/http-client 8.3: Sending credentials from the default options (%s) to "https://example.com" without a default "base_uri" option is deprecated. They won\'t be sent in 9.0: set "base_uri" to the origin they belong to (absolute URLs keep working), pass them as options of the request, or use "Symfony\Component\HttpClient\ScopingHttpClient::forBaseUris()".', $names));
+
+        self::prepareRequest('GET', 'https://example.com/', [], $defaults);
+    }
+
+    public static function provideDefaultCredentials(): iterable
+    {
+        yield [['auth_basic' => ['foo', 'bar']], '"auth_basic"'];
+        yield [['auth_bearer' => 'foo'], '"auth_bearer"'];
+        yield [['auth_ntlm' => 'foo:bar'], '"auth_ntlm"'];
+        yield [['headers' => ['Authorization' => 'Custom foo']], '"Authorization" header'];
+        yield [['headers' => ['Cookie' => 'foo=bar']], '"Cookie" header'];
+        yield [['auth_bearer' => 'foo', 'headers' => ['cookie: foo=bar']], '"Cookie" header, "auth_bearer"'];
+        yield [['auth_bearer' => 'foo', 'headers' => ['Authorization' => 'Custom foo']], '"Authorization" header'];
+    }
+
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
+    public function testPerRequestBaseUriDoesNotBindDefaultCredentials()
+    {
+        [, $defaults] = self::prepareRequest(null, null, ['base_uri' => 'https://example.com/', 'auth_bearer' => 'foo'], HttpClientInterface::OPTIONS_DEFAULTS);
+
+        $this->expectUserDeprecationMessage('Since symfony/http-client 8.3: Sending credentials from the default options ("auth_bearer") to "https://other.example.com" is deprecated, as it\'s not the origin of the default "base_uri" option ("https://example.com"). They won\'t be sent in 9.0: set "base_uri" to the origin they belong to (absolute URLs keep working), pass them as options of the request, or use "Symfony\Component\HttpClient\ScopingHttpClient::forBaseUris()".');
+
+        self::prepareRequest('GET', 'foo', ['base_uri' => 'https://other.example.com/'], $defaults);
+    }
+
+    #[DataProvider('provideUrlsOnTheOriginOfTheBaseUri')]
+    public function testDefaultCredentialsSentToTheOriginOfTheBaseUri(string $baseUri, string $url, string $expectedUrl)
+    {
+        [, $defaults] = self::prepareRequest(null, null, ['base_uri' => $baseUri, 'auth_bearer' => 'foo', 'headers' => ['Cookie' => 'foo=bar']], HttpClientInterface::OPTIONS_DEFAULTS);
+
+        [$url, $options] = self::prepareRequest('GET', $url, [], $defaults);
+
+        $this->assertSame($expectedUrl, implode('', $url));
+        $this->assertSame(['Authorization: Bearer foo'], $options['normalized_headers']['authorization']);
+        $this->assertSame(['Cookie: foo=bar'], $options['normalized_headers']['cookie']);
+    }
+
+    public static function provideUrlsOnTheOriginOfTheBaseUri(): iterable
+    {
+        yield ['https://example.com/api/', 'users', 'https://example.com/api/users'];
+        yield ['https://example.com/api/', '/users', 'https://example.com/users'];
+        yield ['https://example.com/api/', '//example.com/users', 'https://example.com/users'];
+        yield ['https://example.com/api/', 'https://example.com/users', 'https://example.com/users'];
+        yield ['https://example.com/api/', 'https://EXAMPLE.com:443/users', 'https://example.com/users'];
+        yield ['https://Example.com:443/api/', 'https://example.com/users', 'https://example.com/users'];
+        yield ['https://user:pass@example.com/api/', 'https://example.com/users', 'https://example.com/users'];
+        yield ['http://example.com:8080/api/', 'http://example.com:8080/users', 'http://example.com:8080/users'];
+    }
+
+    public function testCredentialsGivenPerRequest()
+    {
+        [, $options] = self::prepareRequest('GET', 'https://example.com/', ['auth_bearer' => 'foo', 'headers' => ['Cookie' => 'foo=bar']], HttpClientInterface::OPTIONS_DEFAULTS);
+        $this->assertSame(['Authorization: Bearer foo'], $options['normalized_headers']['authorization']);
+
+        [, $defaults] = self::prepareRequest(null, null, ['auth_basic' => 'foo:bar', 'auth_ntlm' => 'foo:bar', 'headers' => ['Cookie' => 'foo=bar']], HttpClientInterface::OPTIONS_DEFAULTS + ['auth_ntlm' => null]);
+
+        [, $options] = self::prepareRequest('GET', 'https://example.com/', ['auth_basic' => 'bar:baz', 'auth_ntlm' => 'bar:baz', 'headers' => ['Cookie' => 'bar=baz']], $defaults);
+        $this->assertSame(['Authorization: Basic '.base64_encode('bar:baz')], $options['normalized_headers']['authorization']);
+        $this->assertSame(['Cookie: bar=baz'], $options['normalized_headers']['cookie']);
+        $this->assertSame('bar:baz', $options['auth_ntlm']);
+
+        [, $options] = self::prepareRequest('GET', 'https://example.com/', ['headers' => ['Authorization' => 'Bearer bar', 'Cookie' => []], 'auth_ntlm' => null], $defaults);
+        $this->assertSame(['Authorization: Bearer bar'], $options['normalized_headers']['authorization']);
+        $this->assertSame([], $options['normalized_headers']['cookie']);
+        $this->assertNull($options['auth_ntlm']);
+
+        [, $options] = self::prepareRequest('GET', 'https://example.com/', ['extra' => ['skip_default_credentials' => true]], $defaults);
+        $this->assertSame([], $options['normalized_headers']['authorization']);
+        $this->assertSame([], $options['normalized_headers']['cookie']);
+        $this->assertNull($options['auth_ntlm']);
     }
 
     public static function provideFingerprints()

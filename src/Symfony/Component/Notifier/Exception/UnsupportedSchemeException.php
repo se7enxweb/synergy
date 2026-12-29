@@ -80,6 +80,10 @@ class UnsupportedSchemeException extends LogicException
             'class' => Bridge\FakeSms\FakeSmsTransportFactory::class,
             'package' => 'symfony/fake-sms-notifier',
         ],
+        'farazsms' => [
+            'class' => Bridge\FarazSms\FarazSmsTransportFactory::class,
+            'package' => 'symfony/faraz-sms-notifier',
+        ],
         'firebase' => [
             'class' => Bridge\Firebase\FirebaseTransportFactory::class,
             'package' => 'symfony/firebase-notifier',
@@ -96,6 +100,14 @@ class UnsupportedSchemeException extends LogicException
             'class' => Bridge\GatewayApi\GatewayApiTransportFactory::class,
             'package' => 'symfony/gateway-api-notifier',
         ],
+        'github' => [
+            'class' => Bridge\Github\GithubTransportFactory::class,
+            'package' => 'symfony/github-notifier',
+        ],
+        'gitlab' => [
+            'class' => Bridge\Gitlab\GitlabTransportFactory::class,
+            'package' => 'symfony/gitlab-notifier',
+        ],
         'goip' => [
             'class' => Bridge\GoIp\GoIpTransportFactory::class,
             'package' => 'symfony/go-ip-notifier',
@@ -103,6 +115,14 @@ class UnsupportedSchemeException extends LogicException
         'googlechat' => [
             'class' => Bridge\GoogleChat\GoogleChatTransportFactory::class,
             'package' => 'symfony/google-chat-notifier',
+        ],
+        'gotify' => [
+            'class' => Bridge\Gotify\GotifyTransportFactory::class,
+            'package' => 'symfony/gotify-notifier',
+        ],
+        'gosms' => [
+            'class' => Bridge\GoSms\GoSmsTransportFactory::class,
+            'package' => 'symfony/go-sms-notifier',
         ],
         'infobip' => [
             'class' => Bridge\Infobip\InfobipTransportFactory::class,
@@ -132,6 +152,10 @@ class UnsupportedSchemeException extends LogicException
             'class' => Bridge\KazInfoTeh\KazInfoTehTransportFactory::class,
             'package' => 'symfony/kaz-info-teh-notifier',
         ],
+        'kudosity' => [
+            'class' => Bridge\Kudosity\KudosityTransportFactory::class,
+            'package' => 'symfony/kudosity-notifier',
+        ],
         'lightsms' => [
             'class' => Bridge\LightSms\LightSmsTransportFactory::class,
             'package' => 'symfony/light-sms-notifier',
@@ -148,9 +172,17 @@ class UnsupportedSchemeException extends LogicException
             'class' => Bridge\LinkedIn\LinkedInTransportFactory::class,
             'package' => 'symfony/linked-in-notifier',
         ],
+        'logger' => [
+            'class' => Bridge\Logger\LoggerTransportFactory::class,
+            'package' => 'symfony/logger-notifier',
+        ],
         'lox24' => [
             'class' => Bridge\Lox24\Lox24TransportFactory::class,
             'package' => 'symfony/lox24-notifier',
+        ],
+        'mailer' => [
+            'class' => Bridge\Mailer\MailerTransportFactory::class,
+            'package' => 'symfony/mailer-notifier',
         ],
         'mailjet' => [
             'class' => Bridge\Mailjet\MailjetTransportFactory::class,
@@ -336,6 +368,10 @@ class UnsupportedSchemeException extends LogicException
             'class' => Bridge\Threads\ThreadsTransportFactory::class,
             'package' => 'symfony/threads-notifier',
         ],
+        'trello' => [
+            'class' => Bridge\Trello\TrelloTransportFactory::class,
+            'package' => 'symfony/trello-notifier',
+        ],
         'turbosms' => [
             'class' => Bridge\TurboSms\TurboSmsTransportFactory::class,
             'package' => 'symfony/turbo-sms-notifier',
@@ -377,7 +413,7 @@ class UnsupportedSchemeException extends LogicException
     /**
      * @param string[] $supported
      */
-    public function __construct(Dsn $dsn, ?string $name = null, array $supported = [], ?\Throwable $previous = null)
+    public function __construct(#[\SensitiveParameter] Dsn $dsn, ?string $name = null, array $supported = [], ?\Throwable $previous = null)
     {
         $provider = $dsn->getScheme();
         if (false !== $pos = strpos($provider, '+')) {
@@ -390,7 +426,7 @@ class UnsupportedSchemeException extends LogicException
             return;
         }
 
-        if (!$name && $package && \in_array($dsn->getScheme(), ['fakechat+email', 'fakechat+logger', 'fakesms+email', 'fakesms+logger', 'mercure'], true)) {
+        if (!$name && $package && \in_array($dsn->getScheme(), ['fakechat+email', 'fakechat+logger', 'fakesms+email', 'fakesms+logger', 'logger', 'mailer', 'mercure'], true)) {
             parent::__construct(\sprintf('The "%s" scheme requires a configured "%s" factory. When using "Transport::fromDsn()" or "Transport::fromDsns()", pass it to "new Transport([$factory])" instead.', $dsn->getScheme(), $package['class']), 0, $previous);
 
             return;

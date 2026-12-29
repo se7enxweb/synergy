@@ -15,6 +15,7 @@ use Symfony\Component\AssetMapper\AssetMapperInterface;
 use Symfony\Component\AssetMapper\AssetMapperRepository;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Exception\InvalidArgumentException;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -43,6 +44,7 @@ final class DebugAssetMapperCommand extends Command
     {
         $this
             ->addArgument('name', InputArgument::OPTIONAL, 'An asset name (or a path) to search for (e.g. "app")')
+            ->addOption('format', null, InputOption::VALUE_REQUIRED, 'The output format ("txt" or "json")', 'txt', ['txt', 'json'])
             ->addOption('ext', null, InputOption::VALUE_REQUIRED, 'Filter assets by extension (e.g. "css")', null, ['js', 'css', 'json'])
             ->addOption('full', null, null, 'Whether to show the full paths')
             ->addOption('vendor', null, InputOption::VALUE_NEGATABLE, 'Only show assets from vendor packages')
@@ -60,6 +62,10 @@ final class DebugAssetMapperCommand extends Command
 
                   <info>%command.invocation% bootstrap.js</info>
                   <info>%command.invocation% style/</info>
+
+                To list assets as JSON with unshortened paths:
+
+                  <info>%command.invocation% --format=json</info>
 
                 To filter the assets by extension, use the <info>--ext</info> option:
 
@@ -89,16 +95,30 @@ final class DebugAssetMapperCommand extends Command
         $extensionFilter = $input->getOption('ext');
         $vendorFilter = $input->getOption('vendor');
 
+        $format = $input->getOption('format');
+        if (!\in_array($format, ['txt', 'json'], true)) {
+            throw new InvalidArgumentException('Supported formats are "txt" and "json".');
+        }
+
+        if ('json' === $format) {
+            $rows = $this->searchAssets($name, $extensionFilter, $vendorFilter);
+            sort($rows);
+            $assets = \array_map(static fn (array $row): array => ['logical_path' => $row[0], 'source_path' => $row[1]], $rows);
+            $output->writeln(json_encode(['assets' => $assets], \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_INVALID_UTF8_SUBSTITUTE), OutputInterface::OUTPUT_RAW);
+
+            return Command::SUCCESS;
+        }
+
         if (!$extensionFilter) {
             $io->section($name ? 'Matched Paths' : 'Asset Mapper Paths');
             $pathRows = [];
             foreach ($this->assetMapperRepository->allDirectories() as $path => $namespace) {
                 $path = $this->relativizePath($path);
-                if (!$input->getOption('full')) {
-                    $path = $this->shortenPath($path);
-                }
                 if ($name && !str_contains($path, $name) && !str_contains($namespace, $name)) {
                     continue;
+                }
+                if (!$input->getOption('full')) {
+                    $path = $this->shortenPath($path);
                 }
                 $pathRows[] = [$path, $namespace];
             }
@@ -114,7 +134,7 @@ final class DebugAssetMapperCommand extends Command
         $rows = $this->searchAssets($name, $extensionFilter, $vendorFilter);
         if ($rows) {
             if (!$input->getOption('full')) {
-                $rows = array_map(fn (array $row): array => [
+                $rows = \array_map(fn (array $row): array => [
                     $this->shortenPath($row[0]),
                     $this->shortenPath($row[1]),
                 ], $rows);

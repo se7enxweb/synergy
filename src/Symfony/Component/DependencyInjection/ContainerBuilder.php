@@ -707,8 +707,11 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
         }
 
         if ($this->trackResources) {
+            $excludedClasses = self::getExcludedClasses($container->getDefinitions());
             foreach ($container->getResources() as $resource) {
-                $this->addResource($resource);
+                if (!$resource instanceof ReflectionClassResource || !isset($excludedClasses[(string) $resource])) {
+                    $this->addResource($resource);
+                }
             }
         }
 
@@ -883,6 +886,11 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
         $compiler = $this->getCompiler();
 
         if ($this->trackResources) {
+            // excluded classes are not services: compiler passes that read them track them again
+            foreach (self::getExcludedClasses($this->definitions) as $resourceId => $_) {
+                unset($this->resources[$resourceId]);
+            }
+
             foreach ($compiler->getPassConfig()->getPasses() as $pass) {
                 $this->addObjectResource($pass);
             }
@@ -926,7 +934,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
 
     public function getServiceIds(): array
     {
-        return array_map('strval', array_unique(array_merge(array_keys($this->getDefinitions()), array_keys($this->aliasDefinitions), parent::getServiceIds())));
+        return \array_map('strval', array_unique(array_merge(array_keys($this->getDefinitions()), array_keys($this->aliasDefinitions), parent::getServiceIds())));
     }
 
     /**
@@ -1248,7 +1256,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
         }
 
         if (!array_is_list($arguments)) {
-            $arguments = array_combine(array_map(static fn ($k) => preg_replace('/^.*\\$/', '', $k), array_keys($arguments)), $arguments);
+            $arguments = array_combine(\array_map(static fn ($k) => preg_replace('/^.*\\$/', '', $k), array_keys($arguments)), $arguments);
         }
 
         if (null !== $factory) {
@@ -1366,7 +1374,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
             $value = fn () => $this->resolveServices($reference);
         } elseif ($value instanceof EnvClosureArgument) {
             $expr = $value->getValue();
-            $envClosure = new EnvClosure(fn () => $this->resolveEnvPlaceholders($expr, true), $value->getDefault());
+            $envClosure = new EnvClosure(fn () => $this->getParameterBag()->unescapeValue($this->resolveEnvPlaceholders($expr, true)), $value->getDefault());
             $value = $value->isStringable() ? $envClosure : $envClosure->__invoke(...);
         } elseif ($value instanceof IteratorArgument) {
             $value = new RewindableGenerator(function () use ($value, &$inlineServices) {
@@ -1950,6 +1958,28 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
         }
 
         return $this->expressionLanguage;
+    }
+
+    /**
+     * @param array<string, Definition> $definitions
+     *
+     * @return array<string, true> The ids of the reflection resources of the classes that only excluded definitions use
+     */
+    private static function getExcludedClasses(array $definitions): array
+    {
+        $excludedClasses = $usedClasses = [];
+        foreach ($definitions as $definition) {
+            if (!\is_string($class = $definition->getClass())) {
+                continue;
+            }
+            if ($definition->hasTag('container.excluded')) {
+                $excludedClasses['reflection.'.$class] = true;
+            } else {
+                $usedClasses['reflection.'.$class] = true;
+            }
+        }
+
+        return array_diff_key($excludedClasses, $usedClasses);
     }
 
     private function inVendors(string $path): bool

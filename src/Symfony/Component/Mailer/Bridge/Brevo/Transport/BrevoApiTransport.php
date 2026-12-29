@@ -123,10 +123,10 @@ final class BrevoApiTransport extends AbstractApiTransport implements RemoteTemp
         if ($emails = $email->getBcc()) {
             $payload['bcc'] = $this->formatAddresses($emails, $tracking);
         }
-        if ($email->getTextBody()) {
+        if ('' !== ($email->getTextBody() ?? '')) {
             $payload['textContent'] = $email->getTextBody();
         }
-        if ($email->getHtmlBody()) {
+        if ('' !== ($email->getHtmlBody() ?? '')) {
             $payload['htmlContent'] = $email->getHtmlBody();
         }
         if ($headersAndTags = $this->prepareHeadersAndTags($email->getHeaders())) {
@@ -218,7 +218,7 @@ final class BrevoApiTransport extends AbstractApiTransport implements RemoteTemp
     {
         $formattedAddress = ['email' => $address->getEncodedAddress()];
 
-        if ($address->getName()) {
+        if ('' !== $address->getName()) {
             $formattedAddress['name'] = $address->getName();
         }
 

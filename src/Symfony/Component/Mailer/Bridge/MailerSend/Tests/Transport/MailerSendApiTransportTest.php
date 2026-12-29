@@ -54,6 +54,18 @@ class MailerSendApiTransportTest extends TestCase
         ];
     }
 
+    public function testAcceptedEmailWithUnbufferedWarnings()
+    {
+        $response = new JsonMockResponse(['warnings' => [['type' => 'SOME_SUPPRESSED']]], [
+            'http_code' => 202,
+            'response_headers' => ['x-message-id' => 'test_message_id'],
+        ]);
+        $transport = new MailerSendApiTransport('ACCESS_KEY', (new MockHttpClient($response))->withOptions(['buffer' => false]));
+        $email = (new Email())->from('foo@example.com')->to('a@example.com', 'b@example.com')->text('Hello');
+
+        $this->assertSame('test_message_id', $transport->send($email)->getMessageId());
+    }
+
     public function testSendBasicEmail()
     {
         $client = new MockHttpClient(function (string $method, string $url, array $options): ResponseInterface {
@@ -90,6 +102,40 @@ class MailerSendApiTransportTest extends TestCase
         $message = $transport->send($mail);
 
         $this->assertSame('test_message_id', $message->getMessageId());
+    }
+
+    #[DataProvider('provideInlineAttachmentNames')]
+    public function testInlineAttachmentWithoutContentId(?string $name, string $expectedContentId)
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options) use ($expectedContentId): ResponseInterface {
+            $body = json_decode($options['body'], true);
+
+            $this->assertMatchesRegularExpression($expectedContentId, $body['attachments'][0]['id']);
+
+            return new MockResponse('', ['http_code' => 202]);
+        });
+
+        $transport = new MailerSendApiTransport('ACCESS_KEY', $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('bob@symfony.com', 'Bob'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->html('<img src="cid:'.$name.'">')
+            ->embed('content', $name, 'image/png');
+
+        $transport->send($mail);
+    }
+
+    public static function provideInlineAttachmentNames(): iterable
+    {
+        yield 'word' => ['logo', '/^logo$/D'];
+        yield 'file name' => ['my-logo.min-2.png', '/^my-logo\.min-2\.png$/D'];
+        yield 'name with an at sign' => ['logo@2x-dark.min-2.png', '/^logo@2x-dark\.min-2\.png$/D'];
+        yield 'no name' => [null, '/^[0-9a-f]{32}@symfony$/D'];
+        yield 'name with a space' => ['my logo.png', '/^[0-9a-f]{32}@symfony$/D'];
+        yield 'name with a trailing line feed' => ["logo.png\n", '/^[0-9a-f]{32}@symfony$/D'];
+        yield 'name with consecutive dots' => ['logo..png', '/^[0-9a-f]{32}@symfony$/D'];
     }
 
     public function testSendEmailWithAttachment()
@@ -183,6 +229,24 @@ class MailerSendApiTransportTest extends TestCase
         $transport->send($mail);
     }
 
+    public function testSendThrowsForErrorResponseWithoutMessage()
+    {
+        $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse(['error' => 'Internal Server Error'], [
+            'http_code' => 500,
+        ]));
+        $transport = new MailerSendApiTransport('ACCESS_KEY', $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('saif.gmati@symfony.com', 'Saif Eddin'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->text('Hello There!');
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Unable to send an email: {"error":"Internal Server Error"} (code 500).');
+        $transport->send($mail);
+    }
+
     public function testSendThrowsForAllSuppressed()
     {
         $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse([
@@ -206,6 +270,31 @@ class MailerSendApiTransportTest extends TestCase
 
         $this->expectException(HttpTransportException::class);
         $this->expectExceptionMessage('Unable to send an email: There are some warnings for your request.');
+        $transport->send($mail);
+    }
+
+    public function testSendThrowsWhenAllSuppressedWithoutMessage()
+    {
+        $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse([
+            'warnings' => [
+                [
+                    'type' => 'ALL_SUPPRESSED',
+                ],
+            ],
+        ], [
+            'http_code' => 202,
+        ]));
+
+        $transport = new MailerSendApiTransport('ACCESS_KEY', $client);
+
+        $mail = new Email();
+        $mail->subject('Test subject')
+            ->to(new Address('test_to@example.com', 'Test to name'))
+            ->from(new Address('test_from@example.com', 'Test from name'))
+            ->text('Lorem ipsum.');
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Unable to send an email: All suppressed');
         $transport->send($mail);
     }
 
@@ -301,5 +390,28 @@ class MailerSendApiTransportTest extends TestCase
         $this->expectException(TransportException::class);
         $this->expectExceptionMessage('Too many "Symfony\Component\Mailer\Header\TagHeader" instances present in the email headers. MailerSend does not accept more than 5 tags on an email.');
         $method->invoke($transport, $email, $envelope);
+    }
+
+    public function testBodiesEqualToZero()
+    {
+        $email = (new Email())->from('foo@example.com')->to('bar@example.com')->text('0')->html('0');
+        $envelope = new Envelope(new Address('foo@example.com'), [new Address('bar@example.com')]);
+
+        $method = new \ReflectionMethod(MailerSendApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new MailerSendApiTransport('ACCESS_KEY'), $email, $envelope);
+
+        $this->assertSame('0', $payload['text'] ?? null);
+        $this->assertSame('0', $payload['html'] ?? null);
+    }
+
+    public function testSenderNameEqualToZero()
+    {
+        $email = (new Email())->from('foo@example.com')->to('bar@example.com')->text('Hello');
+        $envelope = new Envelope(new Address('foo@example.com', '0'), [new Address('bar@example.com')]);
+
+        $method = new \ReflectionMethod(MailerSendApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new MailerSendApiTransport('ACCESS_KEY'), $email, $envelope);
+
+        $this->assertSame(['email' => 'foo@example.com', 'name' => '0'], $payload['from']);
     }
 }

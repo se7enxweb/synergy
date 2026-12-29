@@ -52,7 +52,7 @@ trait PriorityTaggedServiceTrait
         $parameterBag = $container->getParameterBag();
         $services = [];
         $constrained = false;
-        $classById = [];
+        $classesById = [];
 
         foreach ($container->findTaggedServiceIds($tagName, true) as $serviceId => $attributes) {
             if (\in_array($serviceId, $exclude, true)) {
@@ -67,7 +67,7 @@ trait PriorityTaggedServiceTrait
             $definition = $container->getDefinition($serviceId);
             $class = $definition->getClass();
             $class = $container->getParameterBag()->resolveValue($class) ?: null;
-            $classById[$serviceId] = $class;
+            $classesById[$serviceId] = [$class];
             $reflector = null !== $class ? $container->getReflectionClass($class) : null;
             $phpAttributes = $definition->isAutoconfigured() && !$definition->hasTag('container.ignore_attributes') ? $reflector?->getAttributes(AsTaggedItem::class) : [];
 
@@ -100,8 +100,18 @@ trait PriorityTaggedServiceTrait
                 }
                 $innerDef = $container->findDefinition($innerId);
                 $innerClass = $container->getParameterBag()->resolveValue($innerDef->getClass()) ?: null;
+                $classesById[$serviceId][] = $innerClass;
             }
             $innerReflector = null !== $innerClass ? $container->getReflectionClass($innerClass) : null;
+
+            // a decorator that doesn't declare its place takes the one of the decorated service
+            if (null === $defaultAttributePriority && !array_filter($attributeConstraints)) {
+                foreach ($innerReflector?->getAttributes(AsTaggedItem::class) ?? [] as $attribute) {
+                    $attribute = $attribute->newInstance();
+                    $attributeConstraints['before'] ??= $attribute->before;
+                    $attributeConstraints['after'] ??= $attribute->after;
+                }
+            }
 
             $attributes = array_values($attributes);
             for ($i = 0; $i < \count($attributes); ++$i) {
@@ -117,7 +127,8 @@ trait PriorityTaggedServiceTrait
                 } elseif (null === $defaultPriority && $defaultPriorityMethod && $reflector) {
                     $defaultPriority = PriorityTaggedServiceUtil::getDefault($serviceId, $reflector, $defaultPriorityMethod, $tagName, 'priority') ?? $defaultAttributePriority;
                     if (null === $defaultPriority && null !== $innerReflector) {
-                        $defaultPriority = PriorityTaggedServiceUtil::getDefault($serviceId, $innerReflector, $defaultPriorityMethod, $tagName, 'priority');
+                        $defaultPriority = PriorityTaggedServiceUtil::getDefault($serviceId, $innerReflector, $defaultPriorityMethod, $tagName, 'priority')
+                            ?? ($innerReflector->getAttributes(AsTaggedItem::class)[0] ?? null)?->newInstance()->priority;
                     }
                 }
                 // null stays null: a service that declared no priority is placed by its "before"/"after" constraints
@@ -168,7 +179,7 @@ trait PriorityTaggedServiceTrait
         uasort($services, static fn ($a, $b) => $b[0] <=> $a[0] ?: $a[1] <=> $b[1]);
 
         if ($constrained) {
-            $services = PriorityTaggedServiceUtil::applyConstraints($services, $classById, $tagName, $container);
+            $services = PriorityTaggedServiceUtil::applyConstraints($services, $classesById, $tagName, $container);
         }
 
         $refs = [];

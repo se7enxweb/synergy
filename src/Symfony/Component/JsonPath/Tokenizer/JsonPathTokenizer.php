@@ -366,7 +366,7 @@ final class JsonPathTokenizer
         foreach (self::splitLogicalOperands($filterExpr) as $operand) {
             foreach ($comparisonOps as $op) {
                 if (str_contains($operand, $op)) {
-                    [$left, $right] = array_map('trim', explode($op, $operand, 2));
+                    [$left, $right] = \array_map('trim', explode($op, $operand, 2));
 
                     // check if either side contains non-singular queries
                     if (self::containsNonSingularRelativeComparisonQuery($left) || self::containsNonSingularRelativeComparisonQuery($right)) {
@@ -417,7 +417,7 @@ final class JsonPathTokenizer
         $filterExpr = ltrim($expr, '?');
         $filterExpr = trim($filterExpr);
 
-        if (preg_match('/(?<!["\'])\b(True|False|Null)\b(?!["\'])/', $filterExpr)) {
+        if (preg_match('/(?<!["\'.])\b(True|False|Null)\b(?!["\'])/u', $filterExpr)) {
             throw new InvalidJsonPathException('Incorrectly capitalized literal in filter expression.', $position);
         }
 

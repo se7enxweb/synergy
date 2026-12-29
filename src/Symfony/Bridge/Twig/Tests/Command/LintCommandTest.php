@@ -196,6 +196,50 @@ class LintCommandTest extends TestCase
         self::assertStringMatchesFormat('%A::error file=%s,line=1,col=0::Unexpected token "end of template" ("end of print statement" expected).%A', trim($tester->getDisplay()));
     }
 
+    public function testLintIncorrectFileWithGitlabFormat()
+    {
+        $filename = $this->createFile("{{ foo }}\n{{ bar");
+        $tester = $this->createCommandTester();
+        $tester->execute(['filename' => [$filename], '--format' => 'gitlab'], ['decorated' => false]);
+
+        self::assertSame(1, $tester->getStatusCode(), 'Returns 1 in case of error');
+
+        $report = json_decode($tester->getDisplay(), true, 512, \JSON_THROW_ON_ERROR);
+        self::assertCount(1, $report);
+        self::assertSame('twig-lint', $report[0]['check_name']);
+        self::assertSame('major', $report[0]['severity']);
+        self::assertSame('Unexpected token "end of template" ("end of print statement" expected).', $report[0]['description']);
+        self::assertSame($filename, $report[0]['location']['path']);
+        self::assertSame(2, $report[0]['location']['lines']['begin']);
+        self::assertNotEmpty($report[0]['fingerprint']);
+    }
+
+    public function testLintCorrectFileWithGitlabFormat()
+    {
+        $filename = $this->createFile('{{ foo }}');
+        $tester = $this->createCommandTester();
+        $tester->execute(['filename' => [$filename], '--format' => 'gitlab'], ['verbosity' => OutputInterface::VERBOSITY_VERBOSE, 'decorated' => false]);
+
+        self::assertSame(0, $tester->getStatusCode(), 'Returns 0 in case of success');
+        self::assertSame([], json_decode($tester->getDisplay(), true, 512, \JSON_THROW_ON_ERROR));
+    }
+
+    public function testLintFileWithReportedDeprecationWithGitlabFormat()
+    {
+        $filename = $this->createFile("{{ foo }}\n{{ foo|deprecated_filter }}");
+        $tester = $this->createCommandTester();
+        $tester->execute(['filename' => [$filename], '--format' => 'gitlab', '--show-deprecations' => true], ['decorated' => false]);
+
+        self::assertSame(1, $tester->getStatusCode(), 'Returns 1 in case of deprecation');
+
+        $report = json_decode($tester->getDisplay(), true, 512, \JSON_THROW_ON_ERROR);
+        self::assertCount(1, $report);
+        self::assertSame('major', $report[0]['severity']);
+        self::assertStringContainsString('Filter "deprecated_filter" is deprecated', $report[0]['description']);
+        self::assertSame($filename, $report[0]['location']['path']);
+        self::assertSame(2, $report[0]['location']['lines']['begin']);
+    }
+
     public function testLintAutodetectsGithubActionEnvironment()
     {
         $prev = getenv('GITHUB_ACTIONS');
@@ -224,18 +268,30 @@ class LintCommandTest extends TestCase
 
     public static function provideCompletionSuggestions(): iterable
     {
-        yield 'option' => [['--format', ''], ['txt', 'json', 'github']];
+        yield 'option' => [['--format', ''], ['txt', 'json', 'github', 'gitlab']];
     }
 
     #[RequiresMethod(CompletionSuggestions::class, 'suggestPaths')]
-    public function testCompleteFilenames()
+    #[DataProvider('provideFilenamePatterns')]
+    public function testCompleteFilenames(array $patterns, array $extensions)
     {
-        $command = $this->createCommand();
+        $command = $this->createCommand($patterns);
         $input = CompletionInput::fromTokens(['lint:twig'], 1);
         $input->bind($command->getDefinition());
         $command->complete($input, $suggestions = new CompletionSuggestions());
 
         $this->assertSame('paths', $suggestions->getPathSuggestion());
+        if (method_exists($suggestions, 'getPathExtensions')) {
+            $this->assertSame($extensions, $suggestions->getPathExtensions());
+        }
+    }
+
+    public static function provideFilenamePatterns(): iterable
+    {
+        yield 'twig templates' => [['*.twig'], ['twig']];
+        yield 'custom suffixes' => [['template' => '*.html.twig', '*.tpl'], ['html.twig', 'tpl']];
+        yield 'regular expression' => [['/^template[0-9]/'], []];
+        yield 'mixed patterns' => [['*.twig', 'index.*'], []];
     }
 
     private function createCommandTester(): CommandTester
@@ -243,13 +299,13 @@ class LintCommandTest extends TestCase
         return new CommandTester($this->createCommand());
     }
 
-    private function createCommand(): Command
+    private function createCommand(array $patterns = ['*.twig']): Command
     {
         $environment = new Environment(new FilesystemLoader(\dirname(__DIR__).'/Fixtures/templates/'));
         $options = ['deprecation_info' => new DeprecatedCallableInfo('foo/bar', '1.1')];
         $environment->addFilter(new TwigFilter('deprecated_filter', static fn ($v) => $v, $options));
 
-        $command = new LintCommand($environment);
+        $command = new LintCommand($environment, $patterns);
 
         $application = new Application();
         $application->addCommand($command);

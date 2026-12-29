@@ -40,6 +40,9 @@ final class EditorDocument
 
     private KillRing $killRing;
 
+    /** @var array{int, int}|null The column on screen that moves by rows aim at, and the width it was measured for; any other move or edit resets it */
+    private ?array $rowMove = null;
+
     // Undo/Redo
     /** @var array<int, array{lines: string[], cursor_line: int, cursor_col: int}> */
     private array $undoStack = [];
@@ -54,6 +57,8 @@ final class EditorDocument
     private int $pasteCount = 0;
     /** @var array<array{marker: string, content: string}> */
     private array $pasteMarkers = [];
+
+    private ?int $maxLength = null;
 
     public function __construct(?KillRing $killRing = null)
     {
@@ -82,11 +87,13 @@ final class EditorDocument
 
     public function setCursorLine(int $line): void
     {
+        $this->rowMove = null;
         $this->cursorLine = $line;
     }
 
     public function setCursorCol(int $col): void
     {
+        $this->rowMove = null;
         $this->cursorCol = $this->columnOnCurrentLine($col);
     }
 
@@ -110,6 +117,19 @@ final class EditorDocument
         return $this->expandPasteMarkers(implode("\n", $this->lines));
     }
 
+    public function getMaxLength(): ?int
+    {
+        return $this->maxLength;
+    }
+
+    /**
+     * Limits the number of characters (grapheme clusters) that insertions can bring the text to, see getText().
+     */
+    public function setMaxLength(?int $maxLength): void
+    {
+        $this->maxLength = $maxLength;
+    }
+
     // --- Character Jump Mode ---
 
     public function getJumpMode(): ?string
@@ -126,6 +146,7 @@ final class EditorDocument
 
     public function setText(string $text): bool
     {
+        $this->rowMove = null;
         $text = StringUtils::sanitizeUtf8($text);
         $text = str_replace(["\r\n", "\r"], "\n", $text);
         $text = StringUtils::stripControlBytes($text);
@@ -145,21 +166,29 @@ final class EditorDocument
         return $needsReset;
     }
 
-    public function insertText(string $text): void
+    public function insertText(string $text): bool
     {
-        $text = StringUtils::stripControlBytes(StringUtils::sanitizeUtf8($text));
+        $text = $this->fit(StringUtils::stripControlBytes(StringUtils::sanitizeUtf8($text)));
         if ('' === $text) {
-            return;
+            return false;
         }
 
+        $this->rowMove = null;
         $this->pushUndoSnapshot();
         $this->killRing->resetAction();
 
         $this->insertTextAtCursor($text);
+
+        return true;
     }
 
-    public function insertNewLine(): void
+    public function insertNewLine(): bool
     {
+        if ('' === $this->fit("\n")) {
+            return false;
+        }
+
+        $this->rowMove = null;
         $this->pushUndoSnapshot();
         $this->killRing->resetAction();
 
@@ -172,10 +201,13 @@ final class EditorDocument
 
         ++$this->cursorLine;
         $this->cursorCol = 0;
+
+        return true;
     }
 
     public function deleteCharBackward(): bool
     {
+        $this->rowMove = null;
         if (0 === $this->cursorCol && 0 === $this->cursorLine) {
             return false;
         }
@@ -204,6 +236,7 @@ final class EditorDocument
 
     public function deleteCharForward(): bool
     {
+        $this->rowMove = null;
         $currentLine = $this->lines[$this->cursorLine];
 
         if ($this->cursorCol >= \strlen($currentLine) && $this->cursorLine >= \count($this->lines) - 1) {
@@ -229,6 +262,7 @@ final class EditorDocument
 
     public function deleteLine(): bool
     {
+        $this->rowMove = null;
         if (1 === \count($this->lines) && '' === $this->lines[0]) {
             return false;
         }
@@ -252,6 +286,7 @@ final class EditorDocument
 
     public function deleteToLineEnd(): bool
     {
+        $this->rowMove = null;
         $line = $this->currentLine();
         if ('' === $deletedText = $line->deleteToEnd()) {
             return false;
@@ -266,6 +301,7 @@ final class EditorDocument
 
     public function deleteToLineStart(): bool
     {
+        $this->rowMove = null;
         $line = $this->currentLine();
         if ('' === $deletedText = $line->deleteToStart()) {
             return false;
@@ -280,6 +316,7 @@ final class EditorDocument
 
     public function deleteWordBackward(): bool
     {
+        $this->rowMove = null;
         if (0 === $this->cursorCol) {
             return $this->deleteCharBackward();
         }
@@ -296,6 +333,7 @@ final class EditorDocument
 
     public function deleteWordForward(): bool
     {
+        $this->rowMove = null;
         $currentLine = $this->lines[$this->cursorLine];
 
         if ($this->cursorCol >= \strlen($currentLine)) {
@@ -317,6 +355,7 @@ final class EditorDocument
     public function moveToLineStart(): bool
     {
         $this->killRing->resetAction();
+        $this->rowMove = null;
         if (0 !== $this->cursorCol) {
             $this->cursorCol = 0;
 
@@ -329,6 +368,7 @@ final class EditorDocument
     public function moveToLineEnd(): bool
     {
         $this->killRing->resetAction();
+        $this->rowMove = null;
         if ($this->cursorCol !== $lineLength = \strlen($this->lines[$this->cursorLine])) {
             $this->cursorCol = $lineLength;
 
@@ -349,7 +389,20 @@ final class EditorDocument
     }
 
     /**
-     * Move the cursor over the rows that the lines take once wrapped, and keep its column on screen.
+     * Move the cursor to the start or the end of its line, from the first or the last row, and keep the column that moves by rows aim at.
+     */
+    public function moveToLineEdgeByRows(bool $end): bool
+    {
+        if ($this->cursorCol === $col = $end ? \strlen($this->lines[$this->cursorLine]) : 0) {
+            return false;
+        }
+        $this->cursorCol = $col;
+
+        return true;
+    }
+
+    /**
+     * Move the cursor over the rows that the lines take once wrapped, and keep its column on screen, also over shorter rows.
      *
      * @param int $rows    Number of rows, negative to move up
      * @param int $columns Width the lines are wrapped to
@@ -363,7 +416,11 @@ final class EditorDocument
         while (isset($chunks[$row + 1]) && $this->cursorCol >= $chunks[$row]['end_index']) {
             ++$row;
         }
-        $column = AnsiUtils::visibleWidth(substr($chunks[$row]['text'], 0, $this->cursorCol - $chunks[$row]['start_index']));
+        if ($columns !== ($this->rowMove[1] ?? null)) {
+            $this->rowMove = [AnsiUtils::visibleWidth(substr($chunks[$row]['text'], 0, $this->cursorCol - $chunks[$row]['start_index'])), $columns];
+        }
+        // The row of the cursor can be shorter than this column: go back to it on the next row that reaches it
+        $column = $this->rowMove[0];
 
         $startRow = $row;
         $row += $rows;
@@ -409,6 +466,7 @@ final class EditorDocument
     public function moveCursorLeft(): bool
     {
         $this->killRing->resetAction();
+        $this->rowMove = null;
         $line = $this->currentLine();
         if ($line->moveCursorLeft()) {
             $this->cursorCol = $this->columnOutsidePasteMarkers($line->getCursor());
@@ -429,6 +487,7 @@ final class EditorDocument
     public function moveCursorRight(): bool
     {
         $this->killRing->resetAction();
+        $this->rowMove = null;
         $line = $this->currentLine();
         if ($line->moveCursorRight()) {
             $this->cursorCol = $this->columnOutsidePasteMarkers($line->getCursor());
@@ -448,6 +507,7 @@ final class EditorDocument
 
     public function moveWordBackwards(): bool
     {
+        $this->rowMove = null;
         $this->killRing->resetAction();
         $oldLine = $this->cursorLine;
         $oldCol = $this->cursorCol;
@@ -470,6 +530,7 @@ final class EditorDocument
 
     public function moveWordForwards(): bool
     {
+        $this->rowMove = null;
         $this->killRing->resetAction();
         $oldLine = $this->cursorLine;
         $oldCol = $this->cursorCol;
@@ -496,6 +557,7 @@ final class EditorDocument
      */
     public function jumpToChar(string $char, string $direction): bool
     {
+        $this->rowMove = null;
         $this->killRing->resetAction();
         $isForward = 'forward' === $direction;
         $lineCount = \count($this->lines);
@@ -540,6 +602,7 @@ final class EditorDocument
 
     public function undo(): bool
     {
+        $this->rowMove = null;
         if (!$this->undoStack) {
             return false;
         }
@@ -556,6 +619,7 @@ final class EditorDocument
 
     public function redo(): bool
     {
+        $this->rowMove = null;
         if (!$this->redoStack) {
             return false;
         }
@@ -575,7 +639,8 @@ final class EditorDocument
 
     public function yank(): bool
     {
-        if (null === $text = $this->killRing->peek()) {
+        $this->rowMove = null;
+        if ('' === $text = $this->fit($this->killRing->peek() ?? '')) {
             return false;
         }
 
@@ -598,11 +663,13 @@ final class EditorDocument
 
     public function yankPop(): bool
     {
+        $this->rowMove = null;
         if (!$this->killRing->canYankPop()) {
             return false;
         }
 
         $this->pushUndoSnapshot();
+        $lines = $this->lines;
         $this->deleteYankedText();
 
         $text = $this->killRing->rotate();
@@ -613,7 +680,7 @@ final class EditorDocument
         $startLine = $this->cursorLine;
         $startCol = $this->cursorCol;
 
-        $this->insertTextAtCursor($text);
+        $this->insertTextAtCursor($this->fit($text));
 
         $this->killRing->recordYank([
             'start_line' => $startLine,
@@ -621,6 +688,13 @@ final class EditorDocument
             'end_line' => $this->cursorLine,
             'end_col' => $this->cursorCol,
         ]);
+
+        if (null !== $this->maxLength && $lines === $this->lines) {
+            // Both texts were cut to the same characters: there is nothing to undo
+            $this->undoStackBytes -= self::snapshotBytes(array_pop($this->undoStack));
+
+            return false;
+        }
 
         return true;
     }
@@ -632,13 +706,14 @@ final class EditorDocument
      *
      * Large pastes (>10 lines) create a marker for efficient display.
      */
-    public function handlePaste(string $content): void
+    public function handlePaste(string $content): bool
     {
+        $this->rowMove = null;
         $content = str_replace(["\r\n", "\r"], "\n", StringUtils::decodeCtrlLetterKeys(StringUtils::sanitizeUtf8($content)));
-        $content = StringUtils::stripControlBytes($content);
+        $content = $this->fit(StringUtils::stripControlBytes($content));
 
         if ('' === $content) {
-            return;
+            return false;
         }
 
         $lines = explode("\n", $content);
@@ -649,9 +724,7 @@ final class EditorDocument
             $id = bin2hex(random_bytes(8));
             $marker = \sprintf('[paste #%d +%d lines <%s>]', $this->pasteCount, \count($lines), $id);
             $this->pasteMarkers[] = ['marker' => $marker, 'content' => $content];
-            $this->insertText($marker);
-
-            return;
+            $content = $marker;
         }
 
         // One paste is one edit: take a single snapshot and insert the whole
@@ -660,9 +733,28 @@ final class EditorDocument
         $this->killRing->resetAction();
 
         $this->insertTextAtCursor($content);
+
+        return true;
     }
 
     // --- Internal ---
+
+    /**
+     * Cuts a text to insert at the cursor to what the maximum length leaves room for.
+     */
+    private function fit(string $text): string
+    {
+        if (null === $this->maxLength || '' === $text) {
+            return $text;
+        }
+
+        $line = $this->lines[$this->cursorLine];
+        $before = implode("\n", [...\array_slice($this->lines, 0, $this->cursorLine), substr($line, 0, $this->cursorCol)]);
+        $after = implode("\n", [substr($line, $this->cursorCol), ...\array_slice($this->lines, $this->cursorLine + 1)]);
+
+        // A paste marker counts for its content, also when the text brings a copy of it
+        return StringUtils::cutToLength($this->expandPasteMarkers($text), $this->expandPasteMarkers($before), $this->expandPasteMarkers($after), $this->maxLength);
+    }
 
     private function insertTextAtCursor(string $text): void
     {

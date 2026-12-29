@@ -21,6 +21,7 @@ use Symfony\Component\Mailer\Bridge\Azure\Transport\AzureTransportFactory;
 use Symfony\Component\Mailer\Bridge\Brevo\Transport\BrevoTransportFactory;
 use Symfony\Component\Mailer\Bridge\Cloudflare\Transport\CloudflareTransportFactory;
 use Symfony\Component\Mailer\Bridge\Google\Transport\GmailTransportFactory;
+use Symfony\Component\Mailer\Bridge\Groundmail\Transport\GroundmailTransportFactory;
 use Symfony\Component\Mailer\Bridge\Infobip\Transport\InfobipTransportFactory;
 use Symfony\Component\Mailer\Bridge\Mailchimp\Transport\MandrillTransportFactory;
 use Symfony\Component\Mailer\Bridge\MailerSend\Transport\MailerSendTransportFactory;
@@ -30,6 +31,7 @@ use Symfony\Component\Mailer\Bridge\MailKite\Transport\MailKiteTransportFactory;
 use Symfony\Component\Mailer\Bridge\Mailomat\Transport\MailomatTransportFactory;
 use Symfony\Component\Mailer\Bridge\MailPace\Transport\MailPaceTransportFactory;
 use Symfony\Component\Mailer\Bridge\Mailtrap\Transport\MailtrapTransportFactory;
+use Symfony\Component\Mailer\Bridge\Mailway\Transport\MailwayTransportFactory;
 use Symfony\Component\Mailer\Bridge\MicrosoftGraph\Transport\MicrosoftGraphTransportFactory;
 use Symfony\Component\Mailer\Bridge\Postal\Transport\PostalTransportFactory;
 use Symfony\Component\Mailer\Bridge\Postmark\Transport\PostmarkTransportFactory;
@@ -37,6 +39,9 @@ use Symfony\Component\Mailer\Bridge\PufferPost\Transport\PufferPostTransportFact
 use Symfony\Component\Mailer\Bridge\Resend\Transport\ResendTransportFactory;
 use Symfony\Component\Mailer\Bridge\Scaleway\Transport\ScalewayTransportFactory;
 use Symfony\Component\Mailer\Bridge\Sendgrid\Transport\SendgridTransportFactory;
+use Symfony\Component\Mailer\Bridge\Sendly\Transport\SendlyTransportFactory;
+use Symfony\Component\Mailer\Bridge\Sendora\Transport\SendoraTransportFactory;
+use Symfony\Component\Mailer\Bridge\SendPulse\Transport\SendPulseTransportFactory;
 use Symfony\Component\Mailer\Bridge\Sweego\Transport\SweegoTransportFactory;
 use Symfony\Component\Mailer\Bridge\Teneo\Transport\TeneoTransportFactory;
 use Symfony\Component\Mailer\Bridge\TurboSmtp\Transport\TurboSmtpTransportFactory;
@@ -69,6 +74,7 @@ final class Transport
         BrevoTransportFactory::class,
         CloudflareTransportFactory::class,
         GmailTransportFactory::class,
+        GroundmailTransportFactory::class,
         InfobipTransportFactory::class,
         MailerSendTransportFactory::class,
         MailgunTransportFactory::class,
@@ -81,10 +87,14 @@ final class Transport
         PostmarkTransportFactory::class,
         PufferPostTransportFactory::class,
         MailtrapTransportFactory::class,
+        MailwayTransportFactory::class,
         MicrosoftGraphTransportFactory::class,
         ResendTransportFactory::class,
         ScalewayTransportFactory::class,
         SendgridTransportFactory::class,
+        SendlyTransportFactory::class,
+        SendoraTransportFactory::class,
+        SendPulseTransportFactory::class,
         SesTransportFactory::class,
         SweegoTransportFactory::class,
         TeneoTransportFactory::class,
@@ -176,7 +186,7 @@ final class Transport
                         }
                     }
 
-                    parse_str(substr($dsn, $offset + 1), $query);
+                    parse_str(substr($dsn, $offset + 1, strcspn($dsn, ' )', $offset + 1)), $query);
                     if ($period = $query['retry_period'] ?? 0) {
                         return [new $class($args, (int) $period), $offset + \strlen('retry_period='.$period) + 1];
                     }
@@ -197,7 +207,7 @@ final class Transport
         }
     }
 
-    public function fromDsnObject(Dsn $dsn): TransportInterface
+    public function fromDsnObject(#[\SensitiveParameter] Dsn $dsn): TransportInterface
     {
         foreach ($this->factories as $factory) {
             if ($factory->supports($dsn)) {

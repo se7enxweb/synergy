@@ -81,6 +81,7 @@ final class PhpAstExtractorTest extends TestCase
                 'translatable-short '.$expectedNowdoc => 'prefixtranslatable-short '.$expectedNowdoc,
                 'translatable-short concatenated message with heredoc and nowdoc' => 'prefixtranslatable-short concatenated message with heredoc and nowdoc',
                 'translatable-short default domain' => 'prefixtranslatable-short default domain',
+                'translatable-short named-argument' => 'prefixtranslatable-short named-argument',
                 'translatable-short-fqn single-quoted key' => 'prefixtranslatable-short-fqn single-quoted key',
                 'translatable-short-fqn double-quoted key' => 'prefixtranslatable-short-fqn double-quoted key',
                 'translatable-short-fqn heredoc key' => 'prefixtranslatable-short-fqn heredoc key',
@@ -103,6 +104,8 @@ final class PhpAstExtractorTest extends TestCase
                 $expectedNowdoc => 'prefix'.$expectedNowdoc,
                 'concatenated message with heredoc and nowdoc' => 'prefixconcatenated message with heredoc and nowdoc',
                 'default domain' => 'prefixdefault domain',
+                '0' => 'prefix0',
+                'nullsafe-method-call' => 'prefixnullsafe-method-call',
                 'mix-named-arguments' => 'prefixmix-named-arguments',
                 'mix-named-arguments-locale' => 'prefixmix-named-arguments-locale',
                 'mix-named-arguments-without-domain' => 'prefixmix-named-arguments-without-domain',
@@ -150,6 +153,7 @@ final class PhpAstExtractorTest extends TestCase
                 'switch-default' => 'prefixswitch-default',
                 'variable-reused-first' => 'prefixvariable-reused-first',
                 'variable-reused-second' => 'prefixvariable-reused-second',
+                'ternary-with-empty-else' => 'prefixternary-with-empty-else',
             ],
             'not_messages' => [
                 'translatable other-domain-test-no-params-short-array' => 'prefixtranslatable other-domain-test-no-params-short-array',
@@ -167,6 +171,7 @@ final class PhpAstExtractorTest extends TestCase
                 'translatable-short other-domain-test-params-short-array' => 'prefixtranslatable-short other-domain-test-params-short-array',
                 'translatable-short other-domain-test-params-long-array' => 'prefixtranslatable-short other-domain-test-params-long-array',
                 'translatable-short typecast' => 'prefixtranslatable-short typecast',
+                'translatable-short disordered-named-arguments' => 'prefixtranslatable-short disordered-named-arguments',
                 'translatable-short-fqn other-domain-test-no-params-short-array' => 'prefixtranslatable-short-fqn other-domain-test-no-params-short-array',
                 'translatable-short-fqn other-domain-test-no-params-long-array' => 'prefixtranslatable-short-fqn other-domain-test-no-params-long-array',
                 'translatable-short-fqn other-domain-test-params-short-array' => 'prefixtranslatable-short-fqn other-domain-test-params-short-array',
@@ -177,6 +182,7 @@ final class PhpAstExtractorTest extends TestCase
                 'other-domain-test-params-short-array' => 'prefixother-domain-test-params-short-array',
                 'other-domain-test-params-long-array' => 'prefixother-domain-test-params-long-array',
                 'typecast' => 'prefixtypecast',
+                'nullsafe-method-call-with-named-arguments' => 'prefixnullsafe-method-call-with-named-arguments',
                 'ordered-named-arguments-in-trans-method' => 'prefixordered-named-arguments-in-trans-method',
                 'disordered-named-arguments-in-trans-method' => 'prefixdisordered-named-arguments-in-trans-method',
                 'variable-assignation-inlined-in-trans-method-call1' => 'prefixvariable-assignation-inlined-in-trans-method-call1',
@@ -239,10 +245,10 @@ final class PhpAstExtractorTest extends TestCase
         $filename = str_replace(\DIRECTORY_SEPARATOR, '/', __DIR__).'/../Fixtures/extractor-ast/translation.html.php';
         $this->assertEquals(['sources' => [$filename.':2']], $catalogue->getMetadata('single-quoted key'));
         $this->assertEquals(['sources' => [$filename.':37']], $catalogue->getMetadata('other-domain-test-no-params-short-array', 'not_messages'));
-        $this->assertEquals(['sources' => [$filename.':77']], $catalogue->getMetadata('ternary-duplicate'));
-        $this->assertEquals(['sources' => [$filename.':80']], $catalogue->getMetadata('concat-dup'));
-        $this->assertEquals(['sources' => [$filename.':91']], $catalogue->getMetadata('match-variable-draft'));
-        $this->assertEquals(['sources' => [$filename.':173']], $catalogue->getMetadata('variable-reused-first'));
+        $this->assertEquals(['sources' => [$filename.':79']], $catalogue->getMetadata('ternary-duplicate'));
+        $this->assertEquals(['sources' => [$filename.':82']], $catalogue->getMetadata('concat-dup'));
+        $this->assertEquals(['sources' => [$filename.':93']], $catalogue->getMetadata('match-variable-draft'));
+        $this->assertEquals(['sources' => [$filename.':175']], $catalogue->getMetadata('variable-reused-first'));
     }
 
     public function testExtractionFromIndentedHeredocNowdoc()

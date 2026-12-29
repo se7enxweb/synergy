@@ -37,7 +37,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 #[AsCommand(name: '|_complete', description: 'Internal command to provide shell completion suggestions')]
 final class CompleteCommand extends Command
 {
-    public const COMPLETION_API_VERSION = '2';
+    public const COMPLETION_API_VERSION = '3';
 
     private const MINIMUM_COMPLETION_API_VERSION = '1';
 
@@ -233,7 +233,7 @@ final class CompleteCommand extends Command
                 $this->log('  <comment>'.ucfirst($paths).'</> are completed by the shell');
             }
             if ($options = $suggestions->getOptionSuggestions()) {
-                $this->log('  --'.implode(' --', array_map(static fn ($o) => $o->getName(), $options)));
+                $this->log('  --'.implode(' --', \array_map(static fn ($o) => $o->getName(), $options)));
             } elseif ($values = $suggestions->getValueSuggestions()) {
                 $this->log('  '.implode(' ', $values));
             } elseif (!$paths) {
@@ -241,7 +241,9 @@ final class CompleteCommand extends Command
             }
 
             if ($paths) {
-                $output->writeln(':'.$paths);
+                // Version 2 scripts can still complete paths without filtering by extension.
+                $extensions = $suggestions->getPathExtensions();
+                $output->writeln($extensions && version_compare($version, '3', '>=') ? ':files:'.implode('|', $extensions) : ':'.$paths);
             }
             $completionOutput->write($suggestions, $output);
         } catch (\Throwable $e) {
@@ -349,6 +351,10 @@ final class CompleteCommand extends Command
                 $prefixLength = \strlen($path) + 1;
                 $segments = [];
                 foreach ($getDescendants($path) as $name) {
+                    if ($application->get($name)->isHidden()) {
+                        continue;
+                    }
+
                     $segments[explode(':', substr($name, $prefixLength))[0]] = true;
                 }
                 foreach (array_keys($segments) as $segment) {

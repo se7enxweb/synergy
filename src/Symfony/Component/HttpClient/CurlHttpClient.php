@@ -17,6 +17,7 @@ use Symfony\Component\HttpClient\Exception\InvalidArgumentException;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\Internal\CurlClientState;
 use Symfony\Component\HttpClient\Internal\PushedResponse;
+use Symfony\Component\HttpClient\Internal\UrlRedactor;
 use Symfony\Component\HttpClient\Response\CurlResponse;
 use Symfony\Component\HttpClient\Response\ResponseStream;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -284,7 +285,17 @@ final class CurlHttpClient implements HttpClientInterface, LoggerAwareInterface,
 
             if (\is_resource($body)) {
                 // Not CURLOPT_READDATA: curl would then read streams such as php://temp through a FILE* that PHP creates once and that ignores later rewinds
-                $curlopts[\CURLOPT_READFUNCTION] = static fn ($ch, $fd, $length) => false !== ($data = fread($body, $length)) ? $data : '';
+                $multi = $this->multi;
+                $curlopts[\CURLOPT_READFUNCTION] = static function ($ch, $fd, $length) use ($body, $multi) {
+                    if (false !== $data = fread($body, $length)) {
+                        return $data;
+                    }
+
+                    $multi->handlesActivity[(int) $ch][] = null;
+                    $multi->handlesActivity[(int) $ch][] = new TransportException('Failed to read the request body stream.');
+
+                    return 0x10000000; // CURL_READFUNC_ABORT: throwing would make curl end the body, and the server would get a complete request
+                };
 
                 if (\defined('CURLOPT_SEEKFUNCTION') && stream_get_meta_data($body)['seekable']) {
                     $start = ftell($body);
@@ -358,14 +369,14 @@ final class CurlHttpClient implements HttpClientInterface, LoggerAwareInterface,
             unset($this->multi->pushedResponses[$url]);
 
             if (self::acceptPushForRequest($method, $options, $pushedResponse)) {
-                $this->logger?->debug(\sprintf('Accepting pushed response: "%s %s"', $method, $url));
+                $this->logger?->debug(\sprintf('Accepting pushed response: "%s %s"', $method, UrlRedactor::redact($url)));
 
                 // Reinitialize the pushed response with request's options
                 $ch = $pushedResponse->handle;
                 $pushedResponse = $pushedResponse->response;
                 $pushedResponse->__construct($this->multi, $url, $options, $this->logger);
             } else {
-                $this->logger?->debug(\sprintf('Rejecting pushed response: "%s"', $url));
+                $this->logger?->debug(\sprintf('Rejecting pushed response: "%s"', UrlRedactor::redact($url)));
                 $pushedResponse = null;
             }
         }
@@ -375,7 +386,7 @@ final class CurlHttpClient implements HttpClientInterface, LoggerAwareInterface,
             // at the end of the request, and libcurl cannot free a share that a handle still uses.
             $share = ($options['extra']['use_persistent_connections'] ?? false) ? $this->multi->persistentShare : $this->multi->share;
             $ch = curl_init();
-            $this->logger?->info(\sprintf('Request: "%s %s"', $method, $url));
+            $this->logger?->info(\sprintf('Request: "%s %s"', $method, UrlRedactor::redact($url)));
             $curlopts += [\CURLOPT_SHARE => $share];
         }
 

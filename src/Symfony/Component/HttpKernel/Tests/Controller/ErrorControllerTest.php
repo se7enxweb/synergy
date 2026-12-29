@@ -24,7 +24,7 @@ use Symfony\Component\HttpKernel\HttpKernelInterface;
 class ErrorControllerTest extends TestCase
 {
     #[DataProvider('getInvokeControllerDataProvider')]
-    public function testInvokeController(Request $request, \Exception $exception, int $statusCode, string $content)
+    public function testInvokeController(\Exception $exception, int $statusCode, string $content)
     {
         $kernel = $this->createStub(HttpKernelInterface::class);
         $errorRenderer = new HtmlErrorRenderer();
@@ -38,27 +38,30 @@ class ErrorControllerTest extends TestCase
     public static function getInvokeControllerDataProvider()
     {
         yield 'default status code and HTML format' => [
-            new Request(),
             new \Exception(),
             500,
             'The server returned a "500 Internal Server Error".',
         ];
 
         yield 'custom status code' => [
-            new Request(),
             new NotFoundHttpException('Page not found.'),
             404,
             'The server returned a "404 Not Found".',
         ];
 
-        $request = new Request();
-        $request->attributes->set('_format', 'unknown');
-        yield 'default HTML format for unknown formats' => [
-            $request,
+        yield 'method not allowed' => [
             new HttpException(405, 'Invalid request.'),
             405,
             'The server returned a "405 Method Not Allowed".',
         ];
+    }
+
+    public function testResponseIncludesExceptionHeaders()
+    {
+        $controller = new ErrorController($this->createStub(HttpKernelInterface::class), null, new HtmlErrorRenderer());
+        $response = $controller(new HttpException(405, '', null, ['Allow' => 'GET, POST']));
+
+        $this->assertSame('GET, POST', $response->headers->get('Allow'));
     }
 
     public function testPreviewController()

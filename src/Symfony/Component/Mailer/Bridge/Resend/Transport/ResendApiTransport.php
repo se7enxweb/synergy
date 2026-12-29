@@ -123,11 +123,11 @@ final class ResendApiTransport extends AbstractApiTransport implements RemoteTem
         if ($emails = $email->getBcc()) {
             $payload['bcc'] = $this->formatAddresses($emails);
         }
-        if ($email->getTextBody()) {
-            $payload['text'] = $email->getTextBody();
+        if (null !== ($text = $email->getTextBody()) && '' !== $text) {
+            $payload['text'] = $text;
         }
-        if ($email->getHtmlBody()) {
-            $payload['html'] = $email->getHtmlBody();
+        if (null !== ($html = $email->getHtmlBody()) && '' !== $html) {
+            $payload['html'] = $html;
         }
         if ($headersAndTags = $this->prepareHeadersAndTags($email->getHeaders())) {
             $payload = array_merge($payload, $headersAndTags);
@@ -140,10 +140,20 @@ final class ResendApiTransport extends AbstractApiTransport implements RemoteTem
     {
         $attachments = [];
         foreach ($email->getAttachments() as $attachment) {
-            $attachments[] = [
-                'filename' => $attachment->getPreparedHeaders()->getHeaderParameter('Content-Disposition', 'filename'),
+            $headers = $attachment->getPreparedHeaders();
+            $filename = $headers->getHeaderParameter('Content-Disposition', 'filename');
+
+            $att = [
+                'filename' => $filename,
                 'content' => str_replace("\r\n", '', $attachment->bodyToString()),
             ];
+
+            if ('inline' === $headers->getHeaderBody('Content-Disposition')) {
+                // Resend requires content ids to be shorter than 128 characters
+                $att['content_id'] = !$attachment->hasContentId() && preg_match('/^(?!.{128})[\w-]+([.@][\w-]+)*$/D', $filename) ? $filename : $attachment->getContentId();
+            }
+
+            $attachments[] = $att;
         }
 
         return $attachments;

@@ -197,12 +197,9 @@ class DateTimeNormalizerTest extends TestCase
             20231220,
         ];
 
-        yield [
-            \DateTimeImmutable::createFromTimestamp(1703071202),
-            'Y',
-            'int',
-            2023,
-        ];
+        yield [new \DateTimeImmutable('@-1'), 'U', 'int', -1];
+        yield [new \DateTimeImmutable('@0'), 'U', 'int', 0];
+        yield [new \DateTimeImmutable('@1'), 'U', 'int', 1];
 
         yield [
             new \DateTimeImmutable('@-0.123456'),
@@ -255,7 +252,6 @@ class DateTimeNormalizerTest extends TestCase
         $this->assertEquals(new \DateTimeImmutable('2016/01/01', new \DateTimeZone('UTC')), $this->normalizer->denormalize('2016-01-01T00:00:00+00:00', \DateTimeInterface::class));
         $this->assertEquals(new \DateTimeImmutable('2016/01/01', new \DateTimeZone('UTC')), $this->normalizer->denormalize('2016-01-01T00:00:00+00:00', \DateTimeImmutable::class));
         $this->assertEquals(new \DateTime('2016/01/01', new \DateTimeZone('UTC')), $this->normalizer->denormalize('2016-01-01T00:00:00+00:00', \DateTime::class));
-        $this->assertEquals(new DateTimeImmutableChild('2016/01/01', new \DateTimeZone('UTC')), $this->normalizer->denormalize('2016-01-01T00:00:00+00:00', DateTimeImmutableChild::class));
         $this->assertEquals(new DateTimeImmutableChild('2016/01/01', new \DateTimeZone('UTC')), $this->normalizer->denormalize('2016-01-01T00:00:00+00:00', DateTimeImmutableChild::class));
         $this->assertEquals(new DateTimeChild('2016/01/01', new \DateTimeZone('UTC')), $this->normalizer->denormalize('2016-01-01T00:00:00+00:00', DateTimeChild::class));
         $this->assertEquals(new \DateTimeImmutable('2023-05-06T17:35:34.000000+0000', new \DateTimeZone('UTC')), $this->normalizer->denormalize(1683394534, \DateTimeImmutable::class, null, [DateTimeNormalizer::FORMAT_KEY => 'U']));
@@ -517,6 +513,80 @@ class DateTimeNormalizerTest extends TestCase
         $this->assertSame('2020-01-01', $denormalizedDate->format('Y-m-d'));
     }
 
+    public function testDenormalizeDateTimeStringNotInDefaultFormatWithClassThrowingOnFormatMismatch()
+    {
+        $denormalizedDate = $this->normalizer->denormalize('2026-03-29T01:30:00.123Z', ThrowingDateTimeImmutable::class, null, [DateTimeNormalizer::FORMAT_KEY => null]);
+
+        $this->assertInstanceOf(ThrowingDateTimeImmutable::class, $denormalizedDate);
+        $this->assertSame('2026-03-29T01:30:00.123+00:00', $denormalizedDate->format(\DateTimeInterface::RFC3339_EXTENDED));
+    }
+
+    public function testDenormalizeFormatMismatchWithClassThrowingOnFormatMismatchThrowsException()
+    {
+        $this->expectException(NotNormalizableValueException::class);
+        $this->normalizer->denormalize('2016-01-01T00:00:00+00:00', ThrowingDateTimeImmutable::class, null, [DateTimeNormalizer::FORMAT_KEY => 'Y-m-d|']);
+    }
+
+    #[DataProvider('denormalizeNonexistentDateProvider')]
+    public function testDenormalizeNonexistentDateThrowsException(string $data, array $defaultContext, array $context)
+    {
+        $this->expectException(NotNormalizableValueException::class);
+
+        (new DateTimeNormalizer($defaultContext))->denormalize($data, \DateTimeImmutable::class, null, $context);
+    }
+
+    public static function denormalizeNonexistentDateProvider(): iterable
+    {
+        yield 'february 30th with the default format' => ['2020-02-30T10:00:00+00:00', [], []];
+        yield 'february 29th of a common year with the default format' => ['2021-02-29T10:00:00+00:00', [], []];
+        yield 'april 31st with a format in the context' => ['2020-04-31', [], [DateTimeNormalizer::FORMAT_KEY => 'Y-m-d|']];
+        yield 'april 31st with a format in the default context' => ['31/04/2020', [DateTimeNormalizer::FORMAT_KEY => 'd/m/Y|'], []];
+        yield 'february 30th with a default format that the constructor reads as another date' => ['30-02-20', [DateTimeNormalizer::FORMAT_KEY => 'd-m-y'], []];
+        yield 'february 31st falling back to the constructor' => ['2020-02-31', [], []];
+        yield 'february 31st falling back to the constructor after a default format mismatch' => ['2020-02-31', [DateTimeNormalizer::FORMAT_KEY => 'd/m/Y'], []];
+    }
+
+    public function testDenormalizeNonexistentDateWithClassParsingAnotherDateInConstructorThrowsException()
+    {
+        $this->expectException(NotNormalizableValueException::class);
+        $this->expectExceptionMessage('The parsed date was invalid');
+
+        $this->normalizer->denormalize('2020-02-30', ReparsingDateTimeImmutable::class);
+    }
+
+    public function testDenormalizeNonexistentDateMessageContainsTheWarning()
+    {
+        $this->expectException(NotNormalizableValueException::class);
+        $this->expectExceptionMessage('The parsed date was invalid');
+
+        $this->normalizer->denormalize('2020-04-31', \DateTimeImmutable::class, null, [DateTimeNormalizer::FORMAT_KEY => 'Y-m-d|']);
+    }
+
+    public function testDenormalizeTrailingDataWithThePlusModifierIsAccepted()
+    {
+        $this->assertSame('2020-01-01', $this->normalizer->denormalize('2020-01-01 trailing', \DateTimeImmutable::class, null, [DateTimeNormalizer::FORMAT_KEY => 'Y-m-d+'])->format('Y-m-d'));
+        $this->assertSame('2020-01-01', (new DateTimeNormalizer([DateTimeNormalizer::FORMAT_KEY => 'Y-m-d+']))->denormalize('2020-01-01 trailing', \DateTime::class)->format('Y-m-d'));
+    }
+
+    public function testDenormalizeLeapSecondAndEndOfDayAreAccepted()
+    {
+        $this->assertSame('2017-01-01T00:00:00+00:00', $this->normalizer->denormalize('2016-12-31T23:59:60+00:00', \DateTimeImmutable::class)->format(\DateTimeInterface::RFC3339));
+        $this->assertSame('2020-01-02T00:00:00+00:00', $this->normalizer->denormalize('2020-01-01T24:00:00+00:00', \DateTimeImmutable::class)->format(\DateTimeInterface::RFC3339));
+    }
+
+    public function testDenormalizeLastDayOfMonthIsAccepted()
+    {
+        $this->assertSame('2020-02-29', $this->normalizer->denormalize('2020-02-29T10:00:00+00:00', \DateTimeImmutable::class)->format('Y-m-d'));
+        $this->assertSame('2020-04-30', $this->normalizer->denormalize('2020-04-30', \DateTimeImmutable::class, null, [DateTimeNormalizer::FORMAT_KEY => 'Y-m-d|'])->format('Y-m-d'));
+        $this->assertSame('2020-02-29', $this->normalizer->denormalize('2020-02-29', \DateTimeImmutable::class, null, [DateTimeNormalizer::FORMAT_KEY => null])->format('Y-m-d'));
+    }
+
+    public function testDenormalizeOrdinalDateIsAccepted()
+    {
+        $this->assertSame('2020-02-29', $this->normalizer->denormalize('2020-060', \DateTimeImmutable::class, null, [DateTimeNormalizer::FORMAT_KEY => null])->format('Y-m-d'));
+        $this->assertSame('2021-12-31', $this->normalizer->denormalize('2021365', \DateTimeImmutable::class, null, [DateTimeNormalizer::FORMAT_KEY => null])->format('Y-m-d'));
+    }
+
     public function testDenormalizeFormatMismatchThrowsException()
     {
         $this->expectException(UnexpectedValueException::class);
@@ -542,4 +612,21 @@ class DateTimeChild extends \DateTime
 
 class DateTimeImmutableChild extends \DateTimeImmutable
 {
+}
+
+class ThrowingDateTimeImmutable extends \DateTimeImmutable
+{
+    public static function createFromFormat(string $format, string $datetime, ?\DateTimeZone $timezone = null): static
+    {
+        return parent::createFromFormat($format, $datetime, $timezone) ?: throw new \InvalidArgumentException('Invalid date.');
+    }
+}
+
+class ReparsingDateTimeImmutable extends \DateTimeImmutable
+{
+    public function __construct(string $datetime = 'now', ?\DateTimeZone $timezone = null)
+    {
+        parent::__construct($datetime, $timezone);
+        parent::__construct($this->format('Y-m-d H:i:s.u e'));
+    }
 }

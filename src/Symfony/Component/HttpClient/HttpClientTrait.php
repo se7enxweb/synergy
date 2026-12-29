@@ -15,6 +15,7 @@ use Symfony\Component\HttpClient\Exception\InvalidArgumentException;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\Internal\ArrayBodyCaster;
 use Symfony\Component\HttpClient\Internal\Dechunker;
+use Symfony\Component\HttpClient\Internal\UrlRedactor;
 use Symfony\Component\HttpClient\Response\StreamableInterface;
 use Symfony\Component\HttpClient\Response\StreamWrapper;
 use Symfony\Component\Mime\MimeTypes;
@@ -57,7 +58,7 @@ trait HttpClientTrait
             }
         }
 
-        $options = self::mergeDefaultOptions($options, $defaultOptions, $allowExtraOptions);
+        $options = self::mergeDefaultOptions($options, $defaultOptions, $allowExtraOptions, $defaultCredentials);
 
         $buffer = $options['buffer'] ?? true;
 
@@ -162,6 +163,10 @@ trait HttpClientTrait
         }
 
         if (null !== $url) {
+            if ($options['normalized_headers']['authorization'] ?? false) {
+                unset($defaultCredentials['auth_basic'], $defaultCredentials['auth_bearer']);
+            }
+
             // Merge auth with headers
             if (($options['auth_basic'] ?? false) && !($options['normalized_headers']['authorization'] ?? false)) {
                 $options['normalized_headers']['authorization'] = ['Authorization: Basic '.base64_encode($options['auth_basic'])];
@@ -192,6 +197,10 @@ trait HttpClientTrait
 
                 $url['authority'] = '//'.substr($url['authority'], 1 + $i);
             }
+
+            if ($defaultCredentials) {
+                self::checkDefaultCredentials($defaultCredentials, $url, $defaultOptions['base_uri'] ?? null);
+            }
         }
 
         // Finalize normalization of options
@@ -208,9 +217,11 @@ trait HttpClientTrait
     }
 
     /**
+     * @param-out array<string, mixed> $defaultCredentials Set to the credentials that the options get from the default options, indexed by name
+     *
      * @throws InvalidArgumentException When an invalid option is found
      */
-    private static function mergeDefaultOptions(array $options, array $defaultOptions, bool $allowExtraOptions = false): array
+    private static function mergeDefaultOptions(array $options, array $defaultOptions, bool $allowExtraOptions = false, ?array &$defaultCredentials = null): array
     {
         // Headers removed before a decorator forwarded the options must not get their default value back
         $options['normalized_headers'] = self::normalizeHeaders($options['headers'] ?? []) + array_filter($options['normalized_headers'] ?? [], static fn ($h) => [] === $h);
@@ -221,8 +232,12 @@ trait HttpClientTrait
             $options += ['auth_basic' => null, 'auth_bearer' => null, 'auth_ntlm' => null];
         }
 
+        $defaultCredentials = [];
+
         if ($defaultOptions['headers'] ?? false) {
-            $options['normalized_headers'] += self::normalizeHeaders($defaultOptions['headers']);
+            $defaultHeaders = self::normalizeHeaders($defaultOptions['headers']);
+            $defaultCredentials = array_diff_key(array_filter(array_intersect_key($defaultHeaders, ['authorization' => true, 'cookie' => true])), $options['normalized_headers']);
+            $options['normalized_headers'] += $defaultHeaders;
         }
 
         $options['headers'] = array_merge(...array_values($options['normalized_headers']) ?: [[]]);
@@ -255,9 +270,10 @@ trait HttpClientTrait
 
         if (isset($options['extra']['on_default_trace_content'], $defaultOptions['extra']['trace_content']) && !isset($options['extra']['trace_content'])) {
             // Set by TraceableHttpClient, to apply the "trace_content" option that the client it decorates sets by default
-            $options['extra']['on_default_trace_content']((bool) $defaultOptions['extra']['trace_content']);
+            $options['extra']['on_default_trace_content']($defaultOptions['extra']['trace_content']);
         }
 
+        $defaultCredentials += array_diff_key(array_filter(array_intersect_key($defaultOptions, ['auth_basic' => true, 'auth_bearer' => true, 'auth_ntlm' => true])), $options);
         $options += $defaultOptions;
 
         if (isset(self::$emptyDefaults)) {
@@ -452,8 +468,10 @@ trait HttpClientTrait
 
                 if (($headers = $m['wrapper_data'] ?? []) instanceof StreamWrapper) {
                     $headers = $headers->getResponse()->getInfo('response_headers');
-                } elseif (0 < $h = fstat($v)['size'] ?? 0) {
-                    $length = $h;
+                } elseif (0 < ($h = fstat($v)['size'] ?? 0) && false !== $offset = ftell($v)) {
+                    if (0 >= $length = $h - $offset) {
+                        throw new TransportException(\sprintf('Uploaded stream ended for body part "%s".', $k));
+                    }
                 }
 
                 // Only the headers of the last response describe the stream when redirects were followed
@@ -1050,6 +1068,29 @@ trait HttpClientTrait
      */
     private static function quoteUrlForMessage(string $url, string $prefix = ' '): string
     {
-        return str_contains($url, '@') ? '' : $prefix.'"'.$url.'"';
+        return str_contains($url, '@') ? '' : $prefix.'"'.UrlRedactor::redact($url).'"';
+    }
+
+    /**
+     * @param array<string, mixed> $credentials The credentials that a request gets from the default options, indexed by name
+     */
+    private static function checkDefaultCredentials(array $credentials, array $url, mixed $defaultBaseUri): void
+    {
+        $getOrigin = static fn (array $url): ?string => isset($url['scheme'], $url['authority']) ? $url['scheme'].preg_replace('{^//.*@}', '//', $url['authority']) : null;
+
+        $origin = $getOrigin($url);
+        $baseOrigin = \is_string($defaultBaseUri) ? $getOrigin(self::parseUrl($defaultBaseUri)) : null;
+
+        if ($origin === $baseOrigin) {
+            return;
+        }
+
+        $names = array_map(static fn (string $name): string => match ($name) {
+            'authorization' => '"Authorization" header',
+            'cookie' => '"Cookie" header',
+            default => '"'.$name.'"',
+        }, array_keys($credentials));
+
+        trigger_deprecation('symfony/http-client', '8.3', 'Sending credentials from the default options (%s) to "%s" %s. They won\'t be sent in 9.0: set "base_uri" to the origin they belong to (absolute URLs keep working), pass them as options of the request, or use "%s::forBaseUris()".', implode(', ', $names), $origin, null === $baseOrigin ? 'without a default "base_uri" option is deprecated' : \sprintf('is deprecated, as it\'s not the origin of the default "base_uri" option ("%s")', $baseOrigin), ScopingHttpClient::class);
     }
 }

@@ -12,9 +12,11 @@
 namespace Symfony\Component\HttpFoundation\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\File\File;
 use Symfony\Component\HttpFoundation\File\Stream;
+use Symfony\Component\HttpFoundation\HeaderUtils;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 use Symfony\Component\HttpFoundation\Tests\File\FakeFile;
@@ -287,6 +289,44 @@ class BinaryFileResponseTest extends ResponseTestCase
         $this->assertNull($response->headers->get('Content-Range'));
     }
 
+    public function testStalledFileDoesNotCauseAnInfiniteLoop()
+    {
+        $file = new class extends \SplTempFileObject {
+            public int $reads = 0;
+
+            public function fread(int $length): string|false
+            {
+                if (++$this->reads > 1) {
+                    throw new \LogicException('Retried a stalled read.');
+                }
+
+                return '';
+            }
+        };
+        $file->fwrite('content');
+
+        (new BinaryFileResponse($file))->sendContent();
+
+        $this->assertSame(1, $file->reads);
+    }
+
+    public function testRangeOfAFileThatCannotSeek()
+    {
+        $file = new class extends \SplTempFileObject {
+            public function fseek(int $offset, int $whence = \SEEK_SET): int
+            {
+                return -1;
+            }
+        };
+        $file->fwrite('abcdef');
+        $response = (new BinaryFileResponse($file))->setChunkSize(2);
+        $response->prepare(Request::create('/', 'GET', [], [], [], ['HTTP_RANGE' => 'bytes=3-4']));
+        $this->assertSame(206, $response->getStatusCode());
+
+        $this->expectOutputString('de');
+        $response->sendContent();
+    }
+
     public function testUnpreparedResponseSendsFullFile()
     {
         $response = new BinaryFileResponse(__DIR__.'/File/Fixtures/test.gif', 200);
@@ -473,6 +513,34 @@ class BinaryFileResponseTest extends ResponseTestCase
         $this->assertEquals($virtual, $header);
     }
 
+    #[TestWith(['X-Sendfile', false])]
+    #[TestWith(['X-Accel-Redirect', false])]
+    #[TestWith(['X-Accel-Redirect', true, '/not-the-directory/=/files/'])]
+    public function testDeleteFileAfterSendIsIgnoredWithXSendfile(string $type, bool $deleted, ?string $mapping = null)
+    {
+        $path = tempnam(sys_get_temp_dir(), 'sf_http-foundation_');
+        file_put_contents($path, 'foo');
+
+        $request = Request::create('/');
+        $request->headers->set('X-Sendfile-Type', $type);
+        $request->headers->set('X-Accel-Mapping', $mapping ?? HeaderUtils::quote(\dirname(realpath($path))).'=/files');
+
+        try {
+            BinaryFileResponse::trustXSendfileTypeHeader();
+            $response = new BinaryFileResponse($path, 200, ['Content-Type' => 'application/octet-stream']);
+            $response->deleteFileAfterSend();
+            $response->prepare($request);
+
+            $this->expectOutputString($deleted ? 'foo' : '');
+            $response->sendContent();
+
+            $this->assertSame(!$deleted, $response->headers->has($type));
+            $this->assertSame(!$deleted, is_file($path));
+        } finally {
+            @unlink($path);
+        }
+    }
+
     public function testDeleteFileAfterSend()
     {
         $request = Request::create('/');
@@ -621,6 +689,40 @@ class BinaryFileResponseTest extends ResponseTestCase
         if (file_exists($path)) {
             @unlink($path);
         }
+    }
+
+    public function testTemporaryFileIsSentEvenWhenXSendfileIsEnabled()
+    {
+        $file = new \SplTempFileObject();
+        $file->fwrite('report');
+        $request = new Request();
+        $request->headers->set('X-Sendfile-Type', 'X-Sendfile');
+        BinaryFileResponse::trustXSendfileTypeHeader();
+
+        $response = new BinaryFileResponse($file);
+        $response->prepare($request);
+
+        $this->assertFalse($response->headers->has('X-Sendfile'));
+        $this->expectOutputString('report');
+        $response->sendContent();
+    }
+
+    public function testTemporaryFileEtagChangesWithTheContent()
+    {
+        $file = new \SplTempFileObject();
+        $file->fwrite('first');
+        $response = (new BinaryFileResponse($file))->setAutoEtag();
+        $request = Request::create('/');
+        $request->headers->set('If-None-Match', $response->getEtag());
+
+        $file->rewind();
+        $file->fwrite('other');
+        $file->fseek(2);
+        $response->setAutoEtag();
+
+        $this->assertSame(2, $file->ftell());
+        $this->assertFalse($response->isNotModified($request));
+        $this->assertSame('"'.base64_encode(hash('xxh128', 'other', true)).'"', $response->getEtag());
     }
 
     public function testCreateFromTemporaryFile()

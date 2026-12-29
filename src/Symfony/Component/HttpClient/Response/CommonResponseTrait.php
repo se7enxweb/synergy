@@ -12,7 +12,6 @@
 namespace Symfony\Component\HttpClient\Response;
 
 use Symfony\Component\HttpClient\Exception\ClientException;
-use Symfony\Component\HttpClient\Exception\JsonException;
 use Symfony\Component\HttpClient\Exception\RedirectionException;
 use Symfony\Component\HttpClient\Exception\ServerException;
 use Symfony\Component\HttpClient\Exception\TransportException;
@@ -27,6 +26,8 @@ use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
  */
 trait CommonResponseTrait
 {
+    use JsonDecoderTrait;
+
     /**
      * @var callable|null A callback that tells whether we're waiting for response headers
      */
@@ -85,23 +86,13 @@ trait CommonResponseTrait
 
     public function toArray(bool $throw = true): array
     {
-        if ('' === $content = $this->getContent($throw)) {
-            throw new JsonException('Response body is empty.');
-        }
+        $content = $this->getContent($throw);
 
         if (null !== $this->jsonData) {
             return $this->jsonData;
         }
 
-        try {
-            $content = json_decode($content, true, 512, \JSON_BIGINT_AS_STRING | \JSON_THROW_ON_ERROR);
-        } catch (\JsonException $e) {
-            throw new JsonException($e->getMessage().\sprintf(' for "%s".', $this->getInfo('url')), $e->getCode());
-        }
-
-        if (!\is_array($content)) {
-            throw new JsonException(\sprintf('JSON content was expected to decode to an array, "%s" returned for "%s".', get_debug_type($content), $this->getInfo('url')));
-        }
+        $content = $this->decodeJson($content);
 
         if (null !== $this->content) {
             // Option "buffer" is true

@@ -188,6 +188,53 @@ class MailtrapApiTransportTest extends TestCase
         $method->invoke($transport, $email, $envelope);
     }
 
+    public function testSendToTheRecipientsOfTheEnvelope()
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options): ResponseInterface {
+            $body = json_decode($options['body'], true);
+            $this->assertSame([['email' => 'redirect@example.com']], $body['to']);
+            $this->assertSame([['email' => 'cc@example.com']], $body['cc']);
+            $this->assertSame([['email' => 'bcc@example.com']], $body['bcc']);
+
+            return new JsonMockResponse(['success' => true], ['http_code' => 200]);
+        });
+        $transport = new MailtrapApiTransport('KEY', $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to('to@example.com')
+            ->cc('cc@example.com')
+            ->bcc('bcc@example.com')
+            ->from('from@example.com')
+            ->text('Hello There!');
+        $envelope = new Envelope(new Address('from@example.com'), [
+            new Address('redirect@example.com'),
+            new Address('cc@example.com'),
+            new Address('bcc@example.com'),
+        ]);
+
+        $transport->send($mail, $envelope);
+    }
+
+    public function testNameEqualToZero()
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options): ResponseInterface {
+            $body = json_decode($options['body'], true);
+            $this->assertSame(['email' => 'from@example.com', 'name' => '0'], $body['from']);
+            $this->assertSame([['email' => 'to@example.com', 'name' => '0']], $body['to']);
+
+            return new JsonMockResponse(['success' => true], ['http_code' => 200]);
+        });
+        $transport = new MailtrapApiTransport('KEY', $client);
+
+        $mail = (new Email())
+            ->from(new Address('from@example.com', '0'))
+            ->to(new Address('to@example.com', '0'))
+            ->text('Hello There!');
+
+        $transport->send($mail);
+    }
+
     public function testSendThrowsForErrorResponse()
     {
         $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse(['errors' => ['i\'m a teapot']], [
@@ -204,6 +251,24 @@ class MailtrapApiTransportTest extends TestCase
 
         $this->expectException(HttpTransportException::class);
         $this->expectExceptionMessage('Unable to send email: "i\'m a teapot" (status code 418).');
+        $transport->send($mail);
+    }
+
+    public function testSendThrowsForErrorResponseWithoutErrors()
+    {
+        $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse(['error' => 'Internal Server Error'], [
+            'http_code' => 500,
+        ]));
+        $transport = new MailtrapApiTransport('KEY', $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('saif.gmati@symfony.com', 'Saif Eddin'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->text('Hello There!');
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Unable to send email: "{"error":"Internal Server Error"}" (status code 500).');
         $transport->send($mail);
     }
 

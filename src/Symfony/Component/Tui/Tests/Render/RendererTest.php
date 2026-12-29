@@ -27,13 +27,319 @@ use Symfony\Component\Tui\Style\Style;
 use Symfony\Component\Tui\Style\StyleSheet;
 use Symfony\Component\Tui\Style\TextAlign;
 use Symfony\Component\Tui\Style\VerticalAlign;
+use Symfony\Component\Tui\Terminal\VirtualTerminal;
+use Symfony\Component\Tui\Tui;
 use Symfony\Component\Tui\Widget\AbstractWidget;
+use Symfony\Component\Tui\Widget\CollapsibleWidget;
 use Symfony\Component\Tui\Widget\ContainerWidget;
 use Symfony\Component\Tui\Widget\ParentInterface;
 use Symfony\Component\Tui\Widget\TextWidget;
 
 class RendererTest extends TestCase
 {
+    #[DataProvider('sharedTreeLayouts')]
+    public function testFreshBuffersFromAnotherRendererKeepDescendantsAligned(Direction $direction, bool $fill, int $expectedRow)
+    {
+        $root = new ContainerWidget();
+        $root->setStyle((new Style())->withDirection($direction)->withVerticalAlign(VerticalAlign::Bottom));
+        $root->add(new TextWidget("A\nB\nC"));
+        $nested = new ContainerWidget();
+        $nested->expandVertically($fill);
+        $nested->add($text = new TextWidget('Z'));
+        $root->add($nested);
+        $first = new Renderer(null, null, true);
+        foreach ([$first, new Renderer(null, null, true), $first] as $renderer) {
+            $lines = $renderer->renderFrame($root, 40, $expectedRow + 1);
+            $this->assertSame($expectedRow, $renderer->getWidgetRect($text)?->row);
+            $this->assertStringContainsString('Z', $lines->getLine($expectedRow));
+        }
+    }
+
+    public static function sharedTreeLayouts(): iterable
+    {
+        yield 'horizontal bottom alignment' => [Direction::Horizontal, false, 2];
+        yield 'vertical measured child' => [Direction::Vertical, false, 3];
+        yield 'vertical fill child' => [Direction::Vertical, true, 3];
+    }
+
+    public function testRegionCacheDoesNotRetainAnInvalidatedWidgetsBuffer()
+    {
+        $renderer = new Renderer(null, null, true);
+        foreach ([false, true] as $hidden) {
+            $widget = new TextWidget('old buffer');
+            $widget->setStyle((new Style())->withHidden($hidden));
+            $buffer = \WeakReference::create($renderer->renderWidgetLines($widget, new RenderContext(40, 10)));
+            $this->assertNotNull($buffer->get());
+            $widget->invalidate();
+            $this->assertNull($buffer->get());
+        }
+    }
+
+    public function testRegionCacheMatchesTheExactRenderedBuffer()
+    {
+        $root = new ContainerWidget();
+        $root->add($final = (new TextWidget("one\ntwo\nthree"))->finalize());
+        $first = new Renderer(null, null, true);
+        $second = new Renderer(null, null, true);
+        $first->renderFrame($root, 40, 10);
+        $this->assertSame(3, $first->getCommittedLineCount());
+        $final->setText('short');
+        $second->renderFrame($root, 40, 10);
+        $this->assertCount(1, $first->renderFrame($root, 40, 10));
+        $this->assertSame(1, $first->getCommittedLineCount());
+    }
+
+    public function testRegionsAreOnlyDerivedWhenEnabledAtConstruction()
+    {
+        $root = new ContainerWidget();
+        $root->add((new TextWidget("A\nB"))->finalize());
+        $root->add((new TextWidget('popup'))->transient());
+
+        // Without committed regions nothing is derived: the flags alone cost no bookkeeping.
+        $legacy = new Renderer();
+        $legacy->renderFrame($root, 40, 10);
+        $this->assertSame(0, $legacy->getCommittedLineCount());
+        $this->assertSame(0, $legacy->getTransientRowCount());
+
+        $renderer = new Renderer(null, null, true);
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(2, $renderer->getCommittedLineCount());
+        $this->assertSame(1, $renderer->getTransientRowCount());
+    }
+
+    #[DataProvider('transientGapLayouts')]
+    public function testOnlySpacingIntroducedByTransientChildrenIsTransient(array $flags, int $expected)
+    {
+        $root = new ContainerWidget();
+        $root->setStyle((new Style())->withGap(1));
+        foreach ($flags as $transient) {
+            $root->add((new TextWidget('row'))->transient($transient));
+        }
+        $renderer = new Renderer(null, null, true);
+        for ($i = 0; $i < 2; ++$i) {
+            $renderer->renderFrame($root, 40, 10);
+            $this->assertSame($expected, $renderer->getTransientRowCount());
+        }
+    }
+
+    public static function transientGapLayouts(): iterable
+    {
+        yield 'first' => [[true, false], 2];
+        yield 'first two' => [[true, true, false], 4];
+        yield 'last two' => [[false, true, true], 4];
+        yield 'both ends' => [[true, false, true], 4];
+        yield 'only transient' => [[true, true], 3];
+        yield 'middle' => [[false, true, false], 2];
+    }
+
+    public function testBoundariesUsePlacementsBeforeHooksChangeVisibility()
+    {
+        $root = new ContainerWidget();
+        $head = new class extends AbstractWidget {
+            public ?TextWidget $show = null;
+
+            public function beforeRender(): void
+            {
+                $this->show?->setStyle((new Style())->withHidden(false));
+            }
+
+            public function render(RenderContext $context): array
+            {
+                return ['head'];
+            }
+        };
+        $root->add($head);
+        $root->add($final = new TextWidget('final'));
+        $root->add(new TextWidget('editor'));
+        $renderer = new Renderer(null, null, true);
+        $renderer->renderFrame($root, 40, 10);
+        $final->finalize()->setStyle((new Style())->withHidden());
+        $head->show = $final;
+        $lines = $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(['head', 'editor'], array_map('rtrim', $lines->toArray()));
+        $this->assertSame(0, $renderer->getCommittedLineCount());
+    }
+
+    public function testEmptyNestedHorizontalLayoutForgetsDescendants()
+    {
+        $root = new ContainerWidget();
+        $horizontal = new ContainerWidget();
+        $horizontal->setStyle((new Style())->withDirection(Direction::Horizontal));
+        $horizontal->add($child = (new TextWidget('A'))->finalize());
+        $root->add($horizontal);
+        $renderer = new Renderer();
+        $renderer->renderFrame($root, 40, 10);
+        $child->setText('');
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertNull($renderer->getWidgetRect($horizontal));
+        $this->assertNull($renderer->getWidgetRect($child));
+    }
+
+    public function testEmptyHorizontalLayoutForgetsChildRegions()
+    {
+        $root = new ContainerWidget();
+        $root->setStyle((new Style(new Padding(1, 0, 1, 0)))->withDirection(Direction::Horizontal));
+        $root->add($child = (new TextWidget('A'))->finalize());
+        $renderer = new Renderer(null, null, true);
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(2, $renderer->getCommittedLineCount());
+        $child->setText('');
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertNull($renderer->getWidgetRect($child));
+        $this->assertSame(0, $renderer->getCommittedLineCount());
+    }
+
+    public function testOmittedHorizontalChildrenDoNotContributeRegions()
+    {
+        $root = new ContainerWidget();
+        $root->setStyle((new Style())->withDirection(Direction::Horizontal));
+        $root->add(new TextWidget("A\nA"));
+        $root->add((new TextWidget("B\nB"))->finalize()->transient());
+        $renderer = new Renderer(null, null, true);
+        $renderer->renderFrame($root, 3, 10);
+        $this->assertSame(2, $renderer->getCommittedLineCount());
+        $renderer->renderFrame($root, 1, 10);
+        $this->assertSame(0, $renderer->getCommittedLineCount());
+        $this->assertSame(0, $renderer->getTransientRowCount());
+    }
+
+    public function testCompositeDescendantFlagsAreIgnoredEvenWithAnOldLayoutRect()
+    {
+        $renderer = new Renderer(null, null, true);
+        $tui = new Tui(null, new VirtualTerminal(40, 10), null, null, $renderer);
+        $tui->add($content = (new TextWidget('content'))->finalize()->transient());
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame(1, $renderer->getCommittedLineCount());
+        $tui->remove($content);
+        $composite = new CollapsibleWidget('Title', $content);
+        $composite->expand();
+        $tui->add($composite);
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame(0, $renderer->getCommittedLineCount());
+        $this->assertSame(0, $renderer->getTransientRowCount());
+        $composite->finalize();
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame(2, $renderer->getCommittedLineCount());
+    }
+
+    public function testPostRenderOverridesSuppressDescendantFlagsButNotTheirOwn()
+    {
+        $root = new class extends ContainerWidget {
+            public function postRender(array $lines, RenderContext $context): array
+            {
+                return ['banner', ...$lines];
+            }
+        };
+        $root->add((new TextWidget('final'))->finalize()->transient());
+        $renderer = new Renderer(null, null, true);
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(0, $renderer->getCommittedLineCount());
+        $this->assertSame(0, $renderer->getTransientRowCount());
+        $root->transient();
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(2, $renderer->getTransientRowCount());
+        $root->finalize();
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(2, $renderer->getCommittedLineCount());
+        $this->assertSame(0, $renderer->getTransientRowCount());
+    }
+
+    public function testRegionCountsSurviveCachedSubtreesAndTheirMovement()
+    {
+        $renderer = new Renderer(null, null, true);
+        $root = new ContainerWidget();
+        $heading = new TextWidget('heading');
+        $transcript = new ContainerWidget();
+        $final = (new TextWidget('final'))->finalize();
+        $transcript->add(new TextWidget('unflagged'));
+        $transcript->add($final);
+        $popup = (new TextWidget("popup\nsecond"))->transient();
+        $root->add($heading);
+        $root->add($transcript);
+        $root->add($popup);
+        $root->add(new TextWidget('footer'));
+
+        foreach ([3, 3, 4] as $index => $committed) {
+            if (2 === $index) {
+                $heading->setText("heading\nextra");
+            }
+            $renderer->renderFrame($root, 40, 10);
+            $this->assertSame($committed, $renderer->getCommittedLineCount());
+            $this->assertSame(2, $renderer->getTransientRowCount());
+        }
+        $final->finalize(false);
+        $popup->transient(false);
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(0, $renderer->getCommittedLineCount());
+        $this->assertSame(0, $renderer->getTransientRowCount());
+    }
+
+    public function testRegionCountsIncludeChromeAndGapsAndExcludeHiddenWidgets()
+    {
+        $root = new ContainerWidget();
+        $root->setStyle((new Style(Padding::all(1)))->withGap(2));
+        $root->add(new TextWidget('heading'));
+        $final = (new TextWidget('final'))->finalize();
+        $final->setStyle(new Style(Padding::all(1)));
+        $root->add($final);
+        $hidden = (new TextWidget('hidden'))->finalize()->transient();
+        $hidden->setStyle((new Style())->withHidden());
+        $root->add($hidden);
+        $root->add((new TextWidget('popup'))->transient());
+        $root->add(new TextWidget('footer'));
+        foreach ([new Renderer(null, null, true), new Renderer(null, null, true)] as $renderer) {
+            $renderer->renderFrame($root, 40, 20);
+            $this->assertSame(7, $renderer->getCommittedLineCount());
+            $this->assertSame(3, $renderer->getTransientRowCount());
+        }
+    }
+
+    public function testAnEmptyFinalWidgetDoesNotReuseItsPreviousBottomRow()
+    {
+        $final = new class extends AbstractWidget {
+            public bool $empty = false;
+
+            public function render(RenderContext $context): array
+            {
+                return $this->empty ? [] : ['final'];
+            }
+        };
+        $root = new ContainerWidget();
+        $root->add(new TextWidget('heading'));
+        $root->add($final->finalize()->transient());
+        $root->add(new TextWidget('footer'));
+        $renderer = new Renderer(null, null, true);
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(2, $renderer->getCommittedLineCount());
+        $final->empty = true;
+        $final->invalidate();
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertNull($renderer->getWidgetRect($final));
+        $this->assertSame(0, $renderer->getCommittedLineCount());
+        $this->assertSame(0, $renderer->getTransientRowCount());
+    }
+
+    public function testHorizontalRowsAreLastingUnlessTheContainerIsTransient()
+    {
+        $root = new ContainerWidget();
+        $root->add((new TextWidget('final'))->finalize()->transient());
+        $popup = (new ContainerWidget())->transient();
+        $popup->setStyle((new Style())->withDirection(Direction::Horizontal));
+        $popup->add((new TextWidget("one\ntwo"))->transient());
+        $popup->add((new TextWidget('three'))->transient());
+        $root->add($popup);
+        $renderer = new Renderer(null, null, true);
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(1, $renderer->getCommittedLineCount());
+        $this->assertSame(2, $renderer->getTransientRowCount());
+        $popup->transient(false);
+        $renderer->renderFrame($root, 40, 10);
+        $this->assertSame(0, $renderer->getTransientRowCount());
+    }
+
     // ---------------------------------------------------------------
     // Render caching
     // ---------------------------------------------------------------
@@ -696,6 +1002,35 @@ class RendererTest extends TestCase
         $this->assertSame(2, $rect->col);
     }
 
+    #[DataProvider('provideNarrowBoxStyles')]
+    public function testWidgetPositionTrackingInABoxNarrowerThanItsChrome(Style $style)
+    {
+        for ($columns = 1; $columns <= 12; ++$columns) {
+            $root = new ContainerWidget();
+            $root->add($box = new ContainerWidget()->setStyle($style));
+            $box->add($text = new TextWidget('x'));
+
+            $renderer = new Renderer();
+            $lines = $renderer->renderFrame($root, $columns, 10)->toArray();
+            $rect = $renderer->getWidgetRect($text);
+
+            $this->assertSame('x', mb_substr(AnsiUtils::stripAnsiCodes($lines[$rect->row]), $rect->col, 1), \sprintf('On %d columns, the text is not drawn at row %d, column %d.', $columns, $rect->row, $rect->col));
+        }
+    }
+
+    /**
+     * @return iterable<string, array{Style}>
+     */
+    public static function provideNarrowBoxStyles(): iterable
+    {
+        yield 'padding' => [new Style(padding: new Padding(0, 10, 0, 10))];
+        yield 'left padding' => [new Style(padding: new Padding(0, 0, 0, 10))];
+        yield 'right padding' => [new Style(padding: new Padding(0, 10, 0, 0))];
+        yield 'border' => [new Style(border: Border::all(1))];
+        yield 'left border' => [new Style(border: new Border(0, 0, 0, 3))];
+        yield 'border and padding' => [new Style(padding: new Padding(1, 3, 1, 2), border: new Border(1, 2, 1, 2))];
+    }
+
     public function testWidgetPositionTrackingForHorizontalChildren()
     {
         $renderer = new Renderer();
@@ -1094,6 +1429,87 @@ class RendererTest extends TestCase
         $this->assertSame(2, $widget->renderCount);
     }
 
+    /**
+     * @param \Closure(ContainerWidget): mixed $change
+     */
+    #[DataProvider('provideAncestorColorChanges')]
+    public function testBorderFollowsTheColorsOfAnAncestor(\Closure $change)
+    {
+        $build = static function (): ContainerWidget {
+            $row = new ContainerWidget();
+            $row->setStyle(new Style()->withDirection(Direction::Horizontal));
+            $row->add(new TextWidget('Hello')->setStyle(new Style()->withBorder([1])));
+            $box = new ContainerWidget();
+            $box->setStyle(new Style()->withColor('red'));
+            $box->add($row);
+            $root = new ContainerWidget();
+            $root->add($box);
+
+            return $root;
+        };
+        $styleSheet = new StyleSheet(['.alert' => new Style()->withBackground('yellow')]);
+
+        $root = $build();
+        $renderer = new Renderer($styleSheet);
+        $before = $renderer->renderFrame($root, 20, 5)->toArray();
+        $change($root->all()[0]);
+        $after = $renderer->renderFrame($root, 20, 5)->toArray();
+
+        $expected = $build();
+        $change($expected->all()[0]);
+        $this->assertNotSame($before, $after);
+        $this->assertSame(new Renderer($styleSheet)->renderFrame($expected, 20, 5)->toArray(), $after);
+    }
+
+    /**
+     * @return iterable<string, array{\Closure(ContainerWidget): mixed}>
+     */
+    public static function provideAncestorColorChanges(): iterable
+    {
+        yield 'color' => [static fn (ContainerWidget $box) => $box->setStyle(new Style()->withColor('green'))];
+        yield 'background' => [static fn (ContainerWidget $box) => $box->setStyle(new Style()->withColor('red')->withBackground('blue'))];
+        yield 'class' => [static fn (ContainerWidget $box) => $box->addStyleClass('alert')];
+    }
+
+    public function testBorderFollowsColorsThatAreEqualAsNumbers()
+    {
+        $box = new ContainerWidget();
+        $box->setStyle(new Style()->withBackground('#000000'));
+        $box->add(new TextWidget('Hello')->setStyle(new Style()->withBorder([1])));
+        $root = new ContainerWidget();
+        $root->add($box);
+        $renderer = new Renderer();
+        $renderer->renderFrame($root, 20, 5)->toArray();
+
+        $box->setStyle(new Style()->withBackground('#00e676'));
+
+        $this->assertStringContainsString('48;2;0;230;118', $renderer->renderFrame($root, 20, 5)->toArray()[0]);
+    }
+
+    public function testBorderFollowsTheColorsOfANewParent()
+    {
+        $box = new ContainerWidget();
+        $box->add(new TextWidget('Hello')->setStyle(new Style()->withBorder([1])));
+        $red = new ContainerWidget();
+        $red->setStyle(new Style()->withColor('red'));
+        $green = new ContainerWidget();
+        $green->setStyle(new Style()->withColor('green'));
+        $root = new ContainerWidget();
+        $root->add($red)->add($green);
+        $renderer = new Renderer();
+
+        $red->add($box);
+        $before = $renderer->renderFrame($root, 20, 5)->toArray();
+        $red->remove($box);
+        $green->add($box);
+        $after = $renderer->renderFrame($root, 20, 5)->toArray();
+
+        $this->assertCount(3, $after);
+        $this->assertNotSame($before, $after);
+        $this->assertStringContainsString("\e[32m", $after[1]);
+        $this->assertStringNotContainsString("\e[31m", implode('', $after));
+    }
+
     public function testRenderCacheSkipsSiblingWhenOnlyOneChildChanges()
     {
         $renderer = new Renderer();
@@ -1310,6 +1726,42 @@ class RendererTest extends TestCase
 
         $this->assertSame(18, $renderer->getWidgetRect($inner)->col);
         $this->assertSame(18, $renderer->getWidgetRect($leaf)->col);
+    }
+
+    #[DataProvider('provideTextAlignStyles')]
+    public function testWidgetPositionTrackingInATextAlignedContainer(Style $style)
+    {
+        $renderer = new Renderer();
+        $root = new ContainerWidget();
+        $root->add($box = new ContainerWidget()->setStyle($style));
+        $box->add($text = new TextWidget('a'));
+        $box->add($nested = new ContainerWidget());
+        $nested->add($nestedText = new TextWidget('xyz'));
+
+        // The nested container is cached after the first frame
+        foreach (['a', 'b', 'abcdef'] as $content) {
+            $text->setText($content);
+            $lines = array_map(AnsiUtils::stripAnsiCodes(...), $renderer->renderFrame($root, 16, 10)->toArray());
+
+            $rect = $renderer->getWidgetRect($text);
+            $this->assertSame($content, mb_substr($lines[$rect->row], $rect->col, \strlen($content)));
+            $rect = $renderer->getWidgetRect($nestedText);
+            $this->assertSame('xyz', mb_substr($lines[$rect->row], $rect->col, 3));
+            $this->assertSame($rect->col, $renderer->getWidgetRect($nested)->col);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{Style}>
+     */
+    public static function provideTextAlignStyles(): iterable
+    {
+        yield 'left' => [new Style(textAlign: TextAlign::Left)];
+        yield 'center' => [new Style(textAlign: TextAlign::Center)];
+        yield 'right' => [new Style(textAlign: TextAlign::Right)];
+        yield 'center in a box' => [new Style(padding: new Padding(1, 2, 0, 1), border: Border::all(1), textAlign: TextAlign::Center)];
+        yield 'with align' => [new Style(align: Align::Center, textAlign: TextAlign::Center)];
+        yield 'horizontal' => [new Style(direction: Direction::Horizontal, textAlign: TextAlign::Right)];
     }
 
     public function testAlignmentAccountsForTextAroundImageSequences()

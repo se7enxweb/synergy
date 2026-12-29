@@ -33,7 +33,8 @@ final class DateTimeValueResolver implements ValueResolverInterface
 
     public function resolve(Request $request, ArgumentMetadata $argument): array
     {
-        if (!is_a($argument->getType(), \DateTimeInterface::class, true) || !$request->attributes->has($argument->getName())) {
+        // is_a() would try to autoload a class named like the built-in type
+        if (\in_array($argument->getType(), ['int', 'float', 'string', 'bool', 'array'], true) || !is_a($argument->getType(), \DateTimeInterface::class, true) || !$request->attributes->has($argument->getName())) {
             return [];
         }
 
@@ -64,7 +65,7 @@ final class DateTimeValueResolver implements ValueResolverInterface
         if (null !== $format) {
             try {
                 $date = $class::createFromFormat($format, $value, $this->clock?->now()->getTimeZone());
-            } catch (\ValueError) {
+            } catch (\Exception|\ValueError) {
                 $date = false;
             }
 
@@ -78,6 +79,11 @@ final class DateTimeValueResolver implements ValueResolverInterface
             try {
                 $date = new $class($value, $this->clock?->now()->getTimeZone());
             } catch (\Exception) {
+                $date = false;
+            }
+
+            $parsed = date_parse($value);
+            if (\in_array('The parsed date was invalid', $parsed['warnings'], true) && false !== $parsed['year'] && $parsed['day'] <= 31) {
                 $date = false;
             }
         }

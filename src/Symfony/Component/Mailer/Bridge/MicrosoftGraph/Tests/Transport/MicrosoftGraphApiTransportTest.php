@@ -21,6 +21,7 @@ use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mailer\Exception\HttpTransportException;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\Email;
+use Symfony\Component\Mime\Part\DataPart;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 
 class MicrosoftGraphApiTransportTest extends TestCase
@@ -200,6 +201,63 @@ class MicrosoftGraphApiTransportTest extends TestCase
             ->embed('content', 'Embedded content', 'text/plain');
 
         $transport->send($mail);
+    }
+
+    public function testInlineAttachmentWithContentId()
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options): ResponseInterface {
+            $message = json_decode($options['body'], true)['message'];
+
+            $this->assertSame('logo.png', $message['attachments'][0]['name']);
+            $this->assertSame('test_cid@symfony', $message['attachments'][0]['contentId']);
+
+            return new MockResponse('', ['http_code' => 202]);
+        });
+
+        $transport = new MicrosoftGraphApiTransport('graph', new TokenManagerMock(), false, $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('bob@symfony.com', 'Bob'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->html('<img src="cid:test_cid@symfony">')
+            ->addPart((new DataPart('content', 'logo.png', 'image/png'))->asInline()->setContentId('test_cid@symfony'));
+
+        $transport->send($mail);
+    }
+
+    #[DataProvider('provideInlineAttachmentNames')]
+    public function testInlineAttachmentWithoutContentId(?string $name, string $expectedContentId)
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options) use ($expectedContentId): ResponseInterface {
+            $message = json_decode($options['body'], true)['message'];
+
+            $this->assertMatchesRegularExpression($expectedContentId, $message['attachments'][0]['contentId']);
+
+            return new MockResponse('', ['http_code' => 202]);
+        });
+
+        $transport = new MicrosoftGraphApiTransport('graph', new TokenManagerMock(), false, $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('bob@symfony.com', 'Bob'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->html('<img src="cid:'.$name.'">')
+            ->embed('content', $name, 'image/png');
+
+        $transport->send($mail);
+    }
+
+    public static function provideInlineAttachmentNames(): iterable
+    {
+        yield 'word' => ['logo', '/^logo$/D'];
+        yield 'file name' => ['my-logo.min-2.png', '/^my-logo\.min-2\.png$/D'];
+        yield 'name with an at sign' => ['logo@2x-dark.min-2.png', '/^logo@2x-dark\.min-2\.png$/D'];
+        yield 'no name' => [null, '/^[0-9a-f]{32}@symfony$/D'];
+        yield 'name with a space' => ['my logo.png', '/^[0-9a-f]{32}@symfony$/D'];
+        yield 'name with a trailing line feed' => ["logo.png\n", '/^[0-9a-f]{32}@symfony$/D'];
+        yield 'name with consecutive dots' => ['logo..png', '/^[0-9a-f]{32}@symfony$/D'];
     }
 
     public function testRespectsNoSaveParameter()
@@ -394,5 +452,27 @@ class MicrosoftGraphApiTransportTest extends TestCase
         $transport->send($mail);
 
         $this->assertSame('https://graph/v1.0/users/jane%2540example.org%2Fmessages%2F1%2Fforward%23@symfony.com/sendMail', $requestedUrl);
+    }
+
+    public function testHtmlBodyEqualToZero()
+    {
+        $email = (new Email())->from('foo@example.com')->to('bar@example.com')->text('foo')->html('0');
+        $envelope = new Envelope(new Address('foo@example.com'), [new Address('bar@example.com')]);
+
+        $method = new \ReflectionMethod(MicrosoftGraphApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new MicrosoftGraphApiTransport('graph', new TokenManagerMock(), false), $email, $envelope);
+
+        $this->assertSame('0', $payload['message']['body']['content'] ?? null);
+    }
+
+    public function testNamesEqualToZero()
+    {
+        $email = (new Email())->from(new Address('foo@example.com', '0'))->to(new Address('bar@example.com', '0'))->text('foo');
+
+        $method = new \ReflectionMethod(MicrosoftGraphApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new MicrosoftGraphApiTransport('graph', new TokenManagerMock(), false), $email, Envelope::create($email));
+
+        $this->assertSame(['emailAddress' => ['address' => 'foo@example.com', 'name' => '0']], $payload['message']['sender']);
+        $this->assertSame([['emailAddress' => ['address' => 'bar@example.com', 'name' => '0']]], $payload['message']['toRecipients']);
     }
 }

@@ -85,6 +85,9 @@ class UrlPackageTest extends TestCase
             [false, ['//example.com/bar/'], '', 'foo', '//example.com/bar/foo?v1'],
 
             [true, ['http://example.com'], '', 'foo', 'http://example.com/foo?v1'],
+            [true, ['http://example.com', '//cdn.example.org/assets/'], '', 'fooa', '//cdn.example.org/assets/fooa?v1'],
+            [true, ['http://example.com', ''], '', 'fooa', '/fooa?v1'],
+            [true, ['https://cdn.example.org/assets/', 'http://example.com'], '', 'foo', 'https://cdn.example.org/assets/foo?v1'],
             [true, ['http://example.com', 'https://example.com'], '', 'foo', 'https://example.com/foo?v1'],
             [true, ['', 'https://example.com'], '', 'foo', 'https://example.com/foo?v1'],
             [true, ['', 'https://example.com'], '', 'bar', '/bar?v1'],
@@ -100,6 +103,16 @@ class UrlPackageTest extends TestCase
         $package = new UrlPackage('https://example.com', $versionStrategy);
 
         $this->assertSame('https://cdn.com/bar/main.css', $package->getUrl('main.css'));
+    }
+
+    public function testFragmentDoesNotChangeTheBaseUrl()
+    {
+        $package = new UrlPackage(['https://a.example', 'https://b.example', 'https://c.example'], new StaticVersionStrategy('v1'));
+
+        $this->assertSame('https://a.example/icons.svg?v1', $package->getUrl('icons.svg'));
+        $this->assertSame('https://a.example/icons.svg?v1#a', $package->getUrl('icons.svg#a'));
+        $this->assertSame('https://a.example/icons.svg?v1#c', $package->getUrl('icons.svg#c'));
+        $this->assertSame('https://a.example', $package->getBaseUrl('icons.svg#c'));
     }
 
     public function testNoBaseUrls()

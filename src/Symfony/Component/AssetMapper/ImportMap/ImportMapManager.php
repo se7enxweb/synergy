@@ -57,13 +57,13 @@ class ImportMapManager
     }
 
     /**
-     * Updates either all existing packages or the specified ones to the latest version.
+     * Updates either all existing packages or the specified ones to the latest version allowed by the target.
      *
      * @return ImportMapEntry[]
      */
-    public function update(array $packages = []): array
+    public function update(array $packages = [], ImportMapUpdateTarget $target = ImportMapUpdateTarget::LATEST): array
     {
-        return $this->updateImportMapConfig(true, [], [], $packages);
+        return $this->updateImportMapConfig(true, [], [], $packages, $target);
     }
 
     /**
@@ -91,7 +91,7 @@ class ImportMapManager
      *
      * @return ImportMapEntry[]
      */
-    private function updateImportMapConfig(bool $update, array $packagesToRequire, array $packagesToRemove, array $packagesToUpdate): array
+    private function updateImportMapConfig(bool $update, array $packagesToRequire, array $packagesToRemove, array $packagesToUpdate, ImportMapUpdateTarget $target = ImportMapUpdateTarget::LATEST): array
     {
         $currentEntries = $this->importMapConfigReader->getEntries();
         $entriesToRemove = [];
@@ -112,10 +112,8 @@ class ImportMapManager
         $removedEntries = [];
 
         if ($update) {
-            // Only consult the update checker when a minimum release age is configured;
-            // otherwise keep the previous behavior and let the resolver pick the latest version.
-            $minimumReleaseAgeEnabled = $this->updateChecker && 0 < $this->updateChecker->getMinimumReleaseAge();
-            $updates = $minimumReleaseAgeEnabled ? $this->updateChecker->getAvailableUpdates($packagesToUpdate) : [];
+            $checkVersions = ImportMapUpdateTarget::LATEST !== $target || ($this->updateChecker && 0 < $this->updateChecker->getMinimumReleaseAge());
+            $updates = $checkVersions ? ($this->updateChecker ?? new ImportMapUpdateChecker($this->importMapConfigReader))->getAvailableUpdates($packagesToUpdate, $target) : [];
 
             foreach ($currentEntries as $entry) {
                 $importName = $entry->importName;
@@ -123,9 +121,7 @@ class ImportMapManager
                     continue;
                 }
 
-                if ($minimumReleaseAgeEnabled) {
-                    // Pin the eligible version on a real update; otherwise keep the current
-                    // version so the release age can neither downgrade nor jump to the latest.
+                if ($checkVersions) {
                     $updateInfo = $updates[$importName] ?? null;
                     $version = $updateInfo?->hasUpdate() ? $updateInfo->latestVersion : $entry->version;
                 } else {
@@ -139,6 +135,7 @@ class ImportMapManager
                     null,
                     $entry->isEntrypoint,
                     $entry->useEsm,
+                    $entry->extraFiles,
                 );
 
                 // remove it: then it will be re-added
@@ -209,13 +206,23 @@ class ImportMapManager
 
         $resolvedPackages = $this->resolver->resolvePackages($packagesToRequire);
         foreach ($resolvedPackages as $resolvedPackage) {
+            $requireOptions = $resolvedPackage->requireOptions;
+            $extraFiles = $requireOptions->extraFiles;
+            if (!$extraFiles && $importMapEntries->has($requireOptions->importName)) {
+                $currentEntry = $importMapEntries->get($requireOptions->importName);
+                if ($currentEntry->packageModuleSpecifier === $requireOptions->packageModuleSpecifier) {
+                    $extraFiles = $currentEntry->extraFiles;
+                }
+            }
+
             $newEntry = $this->importMapConfigReader->createRemoteEntry(
-                $resolvedPackage->requireOptions->importName,
+                $requireOptions->importName,
                 $resolvedPackage->type,
                 $resolvedPackage->version,
-                $resolvedPackage->requireOptions->packageModuleSpecifier,
-                $resolvedPackage->requireOptions->entrypoint,
-                $resolvedPackage->requireOptions->useEsm,
+                $requireOptions->packageModuleSpecifier,
+                $requireOptions->entrypoint,
+                $requireOptions->useEsm,
+                $extraFiles,
             );
             $importMapEntries->add($newEntry);
             $addedEntries[] = $newEntry;

@@ -48,6 +48,10 @@ class UriResolverTest extends TestCase
             ['#bar', 'http://localhost/bar/#foo', 'http://localhost/bar/#bar'],
             ['?a=b', 'http://localhost/bar#foo', 'http://localhost/bar?a=b'],
             ['?a=b', 'http://localhost/bar/', 'http://localhost/bar/?a=b'],
+            ['?page=2', 'https://example.org/items?page=1#old', 'https://example.org/items?page=2'],
+            ['?page=2#new', 'https://example.org/items?page=1#old', 'https://example.org/items?page=2#new'],
+            ['#new', 'https://example.org/items?page=1#old', 'https://example.org/items?page=1#new'],
+            ['?', 'https://example.org/items?page=1#old', 'https://example.org/items?'],
 
             ['http://login.foo.com/foo', 'http://localhost/bar/', 'http://login.foo.com/foo'],
             ['https://login.foo.com/foo', 'https://localhost/bar/', 'https://login.foo.com/foo'],
@@ -81,6 +85,8 @@ class UriResolverTest extends TestCase
             ['../bar/./../../foo', 'http://localhost/bar/foo/', 'http://localhost/foo'],
             ['../../', 'http://localhost/', 'http://localhost/'],
             ['../../', 'http://localhost', 'http://localhost/'],
+            ['a%2Fb/../file', 'https://example.org/base/', 'https://example.org/base/file'],
+            ['../file', 'https://example.org/base/a%2Fb/', 'https://example.org/base/file'],
 
             ['/foo', 'http://localhost?bar=1', 'http://localhost/foo'],
             ['/foo', 'http://localhost#bar', 'http://localhost/foo'],

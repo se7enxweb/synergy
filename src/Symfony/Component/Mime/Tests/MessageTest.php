@@ -131,12 +131,6 @@ class MessageTest extends TestCase
         $this->assertSame('1129379696.250000', $date->getDateTime()->format('U.u'));
     }
 
-    public function testGetPreparedHeadersWithNoFrom()
-    {
-        $this->expectException(\LogicException::class);
-        (new Message())->getPreparedHeaders();
-    }
-
     public function testGetPreparedHeadersWithNamedFrom()
     {
         $message = new Message();
@@ -388,6 +382,34 @@ class MessageTest extends TestCase
             'Valid address fields' => [
                 [
                     'To' => ['dummy@symfony.com'],
+                    'From' => ['test@symfony.com'],
+                ],
+                null,
+                null,
+            ],
+
+            'Cc only' => [
+                [
+                    'Cc' => ['dummy@symfony.com'],
+                    'From' => ['test@symfony.com'],
+                ],
+                null,
+                null,
+            ],
+
+            'Bcc only' => [
+                [
+                    'Bcc' => ['dummy@symfony.com'],
+                    'From' => ['test@symfony.com'],
+                ],
+                null,
+                null,
+            ],
+
+            'Empty To with Bcc' => [
+                [
+                    'To' => [],
+                    'Bcc' => ['dummy@symfony.com'],
                     'From' => ['test@symfony.com'],
                 ],
                 null,

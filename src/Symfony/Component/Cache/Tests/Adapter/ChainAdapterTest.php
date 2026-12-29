@@ -11,10 +11,12 @@
 
 namespace Symfony\Component\Cache\Tests\Adapter;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Symfony\Component\Cache\Adapter\AdapterInterface;
+use Symfony\Component\Cache\Adapter\ApcuAdapter;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Cache\Adapter\ChainAdapter;
 use Symfony\Component\Cache\Adapter\FilesystemAdapter;
@@ -47,6 +49,19 @@ class ChainAdapterTest extends AdapterTestCase
     public static function tearDownAfterClass(): void
     {
         (new Filesystem())->remove(sys_get_temp_dir().'/symfony-cache');
+    }
+
+    public function testDisabledApcuAsOnlyAdapter()
+    {
+        if ('cli' !== \PHP_SAPI || filter_var(\ini_get('apc.enable_cli'), \FILTER_VALIDATE_BOOL)) {
+            $this->markTestSkipped('Requires APCu to be disabled on the CLI.');
+        }
+
+        $cache = new ChainAdapter([$this->createStub(ApcuAdapter::class)]);
+
+        $this->assertSame('computed', $cache->get('key', static fn () => 'computed'));
+        $this->assertFalse($cache->getItem('key')->isHit());
+        $this->assertFalse(iterator_to_array($cache->getItems(['key']))['key']->isHit());
     }
 
     public function testEmptyAdaptersException()
@@ -266,6 +281,33 @@ class ChainAdapterTest extends AdapterTestCase
 
         $this->assertFalse($adapter2->getItem('key')->isHit(), 'Item should have expired in adapter2');
         $this->assertFalse($adapter1->getItem('key')->isHit(), 'Item should have expired in adapter1 with original TTL, not defaultLifetime');
+    }
+
+    #[DataProvider('provideDefaultLifetimes')]
+    public function testItemExpiredByCallbackIsNotKeptInPreviousAdapters(int $defaultLifetime)
+    {
+        $adapters = [new ArrayAdapter(), new FilesystemAdapter(), new ArrayAdapter()];
+        $cache = new ChainAdapter($adapters, $defaultLifetime);
+        $cache->clear();
+        $cache->get('key', static fn () => 'old');
+
+        $value = $cache->get('key', static function (ItemInterface $item) {
+            $item->expiresAfter(0);
+
+            return 'new';
+        }, \INF);
+
+        $this->assertSame('new', $value);
+        foreach ($adapters as $adapter) {
+            $this->assertFalse($adapter->hasItem('key'));
+        }
+        $this->assertSame('newer', $cache->get('key', static fn () => 'newer'));
+    }
+
+    public static function provideDefaultLifetimes(): iterable
+    {
+        yield 'without default lifetime' => [0];
+        yield 'with default lifetime' => [100];
     }
 
     public function testItemExpiryIsPreservedWhenPropagatedFromFilesystemAdapter()

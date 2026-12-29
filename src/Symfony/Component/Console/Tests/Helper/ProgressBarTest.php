@@ -13,6 +13,7 @@ namespace Symfony\Component\Console\Tests\Helper;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Exception\LogicException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
@@ -552,6 +553,25 @@ class ProgressBarTest extends TestCase
         );
     }
 
+    public function testClearAndDisplayWithSectionOutputPreservesSurroundingLines()
+    {
+        $sections = [];
+        $stream = $this->getOutputStream(true);
+        $output = new ConsoleSectionOutput($stream->getStream(), $sections, $stream->getVerbosity(), $stream->isDecorated(), new OutputFormatter());
+
+        $output->writeln('Header line');
+        $bar = new ProgressBar($output, 10, 0);
+        $bar->start();
+        $bar->clear();
+        $output->writeln('Log line');
+        $bar->display();
+
+        $this->assertSame(
+            'Header line'.\PHP_EOL.'Log line'.\PHP_EOL.'  0/10 [>---------------------------]   0%',
+            $output->getContent()
+        );
+    }
+
     public function testOverwriteWithSectionOutputAndEol()
     {
         $sections = [];
@@ -841,25 +861,12 @@ And, as in uffish thought he stood, The Jabberwock, with eyes of flame, Came whi
         );
     }
 
-    public function testRedrawFrequencyIsAtLeastOneIfZeroGiven()
+    #[TestWith([0])]
+    #[TestWith([-2])]
+    public function testNonPositiveRedrawFrequencyIsClampedToOne(int $frequency)
     {
         $bar = new ProgressBar($output = $this->getOutputStream(), 0, 0);
-        $bar->setRedrawFrequency(0);
-        $bar->start();
-        $bar->advance();
-
-        rewind($output->getStream());
-        $this->assertEquals(
-            '    0 [>---------------------------]'.$this->osc(3, 0).
-            $this->generateOutput('    1 [->--------------------------]'),
-            stream_get_contents($output->getStream())
-        );
-    }
-
-    public function testRedrawFrequencyIsAtLeastOneIfSmallerOneGiven()
-    {
-        $bar = new ProgressBar($output = $this->getOutputStream(), 0, 0);
-        $bar->setRedrawFrequency(0);
+        $bar->setRedrawFrequency($frequency);
         $bar->start();
         $bar->advance();
 

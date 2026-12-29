@@ -39,6 +39,11 @@ class HeaderUtilsTest extends TestCase
             [['foo', 'bar'], 'foo,,,, bar', ','],
             [['foo', 'bar'], ',foo, bar,', ','],
             [['foo', 'bar'], ' , foo, bar, ', ','],
+            [['foo', 'bar'], 'foo, "", bar', ','],
+            [['foo', '0', 'bar'], 'foo, "0", bar', ','],
+            [['foo', ' '], 'foo, " "', ','],
+            [['foo'], 'foo=""', '='],
+            [[['foo', '']], 'foo=""', ',='],
             [['foo bar'], 'foo "bar"', ','],
             [['foo bar'], '"foo" bar', ','],
             [['foo bar'], '"foo" "bar"', ','],
@@ -52,10 +57,19 @@ class HeaderUtilsTest extends TestCase
             [[['foo_cookie', 'foo='], ['expires', 'Tue, 22-Sep-2020 06:27:09 GMT'], ['path', '/']], 'foo_cookie=foo=; expires=Tue, 22-Sep-2020 06:27:09 GMT; path=/', ';='],
             [[['foo_cookie', 'foo=a=b'], ['expires', 'Tue, 22-Sep-2020 06:27:09 GMT'], ['path', '/']], 'foo_cookie=foo="a=b"; expires=Tue, 22-Sep-2020 06:27:09 GMT; path=/', ';='],
 
+            // unquoted values keep the same semantics as quoted ones
+            [[['a', 'b= '], ['c', 'd']], 'a=b= ; c=d', ';='],
+            [[['a', 'b c'], ['d', 'e f']], 'a b c, d e f', ', '],
+            [[['a'], ['b', 'c']], 'a;;b=c', ';='],
+            [[['', ''], ['a', '']], '=,a=', ',='],
+            [[[['a']], [['b', 'c']]], 'a,,;, ; ;,b=c;', ',;='],
+
             // These are not a valid header values. We test that they parse anyway,
             // and that both the valid and invalid parts are returned.
             [[], '', ','],
             [[], ',,,', ','],
+            [[], '""', ','],
+            [[], '"', ','],
             [[['', 'foo'], ['bar', '']], '=foo,bar=', ',='],
             [['foo', 'foobar', 'baz'], 'foo, foo"bar", "baz', ','],
             [['foo', 'bar, baz'], 'foo, "bar, baz', ','],
@@ -267,15 +281,15 @@ class HeaderUtilsTest extends TestCase
      */
     public function testSplitIsNotAmbiguousAboutWhitespaceBeforeSeparators()
     {
-        $this->assertSame([["a"], ["b"]], HeaderUtils::split("a".str_repeat(" ", 25).",b", ",="));
-        $this->assertSame([[["a"]], [["b"]]], HeaderUtils::split("a".str_repeat(" ", 25).",b", ",;="));
-        $this->assertSame([["x", "1"], ["y", "2"]], HeaderUtils::split("x=1".str_repeat(" ", 25).";y=2", ";="));
+        $this->assertSame([['a'], ['b']], HeaderUtils::split('a'.str_repeat(' ', 25).',b', ',='));
+        $this->assertSame([[['a']], [['b']]], HeaderUtils::split('a'.str_repeat(' ', 25).',b', ',;='));
+        $this->assertSame([['x', '1'], ['y', '2']], HeaderUtils::split('x=1'.str_repeat(' ', 25).';y=2', ';='));
 
-        $header = str_repeat("a".str_repeat(" ", 25).",", 200);
-        $this->assertCount(200, HeaderUtils::split($header, ",="));
+        $header = str_repeat('a'.str_repeat(' ', 25).',', 200);
+        $this->assertCount(200, HeaderUtils::split($header, ',='));
 
         // whitespace inside a value is still part of it
-        $this->assertSame([["a b  c"]], HeaderUtils::split("a b  c", ",="));
+        $this->assertSame([['a b  c']], HeaderUtils::split('a b  c', ',='));
     }
 
     public function testParseQueryDoesNotWarnAboutKeysNestedBeyondMaxInputNestingLevel()
@@ -321,7 +335,11 @@ class HeaderUtilsTest extends TestCase
         $limit = ini_set('pcre.backtrack_limit', '100');
 
         try {
-            $this->assertSame([], HeaderUtils::split('a=b, c='.str_repeat('d ', 100).'d, e=f', ',='));
+            // the quoted value forces the regexp path, which gives up rather than returning a partial result
+            $this->assertSame([], HeaderUtils::split('a="b", c='.str_repeat('d ', 100).'d, e=f', ',='));
+
+            // without quotes, splitting does not use the regexp and is not affected by the backtrack limit
+            $this->assertSame([['a', 'b'], ['c', str_repeat('d ', 100).'d'], ['e', 'f']], HeaderUtils::split('a=b, c='.str_repeat('d ', 100).'d, e=f', ',='));
         } finally {
             ini_set('pcre.backtrack_limit', $limit);
         }
