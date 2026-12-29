@@ -36,7 +36,7 @@ Maintained lines
 
 | Line | Branch | PHP | Status |
 | ---- | ------ | --- | ------ |
-| Synergy 8.3 | `8.3` | 8.4 to 8.6 | maintained, follows Symfony 8.3 |
+| Synergy 8.3 | `8.3` | 8.4 to 8.6 | in development, follows Symfony 8.3; no release yet, install it as `8.3.x-dev` |
 | Synergy 8.2 | `8.2` | 8.4 to 8.6 | maintained, follows Symfony 8.2 |
 | Synergy 8.1 | `8.1` | 8.4 to 8.6 | maintained, follows Symfony 8.1 |
 | Synergy 8.0 | `8.0` | 8.4 to 8.6 | maintained, follows Symfony 8.0 |
