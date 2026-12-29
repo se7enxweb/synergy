@@ -23,6 +23,34 @@ use Symfony\Component\Mime\Part\TextPart;
 #[RequiresPhpExtension('openssl')]
 class SMimeSignerTest extends SMimeTestCase
 {
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testSigningStopsOnIncompleteBodyWrite()
+    {
+        pcntl_signal(\SIGXFSZ, \SIG_IGN);
+        if (!posix_setrlimit(\POSIX_RLIMIT_FSIZE, 65536, 1048576)) {
+            $this->markTestSkipped('Cannot limit the size of files.');
+        }
+
+        $signer = new SMimeSigner($this->samplesDir.'sign.crt', $this->samplesDir.'sign.key');
+        $this->expectException(\Symfony\Component\Mime\Exception\RuntimeException::class);
+        $this->expectExceptionMessage('Unable to write the message to the temporary file.');
+
+        $part = new class('body') extends TextPart {
+            public function bodyToIterable(): iterable
+            {
+                try {
+                    yield str_repeat('a', 131072);
+                } finally {
+                    posix_setrlimit(\POSIX_RLIMIT_FSIZE, 1048576, 1048576);
+                }
+            }
+        };
+        $signer->sign(new Message(null, $part));
+    }
+
     public function testSignedMessage()
     {
         $message = new Message(
@@ -36,6 +64,17 @@ class SMimeSignerTest extends SMimeTestCase
         $signedMessage = $signer->sign($message);
 
         $this->assertMessageSignatureIsValid($signedMessage, $message);
+    }
+
+    public function testSignedMessageCanBeSentMoreThanOnce()
+    {
+        $message = new Message((new Headers())->addMailboxListHeader('From', ['fabien@symfony.com']), new TextPart('content'));
+        $signedMessage = (new SMimeSigner($this->samplesDir.'sign.crt', $this->samplesDir.'sign.key'))->sign($message);
+
+        $first = clone $signedMessage;
+        $second = clone $signedMessage;
+
+        $this->assertSame(implode('', iterator_to_array($first->getBody()->toIterable(), false)), $second->getBody()->toString());
     }
 
     public function testSignedMessageDoesNotSplitCrlfAcrossChunks()

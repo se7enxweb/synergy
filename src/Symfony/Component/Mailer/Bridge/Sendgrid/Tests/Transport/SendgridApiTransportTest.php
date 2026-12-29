@@ -13,9 +13,12 @@ namespace Symfony\Component\Mailer\Bridge\Sendgrid\Tests\Transport;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\JsonMockResponse;
 use Symfony\Component\Mailer\Bridge\Sendgrid\Header\SuppressionGroupHeader;
 use Symfony\Component\Mailer\Bridge\Sendgrid\Transport\SendgridApiTransport;
 use Symfony\Component\Mailer\Envelope;
+use Symfony\Component\Mailer\Exception\HttpTransportException;
 use Symfony\Component\Mailer\Header\MetadataHeader;
 use Symfony\Component\Mailer\Header\TagHeader;
 use Symfony\Component\Mailer\Header\TrackingHeader;
@@ -162,6 +165,24 @@ class SendgridApiTransportTest extends TestCase
         $mailer = new SendgridApiTransport('foo', $httpClient);
 
         $mailer->send($email);
+    }
+
+    public function testSendThrowsForErrorResponseWithoutErrors()
+    {
+        $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse(['error' => 'Internal Server Error'], [
+            'http_code' => 500,
+        ]));
+        $transport = new SendgridApiTransport('KEY', $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('saif.gmati@symfony.com', 'Saif Eddin'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->text('Hello There!');
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Unable to send an email: {"error":"Internal Server Error"} (code 500).');
+        $transport->send($mail);
     }
 
     public function testCustomHeader()
@@ -311,6 +332,17 @@ class SendgridApiTransportTest extends TestCase
         $this->assertArrayHasKey('content_id', $payload['attachments'][0]);
 
         $this->assertSame('text.txt', $payload['attachments'][0]['content_id']);
+    }
+
+    public function testNamesEqualToZero()
+    {
+        $email = (new Email())->from(new Address('foo@example.com', '0'))->to(new Address('bar@example.com', '0'))->text('foo');
+
+        $method = new \ReflectionMethod(SendgridApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new SendgridApiTransport('KEY'), $email, Envelope::create($email));
+
+        $this->assertSame(['email' => 'foo@example.com', 'name' => '0'], $payload['from']);
+        $this->assertSame([['email' => 'bar@example.com', 'name' => '0']], $payload['personalizations'][0]['to']);
     }
 
     public function testWithSuppressionGroup()

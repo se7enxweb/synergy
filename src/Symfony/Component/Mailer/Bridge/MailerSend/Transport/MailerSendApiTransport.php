@@ -13,7 +13,6 @@ namespace Symfony\Component\Mailer\Bridge\MailerSend\Transport;
 
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Log\LoggerInterface;
-use Symfony\Component\HttpClient\Exception\JsonException;
 use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mailer\Exception\HttpTransportException;
 use Symfony\Component\Mailer\Exception\TransportException;
@@ -66,17 +65,20 @@ final class MailerSendApiTransport extends AbstractApiTransport implements Remot
         }
 
         try {
-            $result = '' !== $content ? $response->toArray(false) : null;
-        } catch (JsonException $e) {
+            $result = '' !== $content ? json_decode($content, true, 512, \JSON_THROW_ON_ERROR | \JSON_BIGINT_AS_STRING) : null;
+            if ('' !== $content && !\is_array($result)) {
+                throw new \JsonException('Expected a JSON object.');
+            }
+        } catch (\JsonException $e) {
             throw new HttpTransportException(\sprintf('Unable to send an email: "%s" (code %d).', $content, $statusCode), $response, 0, $e);
         }
 
         if (202 !== $statusCode) {
-            throw new HttpTransportException('Unable to send an email: '.($result['message'] ?? '').\sprintf(' (code %d).', $statusCode), $response);
+            throw new HttpTransportException('Unable to send an email: '.($result['message'] ?? $content).\sprintf(' (code %d).', $statusCode), $response);
         }
 
         if (isset($result['warnings'][0]['type']) && 'ALL_SUPPRESSED' === $result['warnings'][0]['type']) {
-            throw new HttpTransportException('Unable to send an email: '.$result['message'] ?? 'All suppressed', $response);
+            throw new HttpTransportException('Unable to send an email: '.($result['message'] ?? 'All suppressed'), $response);
         }
 
         if (isset($headers['x-message-id'][0])) {
@@ -96,7 +98,7 @@ final class MailerSendApiTransport extends AbstractApiTransport implements Remot
             'from' => array_filter([
                 'email' => $sender->getAddress(),
                 'name' => $sender->getName(),
-            ]),
+            ], static fn (string $value) => '' !== $value),
             'to' => $this->prepareAddresses($recipients),
         ];
         if (null === $template || null !== $email->getSubject()) {
@@ -125,11 +127,11 @@ final class MailerSendApiTransport extends AbstractApiTransport implements Remot
             $payload['bcc'] = $this->prepareAddresses($bcc);
         }
 
-        if ($email->getTextBody()) {
+        if ('' !== ($email->getTextBody() ?? '')) {
             $payload['text'] = $email->getTextBody();
         }
 
-        if ($email->getHtmlBody()) {
+        if ('' !== ($email->getHtmlBody() ?? '')) {
             $payload['html'] = $email->getHtmlBody();
         }
 
@@ -192,7 +194,7 @@ final class MailerSendApiTransport extends AbstractApiTransport implements Remot
 
             if ('inline' === $headers->getHeaderBody('Content-Disposition')) {
                 $att['disposition'] = 'inline';
-                $att['id'] = $attachment->getContentId();
+                $att['id'] = !$attachment->hasContentId() && preg_match('/^[\w-]+([.@][\w-]+)*$/D', $filename) ? $filename : $attachment->getContentId();
             }
 
             $attachments[] = $att;

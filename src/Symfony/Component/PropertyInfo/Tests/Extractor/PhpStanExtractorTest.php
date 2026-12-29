@@ -20,6 +20,7 @@ use Symfony\Component\PropertyInfo\Tests\Fixtures\ConstructorDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\ConstructorDummyWithoutDocBlock;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\ConstructorDummyWithPropertyDocBlock;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\ConstructorDummyWithUnsupportedType;
+use Symfony\Component\PropertyInfo\Tests\Fixtures\ConstructorDummyWithUntypedParams;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\ConstructorDummyWithVarTagsDocBlock;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\DefaultValue;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\DockBlockFallback;
@@ -410,6 +411,23 @@ class PhpStanExtractorTest extends TestCase
         $this->assertNull($this->extractor->getTypeFromConstructor(ConstructorDummyWithUnsupportedType::class, 'flags'));
     }
 
+    #[DataProvider('constructorTypesWithUntypedParamsProvider')]
+    public function testExtractConstructorTypesWithUntypedParams(string $property, ?Type $type)
+    {
+        $this->assertEquals($type, $this->extractor->getTypeFromConstructor(ConstructorDummyWithUntypedParams::class, $property));
+        $this->assertEquals($type, $this->extractor->getType(ConstructorDummyWithUntypedParams::class, $property));
+    }
+
+    /**
+     * @return iterable<array{0: string, 1: ?Type}>
+     */
+    public static function constructorTypesWithUntypedParamsProvider(): iterable
+    {
+        yield ['name', null];
+        yield ['flags', null];
+        yield ['tags', Type::list(Type::string())];
+    }
+
     /**
      * @return iterable<array{0: string, 1: ?Type}>
      */
@@ -784,6 +802,10 @@ class PhpStanExtractorTest extends TestCase
         yield 'parent method' => [PhpDocInheritance\ChildDummy::class, 'items', $items];
         yield 'parent method without native types' => [PhpDocInheritance\ChildDummy::class, 'untyped', $items];
         yield 'native type added by the override' => [PhpDocInheritance\ChildDummy::class, 'addedNative', $items];
+        yield 'native type that fits the inherited type' => [PhpDocInheritance\AddsNativeTypes::class, 'collection', Type::nullable(Type::collection(Type::object(\Traversable::class), Type::object(PhpDocInheritance\Item::class), Type::int()))];
+        yield 'native type more precise than mixed' => [PhpDocInheritance\AddsNativeTypes::class, 'id', null];
+        yield 'native type more precise than the inherited types of the accessor and of the mutator' => [PhpDocInheritance\AddsNativeTypes::class, 'owner', null];
+        yield 'native array more precise than an inherited iterable' => [PhpDocInheritance\AddsNativeTypes::class, 'lines', null];
         yield 'docblock with a description only' => [PhpDocInheritance\ChildDummy::class, 'described', $items];
         yield 'docblock with another tag' => [PhpDocInheritance\ChildDummy::class, 'deprecated', $items];
         yield 'inheritDoc' => [PhpDocInheritance\ChildDummy::class, 'inheritDoc', $items];

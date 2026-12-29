@@ -60,8 +60,8 @@ final class PostalApiTransport extends AbstractApiTransport
             throw new HttpTransportException('Could not reach the remote Postal server.', $response, 0, $e);
         }
 
-        if (200 !== $statusCode) {
-            throw new HttpTransportException('Unable to send an email: '.$result['message'].\sprintf(' (code %d).', $statusCode), $response);
+        if (200 !== $statusCode || 'error' === ($result['status'] ?? null) || !isset($result['data']['message_id'])) {
+            throw new HttpTransportException('Unable to send an email: '.($result['message'] ?? $result['data']['message'] ?? $response->getContent(false)).\sprintf(' (code %d).', $statusCode), $response);
         }
 
         $sentMessage->setMessageId($result['data']['message_id']);
@@ -73,19 +73,19 @@ final class PostalApiTransport extends AbstractApiTransport
     {
         $payload = [
             'from' => $envelope->getSender()->toString(),
-            'to' => array_map(static fn (Address $address) => $address->toString(), $this->getRecipients($email, $envelope)),
+            'to' => \array_map(static fn (Address $address) => $address->toString(), $this->getRecipients($email, $envelope)),
             'subject' => $email->getSubject(),
         ];
         if ($emails = $email->getCc()) {
-            $payload['cc'] = array_map(static fn (Address $address) => $address->toString(), $emails);
+            $payload['cc'] = \array_map(static fn (Address $address) => $address->toString(), $emails);
         }
         if ($emails = $email->getBcc()) {
-            $payload['bcc'] = array_map(static fn (Address $address) => $address->getAddress(), $emails);
+            $payload['bcc'] = \array_map(static fn (Address $address) => $address->getAddress(), $emails);
         }
-        if ($email->getTextBody()) {
+        if ('' !== ($email->getTextBody() ?? '')) {
             $payload['plain_body'] = $email->getTextBody();
         }
-        if ($email->getHtmlBody()) {
+        if ('' !== ($email->getHtmlBody() ?? '')) {
             $payload['html_body'] = $email->getHtmlBody();
         }
         if ($attachments = $this->prepareAttachments($email)) {

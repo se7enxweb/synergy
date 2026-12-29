@@ -16,6 +16,7 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\JsonMockResponse;
 use Symfony\Component\Mailer\Bridge\Mailomat\Transport\MailomatApiTransport;
+use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mailer\Exception\HttpTransportException;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\Email;
@@ -105,6 +106,37 @@ class MailomatApiTransportTest extends TestCase
         $this->assertSame('foobar', $message->getMessageId());
     }
 
+    public function testSendToTheRecipientsOfTheEnvelope()
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options): ResponseInterface {
+            $body = json_decode($options['body'], true);
+            $this->assertSame([['email' => 'redirect@mailomat.swiss']], $body['to']);
+            $this->assertSame([['email' => 'cc@mailomat.swiss']], $body['cc']);
+            $this->assertSame([['email' => 'bcc@mailomat.swiss']], $body['bcc']);
+
+            return new JsonMockResponse(['messageUuid' => 'foobar'], [
+                'http_code' => 202,
+            ]);
+        });
+
+        $transport = new MailomatApiTransport(self::KEY, $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->from('from@mailomat.swiss')
+            ->to('to@mailomat.swiss')
+            ->cc('cc@mailomat.swiss')
+            ->bcc('bcc@mailomat.swiss')
+            ->text('Hello There!');
+        $envelope = new Envelope(new Address('from@mailomat.swiss'), [
+            new Address('redirect@mailomat.swiss'),
+            new Address('cc@mailomat.swiss'),
+            new Address('bcc@mailomat.swiss'),
+        ]);
+
+        $transport->send($mail, $envelope);
+    }
+
     public function testSendWithInlineAttachments()
     {
         $image = (new DataPart('image', 'logo.png', 'image/png'))->asInline();
@@ -174,5 +206,34 @@ class MailomatApiTransportTest extends TestCase
         $this->expectException(HttpTransportException::class);
         $this->expectExceptionMessage('Unable to send an email: You must specify either text or html; (from) Dieser Wert sollte nicht null sein.; (to[1].email) Dieser Wert sollte nicht leer sein.; (subject) Dieser Wert sollte nicht leer sein. (code 422)');
         $transport->send($mail);
+    }
+
+    public function testSendThrowsForErrorResponseWithoutViolations()
+    {
+        $client = new MockHttpClient(static fn (string $method, string $url, array $options): ResponseInterface => new JsonMockResponse(['error' => 'Internal Server Error'], [
+            'http_code' => 500,
+        ]));
+        $transport = new MailomatApiTransport(self::KEY, $client);
+
+        $mail = new Email();
+        $mail->subject('Hello!')
+            ->to(new Address('saif.gmati@symfony.com', 'Saif Eddin'))
+            ->from(new Address('fabpot@symfony.com', 'Fabien'))
+            ->text('Hello There!');
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('Unable to send an email: {"error":"Internal Server Error"} (code 500).');
+        $transport->send($mail);
+    }
+
+    public function testNamesEqualToZero()
+    {
+        $email = (new Email())->from(new Address('foo@example.com', '0'))->to(new Address('bar@example.com', '0'))->text('foo');
+
+        $method = new \ReflectionMethod(MailomatApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new MailomatApiTransport(self::KEY), $email, Envelope::create($email));
+
+        $this->assertSame(['email' => 'foo@example.com', 'name' => '0'], $payload['from']);
+        $this->assertSame([['email' => 'bar@example.com', 'name' => '0']], $payload['to']);
     }
 }

@@ -926,7 +926,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
 
     public function getServiceIds(): array
     {
-        return array_map('strval', array_unique(array_merge(array_keys($this->getDefinitions()), array_keys($this->aliasDefinitions), parent::getServiceIds())));
+        return \array_map('strval', array_unique(array_merge(array_keys($this->getDefinitions()), array_keys($this->aliasDefinitions), parent::getServiceIds())));
     }
 
     /**
@@ -1248,7 +1248,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
         }
 
         if (!array_is_list($arguments)) {
-            $arguments = array_combine(array_map(static fn ($k) => preg_replace('/^.*\\$/', '', $k), array_keys($arguments)), $arguments);
+            $arguments = array_combine(\array_map(static fn ($k) => preg_replace('/^.*\\$/', '', $k), array_keys($arguments)), $arguments);
         }
 
         if (null !== $factory) {
@@ -1366,7 +1366,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
             $value = fn () => $this->resolveServices($reference);
         } elseif ($value instanceof EnvClosureArgument) {
             $expr = $value->getValue();
-            $envClosure = new EnvClosure(fn () => $this->resolveEnvPlaceholders($expr, true), $value->getDefault());
+            $envClosure = new EnvClosure(fn () => $this->getParameterBag()->unescapeValue($this->resolveEnvPlaceholders($expr, true)), $value->getDefault());
             $value = $value->isStringable() ? $envClosure : $envClosure->__invoke(...);
         } elseif ($value instanceof IteratorArgument) {
             $value = new RewindableGenerator(function () use ($value, &$inlineServices) {

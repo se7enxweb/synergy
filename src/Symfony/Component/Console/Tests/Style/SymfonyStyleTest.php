@@ -14,6 +14,8 @@ namespace Symfony\Component\Console\Tests\Style;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\ConsoleEvents;
+use Symfony\Component\Console\Event\QuestionAnsweredEvent;
 use Symfony\Component\Console\Exception\RuntimeException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Helper\Helper;
@@ -28,8 +30,11 @@ use Symfony\Component\Console\Output\ConsoleSectionOutput;
 use Symfony\Component\Console\Output\NullOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Output\StreamOutput;
+use Symfony\Component\Console\Question\Question;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\EventDispatcher\EventDispatcher;
+use Symfony\Component\Validator\Constraints\NotBlank;
 
 class SymfonyStyleTest extends TestCase
 {
@@ -72,14 +77,14 @@ class SymfonyStyleTest extends TestCase
     {
         $baseDir = __DIR__.'/../Fixtures/Style/SymfonyStyle';
 
-        return array_map(null, glob($baseDir.'/command/interactive_command_*.php'), glob($baseDir.'/output/interactive_output_*.txt'));
+        return \array_map(null, glob($baseDir.'/command/interactive_command_*.php'), glob($baseDir.'/output/interactive_output_*.txt'));
     }
 
     public static function inputCommandToOutputFilesProvider()
     {
         $baseDir = __DIR__.'/../Fixtures/Style/SymfonyStyle';
 
-        return array_map(null, glob($baseDir.'/command/command_*.php'), glob($baseDir.'/output/output_*.txt'));
+        return \array_map(null, glob($baseDir.'/command/command_*.php'), glob($baseDir.'/output/output_*.txt'));
     }
 
     public function testOutputProgressIterate()
@@ -216,9 +221,9 @@ class SymfonyStyleTest extends TestCase
         $lines = array_filter(explode("\n", $display), static fn (string $line): bool => '' !== trim($line));
 
         $this->assertStringContainsString("\u{FFFD}", $display);
-        $this->assertSame(str_replace([' ', "\xB3"], ['', "\u{FFFD}"], $message), str_replace(' ', '', implode('', array_map(static fn (string $line): string => substr($line, 9), $lines))));
+        $this->assertSame(str_replace([' ', "\xB3"], ['', "\u{FFFD}"], $message), str_replace(' ', '', implode('', \array_map(static fn (string $line): string => substr($line, 9), $lines))));
         $this->assertGreaterThan(1, \count($lines), 'The message is wrapped over several lines.');
-        $this->assertCount(1, array_unique(array_map(Helper::width(...), $lines)), 'Every line of the block is padded to the same width.');
+        $this->assertCount(1, array_unique(\array_map(Helper::width(...), $lines)), 'Every line of the block is padded to the same width.');
     }
 
     public function testBlockWithWideCharactersFitsInTheLineLength()
@@ -234,7 +239,23 @@ class SymfonyStyleTest extends TestCase
         $lines = array_filter(explode("\n", $this->tester->getDisplay(true)), static fn (string $line): bool => '' !== trim($line));
 
         $this->assertGreaterThan(1, \count($lines), 'The message is wrapped over several lines.');
-        $this->assertSame([120], array_values(array_unique(array_map(Helper::width(...), $lines))), 'Every line of the block uses the line length.');
+        $this->assertSame([120], array_values(array_unique(\array_map(Helper::width(...), $lines))), 'Every line of the block uses the line length.');
+    }
+
+    public function testListingIndentsTheLinesOfAnItem()
+    {
+        $output = new BufferedOutput();
+        (new SymfonyStyle(new ArrayInput([]), $output))->listing(["first\n  nested\n\nsecond", 'third']);
+
+        $this->assertSame(" * first\n     nested\n\n   second\n * third\n\n", str_replace(\PHP_EOL, "\n", $output->fetch()));
+    }
+
+    public function testListingKeepsTheItemsThatAreIndentedAlready()
+    {
+        $output = new BufferedOutput();
+        (new SymfonyStyle(new ArrayInput([]), $output))->listing(["first\n     * nested\n", 'second']);
+
+        $this->assertSame(" * first\n     * nested\n\n * second\n\n", str_replace(\PHP_EOL, "\n", $output->fetch()));
     }
 
     public function testErrorKeepsAnEscapedTagThatIsWrappedAsText()
@@ -251,7 +272,45 @@ class SymfonyStyleTest extends TestCase
 
         $lines = array_filter(explode("\n", $this->tester->getDisplay(true)), static fn (string $line): bool => '' !== trim($line));
 
-        $this->assertSame($message, implode('', array_map(static fn (string $line): string => trim(substr($line, 9)), $lines)));
+        $this->assertSame($message, implode('', \array_map(static fn (string $line): string => trim(substr($line, 9)), $lines)));
+    }
+
+    #[DataProvider('provideChoiceDefaults')]
+    public function testChoiceReturnsTheDefault(array $choices, mixed $default, bool $multiSelect, mixed $expected, string $prompt)
+    {
+        $answer = null;
+        $this->command->setCode(static function (InputInterface $input, OutputInterface $output) use ($choices, $default, $multiSelect, &$answer): int {
+            $answer = (new SymfonyStyle($input, $output))->choice('Pick', $choices, $default, $multiSelect);
+
+            return Command::SUCCESS;
+        });
+
+        $this->tester->setInputs(['']);
+        $this->tester->execute([], ['interactive' => true]);
+
+        $this->assertSame($expected, $answer);
+        $this->assertStringContainsString('Pick ['.$prompt.']:', $this->tester->getDisplay());
+
+        $answer = null;
+        $this->tester->execute([], ['interactive' => false]);
+
+        $this->assertSame($expected, $answer);
+    }
+
+    public static function provideChoiceDefaults(): iterable
+    {
+        yield 'value that is not a key' => [['a', 'b'], 'b', false, 'b', 'b'];
+        yield 'key' => [['a', 'b'], 1, false, 'b', 'b'];
+        yield 'value whose key is another value' => [[1, 2, 4, 8], 2, false, 2, '2'];
+        yield 'string value whose key is another value' => [['1', '2', '3'], '3', false, '3', '3'];
+        yield 'value whose string key is another value' => [['a' => 'b', 'b' => 'a'], 'b', false, 'a', 'b'];
+        yield 'multiselect value whose key is another value' => [['1', '2', '3'], '2', true, ['2'], '2'];
+        yield 'multiselect number whose key is another value' => [[1, 2, 4, 8], '2', true, [2], '2'];
+        yield 'multiselect values that are keys' => [['1', '2', '3'], '1,2', true, ['1', '2'], '1, 2'];
+        yield 'multiselect value with a comma' => [['a, b', 'c'], 'a, b', true, ['a, b'], 'a, b'];
+        yield 'duplicated value' => [['a', 'a', 'b'], 'a', false, 'a', 'a'];
+        yield 'false for a zero whose key is a value' => [[0, 1], false, false, 0, '0'];
+        yield 'float that truncates to another value' => [['1', '0.5', '1.5'], 1.5, false, '1.5', '1.5'];
     }
 
     public function testGetErrorStyle()
@@ -277,6 +336,28 @@ class SymfonyStyleTest extends TestCase
 
         $io = new SymfonyStyle($input, $output);
         $io->getErrorStyle()->write('');
+    }
+
+    public function testGetErrorStyleKeepsTheEventDispatcher()
+    {
+        $dispatcher = new EventDispatcher();
+        $answers = [];
+        $dispatcher->addListener(ConsoleEvents::QUESTION_ANSWERED, static function (QuestionAnsweredEvent $event) use (&$answers) {
+            $answers[] = $event->value;
+        });
+
+        $input = new ArrayInput([]);
+        $stream = fopen('php://memory', 'r+');
+        fwrite($stream, "foo\n");
+        rewind($stream);
+        $input->setStream($stream);
+
+        $question = (new Question('Name?'))->setConstraints([new NotBlank()]);
+
+        $io = new SymfonyStyle($input, new NullOutput(), $dispatcher);
+
+        $this->assertSame('foo', $io->getErrorStyle()->askQuestion($question));
+        $this->assertSame(['foo'], $answers);
     }
 
     public function testCreateTableWithConsoleOutput()
@@ -447,6 +528,18 @@ class SymfonyStyleTest extends TestCase
         $style->section('Next');
 
         $this->assertSame("\n\nNext\n----\n\n", self::normalizeLineBreaks($output->fetch()));
+    }
+
+    public function testTitleAndSectionUnderlineTheLongestLine()
+    {
+        $output = new BufferedOutput();
+        $style = new SymfonyStyle(new ArrayInput([]), $output);
+
+        $style->title("Long title\nend");
+        $style->section("<info>ab</info>\nabcd");
+        $style->section('Åland');
+
+        $this->assertSame("\nLong title\nend\n==========\n\nab\nabcd\n----\n\nÅland\n-----\n\n", self::normalizeLineBreaks($output->fetch()));
     }
 
     public function testMemoryConsumption()

@@ -16,6 +16,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use Symfony\Bridge\PhpUnit\ClockMock;
 use Symfony\Component\Messenger\Bridge\Amqp\Tests\Fixtures\DummyMessage;
 use Symfony\Component\Messenger\Bridge\Amqp\Transport\AmqpFactory;
 use Symfony\Component\Messenger\Bridge\Amqp\Transport\AmqpStamp;
@@ -279,6 +280,7 @@ class ConnectionTest extends TestCase
             'sasl_method=EXTERNAL' => 'Option "sasl_method" of the AMQP Messenger transport must be an integer.',
             'read_timeout=abc' => 'Option "read_timeout" of the AMQP Messenger transport must be a number.',
             'confirm_timeout=1s' => 'Option "confirm_timeout" of the AMQP Messenger transport must be a number.',
+            'confirm_timeout=-0.5' => 'Option "confirm_timeout" of the AMQP Messenger transport must be greater than or equal to zero.',
             'auto_setup=nope' => 'Option "auto_setup" of the AMQP Messenger transport must be a boolean.',
             'persistent=nope' => 'Option "persistent" of the AMQP Messenger transport must be a boolean.',
             'delay[daily_delay_queues]=nope' => 'Option "delay.daily_delay_queues" of the AMQP Messenger transport must be a boolean.',
@@ -301,6 +303,14 @@ class ConnectionTest extends TestCase
         $this->expectExceptionMessage('Option "heartbeat" of the AMQP Messenger transport must be an integer.');
 
         Connection::fromDsn('amqp://localhost', ['heartbeat' => 1.5]);
+    }
+
+    public function testNegativeConfirmTimeoutIsRejectedBeforePublishing()
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Option "confirm_timeout" of the AMQP Messenger transport must be greater than or equal to zero.');
+
+        new Connection(['confirm_timeout' => -1], [], []);
     }
 
     public function testCredentialsAreNotExposedInTrace()
@@ -971,6 +981,26 @@ class ConnectionTest extends TestCase
         $connection = Connection::fromDsn('amqp://localhost', [], $factory);
 
         $connection->publish('{}', ['x-some-headers' => 'foo'], -5000);
+    }
+
+    public function testDailyDelayQueueKeepsItsRoutingKeyAcrossMidnight()
+    {
+        $factory = new TestAmqpFactory(
+            $this->createStub(\AMQPConnection::class),
+            $this->createStub(\AMQPChannel::class),
+            $queue = $this->createMock(\AMQPQueue::class),
+            $exchange = $this->createMock(\AMQPExchange::class)
+        );
+
+        ClockMock::withClockMock(strtotime('2026-01-01 23:59:59'));
+        $key = 'delay_messages__5000_delay_2026-01-01';
+        $queue->expects($this->once())->method('bind')->with('delays', $key)->willReturnCallback(static function () {
+            ClockMock::withClockMock(time() + 2);
+        });
+        $exchange->expects($this->once())->method('publish')->with('{}', $key);
+
+        $connection = Connection::fromDsn('amqp://localhost?auto_setup=0&delay[daily_delay_queues]=1', [], $factory);
+        $connection->publish('{}', [], 5000);
     }
 
     public function testItDelaysTheMessageWithDailyDelayQueues()

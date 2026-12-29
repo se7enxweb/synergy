@@ -51,6 +51,48 @@ class PropertyPathBuilderTest extends TestCase
         $this->assertEquals($path, $this->builder->getPropertyPath());
     }
 
+    public function testAppendNullSafeElements()
+    {
+        $builder = new PropertyPathBuilder('customer?.orders');
+        $builder->append('[first?].address?.city');
+
+        $this->assertEquals(new PropertyPath('customer?.orders[first?].address?.city'), $builder->getPropertyPath());
+    }
+
+    public function testReplaceWithNullSafeElements()
+    {
+        $builder = new PropertyPathBuilder('order.item.name');
+        $builder->replace(1, 1, 'root.items?[first?].id', 1, 2);
+
+        $this->assertEquals(new PropertyPath('order.items?[first?].name'), $builder->getPropertyPath());
+    }
+
+    #[DataProvider('provideEscapedPaths')]
+    public function testAppendEscapedElements(string $path)
+    {
+        $builder = new PropertyPathBuilder($path);
+
+        $this->assertEquals(new PropertyPath($path), $builder->getPropertyPath());
+    }
+
+    #[DataProvider('provideEscapedPaths')]
+    public function testReplaceWithEscapedElements(string $path)
+    {
+        $builder = new PropertyPathBuilder('root.old');
+        $builder->replace(1, 1, $path);
+
+        $this->assertEquals(new PropertyPath('root.'.$path), $builder->getPropertyPath());
+    }
+
+    public static function provideEscapedPaths(): iterable
+    {
+        yield ['first\.name.child'];
+        yield ['first\[name].child'];
+        yield ['first\.name?.child'];
+        yield ['parent\\\\.child'];
+        yield ['parent[key].first\.name'];
+    }
+
     public function testAppendProperty()
     {
         $this->builder->appendProperty('new1');
@@ -133,6 +175,23 @@ class PropertyPathBuilderTest extends TestCase
         $path = new PropertyPath('old1.new1.old3[old4][old5].old6');
 
         $this->assertEquals($path, $this->builder->getPropertyPath());
+    }
+
+    public function testReplaceByPropertyEscapesIndexName()
+    {
+        $builder = new PropertyPathBuilder('data[unit.price]');
+        $builder->replaceByProperty(1);
+
+        $this->assertSame(['data', 'unit.price'], $builder->getPropertyPath()->getElements());
+        $this->assertFalse($builder->getPropertyPath()->isIndex(1));
+    }
+
+    public function testReplaceByPropertyWithEscapedName()
+    {
+        $builder = new PropertyPathBuilder('data[old]');
+        $builder->replaceByProperty(1, 'unit\\.price');
+
+        $this->assertSame(['data', 'unit.price'], $builder->getPropertyPath()->getElements());
     }
 
     public function testReplaceByPropertyWithoutName()

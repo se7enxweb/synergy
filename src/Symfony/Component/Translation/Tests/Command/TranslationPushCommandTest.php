@@ -44,6 +44,17 @@ class TranslationPushCommandTest extends TranslationProviderTestCase
         putenv($this->colSize ? 'COLUMNS='.$this->colSize : 'COLUMNS');
     }
 
+    public function testMissingDirectoryDoesNotDeleteRemoteTranslations()
+    {
+        $this->fs->remove($this->translationAppDir.'/translations');
+        $provider = $this->createMock(ProviderInterface::class);
+        $provider->method('read')->willReturn(new TranslatorBag());
+        $provider->expects($this->never())->method('delete');
+
+        $tester = $this->createCommandTester($provider);
+        $this->assertSame(1, $tester->execute(['--delete-missing' => true]));
+    }
+
     public function testPushNewMessages()
     {
         $arrayLoader = new ArrayLoader();
@@ -134,6 +145,23 @@ class TranslationPushCommandTest extends TranslationProviderTestCase
         $tester->execute(['--locales' => ['en', 'fr'], '--domains' => ['messages']]);
 
         $this->assertStringContainsString('[OK] New local translations has been sent to "null" (for "en, fr" locale(s), and "messages" domain(s)).', trim($tester->getDisplay()));
+    }
+
+    public function testPushMessagesWithSameTextAsIntlIcuMessages()
+    {
+        $this->createFile(['foo' => 'same']);
+        $this->createFile(['bar' => 'same'], 'en', 'messages+intl-icu.%locale%.xlf');
+
+        $provider = $this->createMock(ProviderInterface::class);
+        $provider->method('__toString')->willReturn('null://default');
+        $provider->expects($this->once())
+            ->method('write')
+            ->with($this->callback(static fn (TranslatorBag $bag) => ['messages' => ['bar' => 'same', 'foo' => 'same']] === $bag->getCatalogue('en')->all()));
+
+        $tester = $this->createCommandTester($provider);
+        $tester->execute(['--force' => true, '--domains' => ['messages']]);
+
+        $this->assertSame(0, $tester->getStatusCode());
     }
 
     public function testPushForceMessages()

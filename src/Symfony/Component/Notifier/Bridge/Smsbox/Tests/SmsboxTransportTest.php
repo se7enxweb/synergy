@@ -71,6 +71,75 @@ final class SmsboxTransportTest extends TransportTestCase
         $this->assertSame('12345678', $sentMessage->getMessageId());
     }
 
+    public function testExpertModeSendsSender()
+    {
+        $message = new SmsMessage('+33612345678', 'Hello!');
+
+        $client = new MockHttpClient(function (string $method, string $url, $request): ResponseInterface {
+            $this->assertSame('dest=%2B33612345678&msg=Hello%21&id=1&usage=symfony&mode=Expert&strategy=4&origine=SENDER', $request['body']);
+
+            return new MockResponse('OK 12345678');
+        });
+
+        $transport = new SmsboxTransport('apikey', Mode::Expert, Strategy::Marketing, 'SENDER', $client);
+        $transport->send($message);
+    }
+
+    public function testExpertModeFromOptionsSendsSender()
+    {
+        $message = new SmsMessage('+33612345678', 'Hello!');
+        $message->options((new SmsboxOptions())->mode(Mode::Expert)->sender('OPTSENDER'));
+
+        $client = new MockHttpClient(function (string $method, string $url, $request): ResponseInterface {
+            $this->assertSame('mode=Expert&dest=%2B33612345678&msg=Hello%21&id=1&usage=symfony&strategy=4&origine=OPTSENDER', $request['body']);
+
+            return new MockResponse('OK 12345678');
+        });
+
+        $this->createTransport($client)->send($message);
+    }
+
+    public function testExpertModeSendsSenderOfMessage()
+    {
+        $message = new SmsMessage('+33612345678', 'Hello!', 'MSGSENDER');
+
+        $client = new MockHttpClient(function (string $method, string $url, $request): ResponseInterface {
+            $this->assertSame('dest=%2B33612345678&msg=Hello%21&id=1&usage=symfony&mode=Expert&strategy=4&origine=MSGSENDER', $request['body']);
+
+            return new MockResponse('OK 12345678');
+        });
+
+        $transport = new SmsboxTransport('apikey', Mode::Expert, Strategy::Marketing, 'SENDER', $client);
+        $transport->send($message);
+    }
+
+    public function testExpertModeSendsSenderOfOptionsBeforeSenderOfMessage()
+    {
+        $message = new SmsMessage('+33612345678', 'Hello!', 'MSGSENDER', (new SmsboxOptions())->sender('OPTSENDER'));
+
+        $client = new MockHttpClient(function (string $method, string $url, $request): ResponseInterface {
+            $this->assertSame('dest=%2B33612345678&msg=Hello%21&id=1&usage=symfony&mode=Expert&strategy=4&origine=OPTSENDER', $request['body']);
+
+            return new MockResponse('OK 12345678');
+        });
+
+        $transport = new SmsboxTransport('apikey', Mode::Expert, Strategy::Marketing, 'SENDER', $client);
+        $transport->send($message);
+    }
+
+    public function testStandardModeDoesNotSendSenderOfMessage()
+    {
+        $message = new SmsMessage('+33612345678', 'Hello!', 'MSGSENDER');
+
+        $client = new MockHttpClient(function (string $method, string $url, $request): ResponseInterface {
+            $this->assertSame('dest=%2B33612345678&msg=Hello%21&id=1&usage=symfony&mode=Standard&strategy=4', $request['body']);
+
+            return new MockResponse('OK 12345678');
+        });
+
+        $this->createTransport($client)->send($message);
+    }
+
     public function testBasicQueryFailed()
     {
         $this->expectException(TransportException::class);
@@ -163,6 +232,33 @@ final class SmsboxTransportTest extends TransportTestCase
         $sentMessage = $transport->send($message);
 
         $this->assertSame('12345678', $sentMessage->getMessageId());
+    }
+
+    public function testQueryVariableIgnoresNumbersOutsidePlaceholders()
+    {
+        $message = new SmsMessage('0612345678', 'Order 1234: %1%');
+
+        $client = new MockHttpClient(function (string $method, string $url, $request): ResponseInterface {
+            $this->assertSame('dest=0612345678%3Bshipped&msg=Order+1234%3A+%251%25&id=1&usage=symfony&mode=Standard&strategy=4&personnalise=1', $request['body']);
+
+            return new MockResponse('OK 12345678');
+        });
+
+        $transport = $this->createTransport($client);
+        $message->options((new SmsboxOptions())->variable(['shipped']));
+
+        $this->assertSame('12345678', $transport->send($message)->getMessageId());
+    }
+
+    public function testQueryVariableWithoutPlaceholder()
+    {
+        $transport = $this->createTransport(new MockHttpClient(static fn (): ResponseInterface => new MockResponse()));
+        $message = (new SmsMessage('0612345678', 'Hello'))->options((new SmsboxOptions())->variable(['foo']));
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Expected 0 variable, got 1.');
+
+        $transport->send($message);
     }
 
     public function testSmsboxOptionsInvalidDateTimeAndDate()

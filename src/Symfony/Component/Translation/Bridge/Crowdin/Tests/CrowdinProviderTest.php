@@ -793,6 +793,39 @@ class CrowdinProviderTest extends ProviderTestCase
         $provider->write($translatorBag);
     }
 
+    public function testWriteUpdateFileKeepsNumericKeys()
+    {
+        $dumper = new XliffFileDumper();
+        $remoteCatalogue = new MessageCatalogue('en', ['messages' => ['a' => 'trans_en_a', '404' => 'trans_en_404']]);
+        $localCatalogue = new MessageCatalogue('en', ['messages' => ['404' => 'trans_en_404', '500' => 'trans_en_500']]);
+        $updatedContent = null;
+
+        $client = new MockHttpClient([
+            new JsonMockResponse(['data' => [['data' => ['id' => 12, 'name' => 'messages.xlf']]]]),
+            new JsonMockResponse(['data' => ['sourceLanguageId' => 'en', 'targetLanguageIds' => [], 'languageMapping' => []]]),
+            new JsonMockResponse(['data' => ['url' => 'https://file.url']]),
+            new MockResponse($dumper->formatCatalogue($remoteCatalogue, 'messages', ['default_locale' => 'en'])),
+            static function (string $method, string $url, array $options) use (&$updatedContent): ResponseInterface {
+                $updatedContent = $options['body'];
+
+                return new JsonMockResponse(['data' => ['id' => 19]], ['http_code' => 201]);
+            },
+            new JsonMockResponse(['data' => ['id' => 12, 'name' => 'messages.xlf']]),
+        ], 'https://api.crowdin.com/api/v2/projects/1/');
+
+        $translatorBag = new TranslatorBag();
+        $translatorBag->addCatalogue($localCatalogue);
+
+        $provider = self::createProvider($client, new XliffFileLoader(), new NullLogger(), 'en', 'api.crowdin.com/api/v2/projects/1/');
+        $provider->write($translatorBag);
+
+        $this->assertSame(6, $client->getRequestsCount());
+        $this->assertSame(
+            ['a' => 'trans_en_a', 404 => 'trans_en_404', 500 => 'trans_en_500'],
+            (new XliffFileLoader())->load($updatedContent, 'en')->all('messages')
+        );
+    }
+
     #[DataProvider('getResponsesForProcessAddFileAndUploadTranslations')]
     public function testCompleteWriteProcessAddFileAndUploadTranslations(TranslatorBag $translatorBag, string $expectedLocale, string $expectedMessagesTranslationsContent)
     {
@@ -2239,6 +2272,53 @@ class CrowdinProviderTest extends ProviderTestCase
         }
     }
 
+    public function testDeleteFindsDomainsOnLaterPages()
+    {
+        $downloaded = null;
+        $responses = [
+            new JsonMockResponse(['data' => [['data' => ['id' => 1, 'name' => 'admin.xlf']]], 'pagination' => ['offset' => 0, 'limit' => 1]]),
+            function (string $method, string $url, array $options): ResponseInterface {
+                $this->assertSame(1, $options['query']['offset']);
+
+                return new JsonMockResponse(['data' => [['data' => ['id' => 2, 'name' => 'messages.xlf']]], 'pagination' => ['offset' => 1, 'limit' => 500]]);
+            },
+            static function (string $method, string $url) use (&$downloaded): ResponseInterface {
+                $downloaded = $url;
+
+                return new MockResponse('', ['http_code' => 500]);
+            },
+        ];
+        $provider = self::createProvider((new MockHttpClient($responses))->withOptions(['base_uri' => 'https://api.crowdin.com/api/v2/']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $bag = new TranslatorBag();
+        $bag->addCatalogue(new MessageCatalogue('en', ['messages' => ['obsolete' => 'Old']]));
+
+        try {
+            $provider->delete($bag);
+        } catch (\Exception) {
+        }
+
+        $this->assertSame('https://api.crowdin.com/api/v2/projects/1/files/2/download', $downloaded);
+    }
+
+    public function testRateLimitedFileCreationFails()
+    {
+        $this->xliffFileDumper = new XliffFileDumper();
+        $provider = self::createProvider(new MockHttpClient([
+            new JsonMockResponse(['data' => []]),
+            new JsonMockResponse(['data' => ['sourceLanguageId' => 'en', 'targetLanguageIds' => [], 'languageMapping' => []]]),
+            new JsonMockResponse(['data' => ['id' => 19]], ['http_code' => 201]),
+            new MockResponse('', ['http_code' => 429]),
+        ], 'https://api.crowdin.com/api/v2/'), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+
+        $translatorBag = new TranslatorBag();
+        $translatorBag->addCatalogue(new MessageCatalogue('en', ['messages' => ['title' => 'Title']]));
+
+        $this->expectException(ProviderException::class);
+        $this->expectExceptionMessage('Unable to create a File in Crowdin for domain "messages".');
+
+        $provider->write($translatorBag);
+    }
+
     public function testDelete()
     {
         $sourceFileContent = <<<'XLIFF'
@@ -2255,7 +2335,7 @@ class CrowdinProviderTest extends ProviderTestCase
                   </trans-unit>
                   <trans-unit id="%2$s" resname="b">
                     <source>b</source>
-                    <target>trans_en_b</target>
+                    <target>trans_en_a</target>
                   </trans-unit>
                   <trans-unit id="%3$s" resname="c">
                     <source>c</source>
@@ -2344,7 +2424,7 @@ class CrowdinProviderTest extends ProviderTestCase
                 'en',
                 [
                     'messages' => [
-                        'b' => 'trans_en_b',
+                        'b' => 'trans_en_a',
                         'c' => 'trans_en_c',
                     ],
                 ]

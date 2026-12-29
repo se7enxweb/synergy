@@ -506,6 +506,30 @@ class AhaSendApiTransportTest extends TestCase
         $this->assertArrayHasKey('base64', $payload['content']['attachments'][0]);
 
         $this->assertFalse($payload['content']['attachments'][0]['base64']);
+        $this->assertSame('text-contents', $payload['content']['attachments'][0]['data']);
+    }
+
+    public function testNonUtf8TextAttachmentIsSentWithBase64Encoding()
+    {
+        $contents = "caf\xE9";
+        $email = (new Email())
+            ->from('foo@example.com')
+            ->to('bar@example.com')
+            ->text('content')
+            ->attach($contents, 'latin1.txt', 'text/plain');
+
+        $client = new MockHttpClient(function (string $method, string $url, array $options) use ($contents): ResponseInterface {
+            $attachment = json_decode($options['body'], true)['attachments'][0];
+            $this->assertSame('text/plain', $attachment['content_type']);
+            $this->assertTrue($attachment['base64']);
+            $this->assertSame(base64_encode($contents), $attachment['data']);
+
+            return new JsonMockResponse(['data' => [['id' => 'message-id']]], ['http_code' => 202]);
+        });
+
+        (new AhaSendApiTransport('aha-sk-foo', $client, accountId: 'ACCOUNT_ID'))->send($email);
+
+        $this->assertSame(1, $client->getRequestsCount());
     }
 
     public function testTagHeadersV2()
@@ -631,5 +655,34 @@ class AhaSendApiTransportTest extends TestCase
         $payload = $method->invoke($transport, $email, $envelope);
 
         $this->assertSame('false', $payload['content']['headers']['AhaSend-Track-Opens']);
+    }
+
+    public function testBodiesEqualToZero()
+    {
+        $email = (new Email())->from('foo@example.com')->to('bar@example.com')->text('0')->html('0');
+        $envelope = new Envelope(new Address('foo@example.com'), [new Address('bar@example.com')]);
+
+        $method = new \ReflectionMethod(AhaSendApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new AhaSendApiTransport('ACCESS_KEY'), $email, $envelope);
+
+        $this->assertSame('0', $payload['text_content'] ?? null);
+        $this->assertSame('0', $payload['html_content'] ?? null);
+
+        $method = new \ReflectionMethod(AhaSendApiTransport::class, 'getLegacyPayload');
+        $payload = $method->invoke(new AhaSendApiTransport('ACCESS_KEY'), $email, $envelope);
+
+        $this->assertSame('0', $payload['content']['text_body'] ?? null);
+        $this->assertSame('0', $payload['content']['html_body'] ?? null);
+    }
+
+    public function testNamesEqualToZero()
+    {
+        $email = (new Email())->from(new Address('foo@example.com', '0'))->to(new Address('bar@example.com', '0'))->text('foo');
+
+        $method = new \ReflectionMethod(AhaSendApiTransport::class, 'getPayload');
+        $payload = $method->invoke(new AhaSendApiTransport('ACCESS_KEY'), $email, Envelope::create($email));
+
+        $this->assertSame(['email' => 'foo@example.com', 'name' => '0'], $payload['from']);
+        $this->assertSame([['email' => 'bar@example.com', 'name' => '0']], $payload['recipients']);
     }
 }

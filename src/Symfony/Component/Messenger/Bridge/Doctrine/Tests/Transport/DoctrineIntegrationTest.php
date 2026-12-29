@@ -23,6 +23,7 @@ use Psr\Log\AbstractLogger;
 use Symfony\Bridge\PhpUnit\ClockMock;
 use Symfony\Component\Messenger\Bridge\Doctrine\Tests\Fixtures\DummyMessage;
 use Symfony\Component\Messenger\Bridge\Doctrine\Transport\Connection;
+use Symfony\Component\Messenger\Exception\TransportException;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 class DoctrineIntegrationTest extends TestCase
@@ -52,6 +53,19 @@ class DoctrineIntegrationTest extends TestCase
         $encoded = $this->connection->get();
         $this->assertEquals('{"message": "Hi"}', $encoded[0]['body']);
         $this->assertEquals(['type' => DummyMessage::class], $encoded[0]['headers']);
+    }
+
+    public function testSendRejectsHeadersWithInvalidUtf8()
+    {
+        $this->connection->setup();
+
+        try {
+            $this->connection->send('{}', ['type' => DummyMessage::class, 'trace' => "\xFF"]);
+            $this->fail('Sending invalid headers should have failed.');
+        } catch (TransportException $e) {
+            $this->assertInstanceOf(\JsonException::class, $e->getPrevious());
+            $this->assertSame(0, $this->connection->getMessageCount());
+        }
     }
 
     public function testKeepaliveRenewsTheLease()
@@ -361,6 +375,32 @@ class DoctrineIntegrationTest extends TestCase
         $this->assertSame(2, $this->connection->getMessageCount());
     }
 
+    public function testSendWhenTheTableIsCreatedConcurrently()
+    {
+        $connection = $this->createConnectionWithConcurrentSetup();
+
+        $connection->send('the body', ['my' => 'header']);
+
+        $this->assertSame(1, $connection->getMessageCount());
+    }
+
+    public function testGetWhenTheTableIsCreatedConcurrently()
+    {
+        $this->assertNull($this->createConnectionWithConcurrentSetup()->get());
+    }
+
+    public function testSendThrowsTheCreationErrorWhenTheTableCannotBeCreated()
+    {
+        $config = new Configuration();
+        $config->setSchemaManagerFactory(new DefaultSchemaManagerFactory());
+        $driverConnection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true], $config);
+        $driverConnection->executeStatement('PRAGMA query_only = 1');
+
+        $this->expectExceptionMessage('readonly database');
+
+        (new Connection([], $driverConnection))->send('the body', []);
+    }
+
     public function testSetupReplacesTheIndexesOfATableCreatedBeforeTheCompositeIndex()
     {
         $this->connection->setup();
@@ -434,5 +474,16 @@ class DoctrineIntegrationTest extends TestCase
     private function formatDateTime(\DateTimeImmutable $dateTime): string
     {
         return $dateTime->format($this->driverConnection->getDatabasePlatform()->getDateTimeFormatString());
+    }
+
+    private function createConnectionWithConcurrentSetup(): Connection
+    {
+        return new class([], $this->driverConnection) extends Connection {
+            public function setup(): void
+            {
+                parent::setup();
+                $this->driverConnection->executeStatement('CREATE TABLE messenger_messages (id INTEGER)');
+            }
+        };
     }
 }

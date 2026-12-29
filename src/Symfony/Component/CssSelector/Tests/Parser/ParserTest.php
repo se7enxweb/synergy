@@ -26,7 +26,7 @@ class ParserTest extends TestCase
     {
         $parser = new Parser();
 
-        $this->assertEquals($representation, array_map(static fn (SelectorNode $node) => (string) $node->getTree(), $parser->parse($source)));
+        $this->assertEquals($representation, \array_map(static fn (SelectorNode $node) => (string) $node->getTree(), $parser->parse($source)));
     }
 
     #[DataProvider('getParserExceptionTestData')]
@@ -158,6 +158,9 @@ class ParserTest extends TestCase
             ['td.foo, .bar', ['Class[Element[td].foo]', 'Class[Element[*].bar]']],
             ["td.foo\t\r\n\f ,\t\r\n\f .bar", ['Class[Element[td].foo]', 'Class[Element[*].bar]']],
             ['div, td.foo, div.bar span', ['Element[div]', 'Class[Element[td].foo]', 'CombinedSelector[Class[Element[div].bar] <followed> Element[span]]']],
+            ['div .--foo', ['CombinedSelector[Element[div] <followed> Class[Element[*].--foo]]']],
+            ['.foo.--bar', ['Class[Class[Element[*].foo].--bar]']],
+            ['[name=--foo]', ["Attribute[Element[*][name = '--foo']]"]],
             ['div > p', ['CombinedSelector[Element[div] > Element[p]]']],
             ['td:first', ['Pseudo[Element[td]:first]']],
             ['td :first', ['CombinedSelector[Element[td] <followed> Pseudo[Element[*]:first]]']],

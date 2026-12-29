@@ -170,6 +170,15 @@ class PathTest extends TestCase
         yield ['~/./../css/style.css', '/home/css/style.css'];
         yield ['~/.././css/style.css', '/home/css/style.css'];
         yield ['~/../../css/style.css', '/css/style.css'];
+        yield ['~', '/home/webmozart'];
+
+        // names that start with "~"
+        yield ['~$report.docx', '~$report.docx'];
+        yield ['~webmozart/../style.css', 'style.css'];
+
+        if ('\\' === \DIRECTORY_SEPARATOR) {
+            yield ['~\\css\\style.css', '/home/webmozart/css/style.css'];
+        }
     }
 
     #[DataProvider('provideCanonicalizationTests')]
@@ -254,6 +263,8 @@ class PathTest extends TestCase
         yield ['/webmozart/symfony/style.css', 'css', 'style'];
         yield ['/webmozart/symfony/style.css', '.css', 'style'];
         yield ['/webmozart/symfony/theme.scss', 'css', 'theme.scss'];
+        yield ['/webmozart/symfony/.env', 'env', ''];
+        yield ['/webmozart/symfony/.env', '.env', ''];
         yield ['/webmozart/symfony/postcss', 'css', 'postcss'];
         yield ['/webmozart/symfony/archive.tar.gz', 'tar.gz', 'archive'];
         yield ['/webmozart/symfony/style.css', 'twig', 'style.css'];

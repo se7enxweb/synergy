@@ -94,11 +94,11 @@ final class DebugAssetMapperCommand extends Command
             $pathRows = [];
             foreach ($this->assetMapperRepository->allDirectories() as $path => $namespace) {
                 $path = $this->relativizePath($path);
-                if (!$input->getOption('full')) {
-                    $path = $this->shortenPath($path);
-                }
                 if ($name && !str_contains($path, $name) && !str_contains($namespace, $name)) {
                     continue;
+                }
+                if (!$input->getOption('full')) {
+                    $path = $this->shortenPath($path);
                 }
                 $pathRows[] = [$path, $namespace];
             }
@@ -114,7 +114,7 @@ final class DebugAssetMapperCommand extends Command
         $rows = $this->searchAssets($name, $extensionFilter, $vendorFilter);
         if ($rows) {
             if (!$input->getOption('full')) {
-                $rows = array_map(fn (array $row): array => [
+                $rows = \array_map(fn (array $row): array => [
                     $this->shortenPath($row[0]),
                     $this->shortenPath($row[1]),
                 ], $rows);

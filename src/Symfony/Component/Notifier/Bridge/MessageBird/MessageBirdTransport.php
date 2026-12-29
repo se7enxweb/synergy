@@ -61,7 +61,7 @@ final class MessageBirdTransport extends AbstractTransport
         $endpoint = \sprintf('%s://%s/messages', $this->getHttpScheme(), $this->getEndpoint());
         $response = $this->client->request('POST', $endpoint, [
             'auth_basic' => ['AccessKey', $this->token],
-            'body' => array_filter($options),
+            'body' => array_filter($options, static fn ($value): bool => !\in_array($value, ['', [], null], true)),
         ]);
 
         try {
@@ -77,10 +77,14 @@ final class MessageBirdTransport extends AbstractTransport
 
             $error = $response->toArray(false)['errors'];
 
-            throw new TransportException('Unable to send the SMS: '.$error[0]['description'] ?? 'Unknown reason', $response);
+            throw new TransportException('Unable to send the SMS: '.($error[0]['description'] ?? 'Unknown reason'), $response);
         }
 
         $success = $response->toArray(false);
+        $failedCount = $success['recipients']['totalDeliveryFailedCount'] ?? 0;
+        if (0 < $failedCount && $failedCount === ($success['recipients']['totalCount'] ?? 1)) {
+            throw new TransportException('Unable to deliver the SMS.', $response);
+        }
 
         $sentMessage = new SentMessage($message, (string) $this);
         if (isset($success['id'])) {

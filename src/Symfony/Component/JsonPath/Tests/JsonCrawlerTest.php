@@ -1097,6 +1097,9 @@ class JsonCrawlerTest extends TestCase
             'leading zero in an absolute existence test' => ['[?$[01]]', 'invalid index selector'],
             'non-singular comparison in a nested filter' => ['[?count(@[?$.*==1])==1]', 'non-singular query is not comparable'],
             'unknown function as an argument' => ['[?length(foo(@))==1]', 'invalid function "foo"'],
+            'blank space around an index in a comparison' => ['[?@[ 0 ]==1]', 'non-singular query is not comparable'],
+            'blank space around a name in a comparison' => ['[?@["a" ]==1]', 'non-singular query is not comparable'],
+            'line feed after an index in a comparison' => ["[?1==@[0\n]]", 'non-singular query is not comparable'],
             'filter in an absolute comparison operand' => ['[?$[?@.a]==1]', 'non-singular query is not comparable'],
         ] as $name => [$selector, $message]) {
             yield $name.', scalar root' => ['$'.$selector, '1', $message];
@@ -1220,6 +1223,27 @@ class JsonCrawlerTest extends TestCase
         $this->assertSame(['a/b'], $crawler->find("$[?search(@, '/')]"));
     }
 
+    #[DataProvider('provideCaretsAndDollars')]
+    public function testMatchAndSearchFunctionsHaveNoAnchors(string $path, array $expected)
+    {
+        $crawler = new JsonCrawler('["abc", "^abc", "abc$", "a^b", "$100", "100"]');
+
+        $this->assertSame($expected, $crawler->find($path));
+    }
+
+    public static function provideCaretsAndDollars(): iterable
+    {
+        yield 'match() with a caret' => ['$[?match(@, "^ab.*")]', ['^abc']];
+        yield 'match() with a dollar' => ['$[?match(@, ".*bc$")]', ['abc$']];
+        yield 'match() with a price' => ['$[?match(@, "$[0-9]+")]', ['$100']];
+        yield 'match() with a caret in the middle' => ['$[?match(@, "a^b")]', ['a^b']];
+        yield 'search() with a caret' => ['$[?search(@, "^a")]', ['^abc']];
+        yield 'search() with a dollar' => ['$[?search(@, "c$")]', ['abc$']];
+        yield 'escaped' => ['$[?search(@, "\\\\^a|c\\\\$")]', ['^abc', 'abc$']];
+        yield 'negated character class' => ['$[?match(@, "[^a^]+")]', ['$100', '100']];
+        yield 'character class' => ['$[?search(@, "[$^]b")]', ['a^b']];
+    }
+
     public function testValueFunction()
     {
         $result = self::getBookstoreCrawler()->find('$.store.book[?value(@.price) == 8.95]');
@@ -1252,9 +1276,9 @@ class JsonCrawlerTest extends TestCase
         $crawler = new JsonCrawler(json_encode(['items' => [str_repeat('a', 40).'!']]));
 
         $this->expectException(JsonCrawlerException::class);
-        $this->expectExceptionMessage('Error while crawling JSON with JSON path "(a+)+$": the regular expression needs more backtracking than allowed.');
+        $this->expectExceptionMessage('Error while crawling JSON with JSON path "(a+)+[^a!]": the regular expression needs more backtracking than allowed.');
 
-        $crawler->find('$.items[?search(@, "(a+)+$")]');
+        $crawler->find('$.items[?search(@, "(a+)+[^a!]")]');
     }
 
     public function testSearchFunctionIsBoundedOnLongStrings()
@@ -1294,7 +1318,7 @@ class JsonCrawlerTest extends TestCase
         $this->expectException(JsonCrawlerException::class);
         $this->expectExceptionMessage('the regular expression needs more backtracking than allowed');
 
-        $crawler->find('$.items[?$.data[?search(@, "(a+)+$")]]');
+        $crawler->find('$.items[?$.data[?search(@, "(a+)+[^a!]")]]');
     }
 
     public function testDeeplyNestedFilterExpressionIsRejected()
@@ -1414,10 +1438,10 @@ class JsonCrawlerTest extends TestCase
 
     public static function provideQueriesWithManyDistinctFilters(): iterable
     {
-        $filters = static fn (string $filter) => array_map(static fn (int $i) => \sprintf($filter, $i), range(1, 100));
+        $filters = static fn (string $filter) => \array_map(static fn (int $i) => \sprintf($filter, $i), range(1, 100));
 
         yield 'union' => [json_encode(range(1, 100)), '$['.implode(',', $filters('?@ == %d')).']'];
-        yield 'nested filters' => [json_encode(array_map(static fn (int $i) => [$i], range(1, 100))), '$[?'.implode(' || ', $filters('@[?@ == %d]')).']'];
+        yield 'nested filters' => [json_encode(\array_map(static fn (int $i) => [$i], range(1, 100))), '$[?'.implode(' || ', $filters('@[?@ == %d]')).']'];
     }
 
     public function testFiltersAreParsedOncePerQueryWhateverTheirNumber()
@@ -1432,7 +1456,7 @@ class JsonCrawlerTest extends TestCase
         };
 
         // a filter about as slow to parse as a filter can be, next to 64 short ones
-        $filters = array_map(static fn (int $i) => '?@.b'.$i, range(1, 64));
+        $filters = \array_map(static fn (int $i) => '?@.b'.$i, range(1, 64));
         $filters[] = '?'.implode(' && ', array_fill(0, 99, '@.'.str_repeat('a', 85)));
         $query = '$[*]['.implode(',', $filters).']';
         $filters[0] = $filters[1];
@@ -1751,7 +1775,7 @@ class JsonCrawlerTest extends TestCase
             'target' => 250,
             'max' => 3,
             'tag' => 't12',
-            'items' => array_map(static fn (int $i) => ['id' => $i, 'tag' => 't'.$i], range(0, 499)),
+            'items' => \array_map(static fn (int $i) => ['id' => $i, 'tag' => 't'.$i], range(0, 499)),
             'total' => 500,
         ]);
 
@@ -1821,7 +1845,7 @@ class JsonCrawlerTest extends TestCase
     public function testComparingObjectsOfDifferentSizesDoesNotCostTheSizeOfTheLargestOne()
     {
         // these names become integer keys that share a hash bucket when an object is converted to an array
-        $ref = array_fill_keys(array_map(static fn (int $i) => $i * 65536, range(1, 1500)), 0);
+        $ref = array_fill_keys(\array_map(static fn (int $i) => $i * 65536, range(1, 1500)), 0);
         $crawler = new JsonCrawler(json_encode(['ref' => $ref, 'items' => array_fill(0, 3000, new \stdClass())]));
 
         $start = microtime(true);
@@ -1963,7 +1987,7 @@ class JsonCrawlerTest extends TestCase
     {
         // commas inside a string are not values
         $crawler = new JsonCrawler(json_encode(['pad' => str_repeat(',', 200000), 'items' => array_fill(0, 1000, ['a' => 1]), 'x' => [1]]));
-        $query = '$.x[?'.implode(' && ', array_map(static fn (int $i) => 'length($['.str_repeat(' ', $i).'"items"]) == 1000', range(0, 49))).']';
+        $query = '$.x[?'.implode(' && ', \array_map(static fn (int $i) => 'length($['.str_repeat(' ', $i).'"items"]) == 1000', range(0, 49))).']';
 
         memory_reset_peak_usage();
         $memory = memory_get_usage();
@@ -2069,7 +2093,7 @@ class JsonCrawlerTest extends TestCase
 
     public function testRegularExpressionsTakenFromTheDocumentAreBounded()
     {
-        $crawler = new JsonCrawler(json_encode(['items' => array_map(static fn (int $i) => ['s' => 'a', 'p' => str_repeat('a', 10000).$i], range(1, 1000))]));
+        $crawler = new JsonCrawler(json_encode(['items' => \array_map(static fn (int $i) => ['s' => 'a', 'p' => str_repeat('a', 10000).$i], range(1, 1000))]));
 
         $this->expectException(JsonCrawlerException::class);
         $this->expectExceptionMessage('the query visits more nodes than allowed');
@@ -2168,7 +2192,7 @@ class JsonCrawlerTest extends TestCase
     #[DataProvider('provideQueriesOnLargeDocuments')]
     public function testQueriesOnLargeDocumentsStayUnderTheNodeBudget(string $query, int $count)
     {
-        $books = array_map(static fn (int $i) => ['title' => 't'.$i, 'price' => $i % 50, 'tags' => ['a', 'b'], 'author' => ['name' => 'a'.$i, 'born' => 1900 + $i % 100]], range(0, 4999));
+        $books = \array_map(static fn (int $i) => ['title' => 't'.$i, 'price' => $i % 50, 'tags' => ['a', 'b'], 'author' => ['name' => 'a'.$i, 'born' => 1900 + $i % 100]], range(0, 4999));
         $crawler = new JsonCrawler(json_encode(['store' => ['book' => $books, 'bicycle' => ['color' => 'red', 'price' => 399]]]));
 
         $this->assertCount($count, $crawler->find($query));
@@ -2442,6 +2466,26 @@ class JsonCrawlerTest extends TestCase
         $result = $crawler->find('$.choices[?length(@.message.content) >= 0].message.content');
 
         $this->assertSame([], $result);
+    }
+
+    #[DataProvider('provideWildcardWithLiteralAsteriskKey')]
+    public function testWildcardOnStreamWithLiteralAsteriskKey(string $json, string $path, array $expected)
+    {
+        $stream = self::createStream($json);
+
+        try {
+            $this->assertSame($expected, (new JsonCrawler($stream))->find($path));
+        } finally {
+            fclose($stream);
+        }
+    }
+
+    public static function provideWildcardWithLiteralAsteriskKey(): iterable
+    {
+        yield 'wildcard at root with matching asterisk key' => ['{"*":{"b":1},"x":{"b":2}}', '$.*.b', [1, 2]];
+        yield 'wildcard at root with non-matching object asterisk key' => ['{"*":{"c":1},"x":{"b":2}}', '$.*.b', [2]];
+        yield 'wildcard at root with scalar asterisk key' => ['{"*":"scalar","x":{"b":2}}', '$.*.b', [2]];
+        yield 'wildcard after named key with asterisk key' => ['{"routes":{"*":{"handler":"fallback"},"home":{"handler":"index"}}}', '$.routes.*.handler', ['fallback', 'index']];
     }
 
     private static function getBookstoreCrawler(): JsonCrawler

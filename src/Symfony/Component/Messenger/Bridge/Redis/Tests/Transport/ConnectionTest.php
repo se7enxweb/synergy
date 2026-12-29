@@ -398,6 +398,23 @@ class ConnectionTest extends TestCase
         yield 'options' => ['redis://localhost/queue', ['cluster' => true]];
     }
 
+    #[DataProvider('provideClusterStreamContexts')]
+    public function testClusterStreamContext(string $dsn, array $options, array $hosts, ?array $ssl)
+    {
+        $connection = Connection::fromDsn($dsn, ['lazy' => true] + $options);
+        $initializer = $this->getInitializerStaticVariables($connection);
+
+        $this->assertSame($hosts, $initializer['hosts']);
+        $this->assertSame($ssl, $initializer['options']['ssl']);
+    }
+
+    public static function provideClusterStreamContexts(): \Generator
+    {
+        yield 'TLS' => ['rediss://node1,rediss://node2:6380', [], ['tls://node1:6379', 'tls://node2:6380'], []];
+        yield 'TCP' => ['redis://node1,redis://node2:6380', [], ['node1:6379', 'node2:6380'], null];
+        yield 'explicit context' => ['rediss://node1?cluster=1', ['ssl' => ['verify_peer' => true]], ['tls://node1:6379'], ['verify_peer' => true]];
+    }
+
     public function testClusterAndSentinelCannotBeUsedTogether()
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -430,6 +447,60 @@ class ConnectionTest extends TestCase
         $this->assertSame('mymaster', $staticVariables['sentinelMaster']);
     }
 
+    #[DataProvider('provideDsnWithMainHostAndHostList')]
+    public function testMainHostIsKeptWhenDsnAlsoListsHosts(string $dsn, array $expectedHosts, string $expectedStream = 'messages')
+    {
+        $connection = Connection::fromDsn($dsn, ['lazy' => true]);
+
+        $this->assertSame($expectedHosts, $this->getInitializerStaticVariables($connection)['host']);
+        $this->assertSame($expectedStream, (new \ReflectionProperty(Connection::class, 'stream'))->getValue($connection));
+    }
+
+    public static function provideDsnWithMainHostAndHostList(): \Generator
+    {
+        $s2 = ['scheme' => 'tcp', 'host' => 's2', 'port' => 26380];
+
+        yield 'main host with a port' => ['redis://s1:26379?host[s2:26380]&sentinel=db', [['scheme' => 'tcp', 'host' => 's1', 'port' => 26379], $s2]];
+        yield 'main host without a port' => ['redis://s1/queue?host[s2:26380]&sentinel=db', [['scheme' => 'tcp', 'host' => 's1', 'port' => 6379], $s2], 'queue'];
+        yield 'TLS' => ['rediss://s1:26379?host[s2:26380]&sentinel=db', [['scheme' => 'tls', 'host' => 's1', 'port' => 26379], ['scheme' => 'tls'] + $s2]];
+        yield 'no main host' => ['redis:?host[s2:26380]&sentinel=db', [$s2]];
+        yield 'path without a main host' => ['redis:///queue?host[s2:26380]&sentinel=db', [$s2], 'queue'];
+        yield 'password without a main host' => ['redis://pass@?host[s2:26380]&sentinel=db', [$s2]];
+    }
+
+    #[DataProvider('provideDsnWithCredentialsAndNoMainHost')]
+    public function testCredentialsWithoutMainHost(string $dsn, string|array $expectedAuth)
+    {
+        $initializer = $this->getInitializerStaticVariables(Connection::fromDsn($dsn, ['lazy' => true]));
+
+        $this->assertSame([['scheme' => 'tcp', 'host' => 's1', 'port' => 26379]], $initializer['host']);
+        $this->assertSame($expectedAuth, $initializer['auth']);
+        $this->assertSame('sentinel-pass', $initializer['sentinelAuth']);
+    }
+
+    public static function provideDsnWithCredentialsAndNoMainHost(): \Generator
+    {
+        yield 'password with slashes' => ['redis://pass@?host[s1:26379]&sentinel=db&auth=sentinel-pass', 'pass'];
+        yield 'user and password with slashes' => ['redis://user:pass@?host[s1:26379]&sentinel=db&auth=sentinel-pass', ['user', 'pass']];
+        yield 'password without slashes' => ['redis:pass@?host[s1:26379]&sentinel=db&auth=sentinel-pass', 'pass'];
+    }
+
+    #[DataProvider('provideDsnWithoutAnyHost')]
+    public function testFromDsnWithoutAnyHost(string $dsn)
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid Redis DSN: missing host.');
+
+        Connection::fromDsn($dsn, ['lazy' => true]);
+    }
+
+    public static function provideDsnWithoutAnyHost(): \Generator
+    {
+        yield 'no slashes' => ['redis:?dbindex=1'];
+        yield 'slashes' => ['redis://?dbindex=1'];
+        yield 'password' => ['redis://pass@?dbindex=1'];
+    }
+
     public function testRedisClusterInstanceIsSupported()
     {
         $redis = $this->createRedisMock();
@@ -440,7 +511,7 @@ class ConnectionTest extends TestCase
     {
         $exception = new \RedisClusterException('Unable to send command to the specified node');
         $redis = $this->createStub(\RedisCluster::class);
-        foreach (['xgroup', 'xreadgroup', 'xack', 'xclaim', 'xadd', 'xRange', 'xRevRange', 'rawCommand'] as $method) {
+        foreach (['xgroup', 'xreadgroup', 'xack', 'xclaim', 'eval', 'xadd', 'xRange', 'xRevRange', 'rawCommand'] as $method) {
             $redis->method($method)->willThrowException($exception);
         }
 
@@ -472,6 +543,7 @@ class ConnectionTest extends TestCase
     public function testPendingScanAdvancesCursorWithoutDuplicates()
     {
         $redis = $this->createRedisMock();
+        $redis->method('xpending')->willReturn([]);
 
         $redis->expects($this->exactly(4))->method('xreadgroup')
             ->willReturnCallback(function (...$args) {
@@ -506,6 +578,7 @@ class ConnectionTest extends TestCase
     public function testGetReadsThePendingMessagesAgainAfterAFailedRead()
     {
         $redis = $this->createRedisMock();
+        $redis->method('xpending')->willReturn([]);
 
         $redis->expects($this->exactly(3))->method('xreadgroup')
             ->willReturnCallback(function (...$args) {
@@ -536,6 +609,7 @@ class ConnectionTest extends TestCase
     public function testGetReturnsTheMessagesOfAFailedBatchAgain()
     {
         $redis = $this->createRedisMock();
+        $redis->method('xpending')->willReturn([]);
 
         $redis->expects($this->exactly(5))->method('xreadgroup')
             ->willReturnCallback(function (...$args) {
@@ -634,6 +708,7 @@ class ConnectionTest extends TestCase
     public function testGetUsesFetchSizeWhenProvided()
     {
         $redis = $this->createRedisMock();
+        $redis->method('xpending')->willReturn([]);
 
         $redis->expects($this->exactly(2))->method('xreadgroup')
             ->willReturnCallback(function (...$args) {
@@ -1159,6 +1234,9 @@ class ConnectionTest extends TestCase
         $redis->method('getLastError')->willReturnCallback(static function () use (&$groupExists) {
             return $groupExists ? null : "NOGROUP No such key 'queue' or consumer group 'symfony' in XREADGROUP with GROUP option";
         });
+        $redis->method('xpending')->willReturnCallback(static function () use (&$groupExists) {
+            return $groupExists ? [] : false;
+        });
         $redis->method('xreadgroup')->willReturnCallback(static function ($group, $consumer, $streams) use (&$groupExists) {
             if (!$groupExists) {
                 return false;
@@ -1167,7 +1245,7 @@ class ConnectionTest extends TestCase
             return '>' === $streams['queue'] ? ['queue' => ['1-0' => ['message' => '{"body":"1","headers":[]}']]] : [];
         });
 
-        $connection = Connection::fromDsn('redis://localhost/queue', [], $redis);
+        $connection = Connection::fromDsn('redis://localhost/queue', ['claim_interval' => 0], $redis);
         $this->assertSame('1-0', $connection->get()[0]['id']);
 
         // the stream and its group are lost, like when Redis restarts without persistence
@@ -1299,8 +1377,8 @@ class ConnectionTest extends TestCase
     {
         $redis = $this->createRedisMock();
 
-        $redis->expects($this->exactly(1))->method('xclaim')
-            ->with('queue', 'symfony', 'consumer', 0, [$id = 'redisid-123'], ['JUSTID'])
+        $redis->expects($this->once())->method('eval')
+            ->with($this->stringContains('XCLAIM'), ['queue', 'symfony', 'consumer', $id = 'redisid-123', 'JUSTID'], 1)
             ->willReturn([]);
 
         $connection = Connection::fromDsn('redis://localhost/queue', [], $redis);
@@ -1311,8 +1389,8 @@ class ConnectionTest extends TestCase
     {
         $redis = $this->createRedisMock();
 
-        $redis->expects($this->exactly(1))->method('xclaim')
-            ->with('queue', 'symfony', 'consumer', 0, [$id = 'redisid-123'], ['JUSTID'])
+        $redis->expects($this->once())->method('eval')
+            ->with($this->stringContains('XCLAIM'), ['queue', 'symfony', 'consumer', $id = 'redisid-123', 'JUSTID'], 1)
             ->willThrowException($exception = new \RedisException('Something went wrong '.time()));
 
         $connection = Connection::fromDsn('redis://localhost/queue', [], $redis);
@@ -1321,11 +1399,26 @@ class ConnectionTest extends TestCase
         $connection->keepalive($id);
     }
 
+    public function testKeepaliveWhenTheScriptFails()
+    {
+        $redis = $this->createRedisMock();
+
+        $redis->expects($this->once())->method('eval')->willReturn(false);
+        $redis->method('getLastError')->willReturn('ERR Error running script');
+        $redis->expects($this->once())->method('clearLastError');
+
+        $connection = Connection::fromDsn('redis://localhost/queue', [], $redis);
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('ERR Error running script');
+        $connection->keepalive('redisid-123');
+    }
+
     public function testKeepaliveWithTooSmallTtl()
     {
         $redis = $this->createRedisMock();
 
-        $redis->expects($this->never())->method('xclaim');
+        $redis->expects($this->never())->method('eval');
 
         $connection = Connection::fromDsn('redis://localhost/queue?redeliver_timeout=1', [], $redis);
 
@@ -1338,8 +1431,8 @@ class ConnectionTest extends TestCase
     {
         $redis = $this->createRedisMock();
 
-        $redis->expects($this->once())->method('xclaim')
-            ->with('queue', 'symfony', 'consumer', 0, [$id = 'redisid-123'], ['JUSTID'])
+        $redis->expects($this->once())->method('eval')
+            ->with($this->stringContains('XCLAIM'), ['queue', 'symfony', 'consumer', $id = 'redisid-123', 'JUSTID'], 1)
             ->willReturn([]);
 
         $connection = Connection::fromDsn('redis://localhost/queue?redeliver_timeout=5', [], $redis);
@@ -1531,6 +1624,29 @@ class ConnectionTest extends TestCase
 
         $this->assertNull($connection->get());
         $this->assertGreaterThan(0.0, $nextClaimProp->getValue($connection));
+    }
+
+    public function testClaimSkipsPendingMessagesThatAreStillBeingHandled()
+    {
+        $redis = $this->createRedisMock();
+
+        $redis->expects($this->exactly(2))->method('xreadgroup')
+            ->with('symfony', 'consumer', ['queue' => '0'], 1, 1)
+            ->willReturnOnConsecutiveCalls([], ['queue' => ['3-0' => ['message' => '{"body":"1","headers":[]}']]]);
+
+        $redis->expects($this->once())->method('xpending')->willReturn([
+            ['1-0', 'consumer-2', 3599999, 1],
+            ['2-0', 'consumer', 3600001, 1],
+            ['3-0', 'consumer-3', 3600001, 1],
+        ]);
+
+        $redis->expects($this->once())->method('xclaim')
+            ->with('queue', 'symfony', 'consumer', 3600000, ['3-0'], ['JUSTID'])
+            ->willReturn(['3-0']);
+
+        $connection = Connection::fromDsn('redis://localhost/queue', [], $redis);
+
+        $this->assertSame('3-0', $connection->get()[0]['id']);
     }
 
     public function testClaimAdvancesIntervalWhenOldestPendingBelongsToOwnConsumer()
@@ -1892,5 +2008,72 @@ class ConnectionTest extends TestCase
         $this->assertSame('Connection lost', $exceptions['c']->getMessage());
         $this->assertSame($e, $exceptions['c']->getPrevious());
         $this->assertSame($exceptions['c'], $exceptions['d']);
+    }
+
+    public function testRecoveryReportsPendingFailure()
+    {
+        $redis = $this->createRedisMock();
+        $redis->method('rawCommand')->willReturn(0);
+        $redis->method('xreadgroup')->willReturn([]);
+        $redis->method('xpending')->willReturn(false);
+        $redis->method('getLastError')->willReturn('XPENDING failed');
+        $redis->expects($this->once())->method('clearLastError');
+
+        $connection = Connection::fromDsn('redis://localhost/queue', ['auto_setup' => false], $redis);
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('XPENDING failed');
+        $connection->get();
+    }
+
+    public function testRecoveryReportsClaimFailure()
+    {
+        $redis = $this->createRedisMock();
+        $redis->method('rawCommand')->willReturn(0);
+        $redis->method('xreadgroup')->willReturn([]);
+        $redis->method('xpending')->willReturn([['1-0', 'other', 3600001]]);
+        $redis->method('xclaim')->willReturn(false);
+        $redis->method('getLastError')->willReturn('XCLAIM failed');
+        $redis->expects($this->once())->method('clearLastError');
+
+        $connection = Connection::fromDsn('redis://localhost/queue', ['auto_setup' => false], $redis);
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('XCLAIM failed');
+        $connection->get();
+    }
+
+    public function testCleanupFailureDoesNotUndoAcknowledgement()
+    {
+        foreach (['ack', 'reject'] as $method) {
+            $redis = $this->createRedisMock();
+            $redis->expects($this->once())->method('xack')->willReturn(1);
+            $redis->expects($this->once())->method('xdel')->willThrowException(new \RedisException('Connection lost'));
+
+            $connection = Connection::fromDsn('redis://localhost/queue', ['delete_after_ack' => true, 'delete_after_reject' => true], $redis);
+            $connection->$method('1');
+        }
+    }
+
+    public function testSetupReportsGroupCreationFailure()
+    {
+        $redis = $this->createRedisMock();
+        $redis->method('xgroup')->willReturn(false);
+        $redis->method('getLastError')->willReturn('OOM command not allowed when used memory > maxmemory.');
+        $connection = Connection::fromDsn('redis://localhost/queue', [], $redis);
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('OOM command not allowed');
+
+        $connection->setup();
+    }
+
+    public function testSetupAcceptsExistingConsumerGroup()
+    {
+        $redis = $this->createRedisMock();
+        $redis->method('xgroup')->willReturn(false);
+        $redis->method('getLastError')->willReturn('BUSYGROUP Consumer Group name already exists');
+        $redis->expects($this->once())->method('clearLastError');
+        $connection = Connection::fromDsn('redis://localhost/queue', ['delete_after_ack' => false, 'delete_after_reject' => false], $redis);
+
+        $connection->setup();
     }
 }

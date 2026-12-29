@@ -25,10 +25,17 @@ use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Clock\MockClock;
+use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Messenger\Bridge\Doctrine\EventListener\PostgreSqlNotifyOnIdleListener;
 use Symfony\Component\Messenger\Bridge\Doctrine\Transport\PostgreSqlConnection;
+use Symfony\Component\Messenger\Cooldown\CooldownStatus;
+use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\Event\WorkerMessageFailedEvent;
+use Symfony\Component\Messenger\Event\WorkerMessageHandledEvent;
+use Symfony\Component\Messenger\Event\WorkerMessageReceivedEvent;
 use Symfony\Component\Messenger\Event\WorkerRunningEvent;
 use Symfony\Component\Messenger\Event\WorkerStartedEvent;
+use Symfony\Component\Messenger\Event\WorkerTransportCoolingDownEvent;
 use Symfony\Component\Messenger\Worker;
 use Symfony\Component\Messenger\WorkerMetadata;
 
@@ -196,7 +203,11 @@ class PostgreSqlNotifyOnIdleListenerTest extends TestCase
     {
         $this->assertSame([
             WorkerStartedEvent::class => 'onWorkerStarted',
-            WorkerRunningEvent::class => 'onWorkerRunning',
+            WorkerMessageReceivedEvent::class => ['onMessageReceived', -1024],
+            WorkerMessageHandledEvent::class => 'onMessageSettled',
+            WorkerMessageFailedEvent::class => 'onMessageSettled',
+            WorkerRunningEvent::class => ['onWorkerRunning', 1024],
+            WorkerTransportCoolingDownEvent::class => 'onTransportCoolingDown',
         ], PostgreSqlNotifyOnIdleListener::getSubscribedEvents());
     }
 
@@ -260,6 +271,56 @@ class PostgreSqlNotifyOnIdleListenerTest extends TestCase
         $this->assertFalse($event->shouldSkipSleep());
     }
 
+    public function testNoWaitWhileMessagesAreNotSettled()
+    {
+        [$connection, $capturedTimeouts] = $this->createConnectionWithGetNotifyCapture([
+            'get_notify_timeout' => 60000,
+        ]);
+
+        $listener = new PostgreSqlNotifyOnIdleListener();
+        $listener->addConnection('async', $connection);
+        $dispatcher = new EventDispatcher();
+        $dispatcher->addSubscriber($listener);
+
+        $worker = $this->createWorkerWithTransports(['async']);
+        $envelope = new Envelope(new \stdClass());
+        $dispatcher->dispatch(new WorkerStartedEvent($worker));
+        $dispatcher->dispatch(new WorkerMessageReceivedEvent($envelope, 'async'));
+        $dispatcher->dispatch(new WorkerMessageReceivedEvent($envelope, 'async'));
+
+        $dispatcher->dispatch($event = new WorkerRunningEvent($worker, true));
+        $this->assertCount(0, $capturedTimeouts);
+        $this->assertFalse($event->shouldSkipSleep());
+
+        $dispatcher->dispatch(new WorkerMessageHandledEvent($envelope, 'async'));
+        $dispatcher->dispatch(new WorkerRunningEvent($worker, true));
+        $this->assertCount(0, $capturedTimeouts);
+
+        $dispatcher->dispatch(new WorkerMessageFailedEvent($envelope, 'async', new \Exception()));
+        $dispatcher->dispatch(new WorkerRunningEvent($worker, true));
+        $this->assertCount(1, $capturedTimeouts);
+    }
+
+    public function testSkippedMessagesDoNotPreventWaiting()
+    {
+        [$connection, $capturedTimeouts] = $this->createConnectionWithGetNotifyCapture([
+            'get_notify_timeout' => 60000,
+        ]);
+
+        $listener = new PostgreSqlNotifyOnIdleListener();
+        $listener->addConnection('async', $connection);
+        $dispatcher = new EventDispatcher();
+        $dispatcher->addSubscriber($listener);
+        $dispatcher->addListener(WorkerMessageReceivedEvent::class, static fn (WorkerMessageReceivedEvent $event) => $event->shouldHandle(false));
+
+        $worker = $this->createWorkerWithTransports(['async']);
+        $dispatcher->dispatch(new WorkerStartedEvent($worker));
+        $dispatcher->dispatch(new WorkerMessageReceivedEvent(new Envelope(new \stdClass()), 'async'));
+        $dispatcher->dispatch(new WorkerRunningEvent($worker, true));
+
+        $this->assertCount(1, $capturedTimeouts);
+    }
+
     public function testTheWorkerPollsAgainRightAwayWhenANotificationArrives()
     {
         [$connection, $capturedTimeouts] = $this->createConnectionWithGetNotifyCapture([
@@ -275,6 +336,29 @@ class PostgreSqlNotifyOnIdleListenerTest extends TestCase
 
         $this->assertSame([60000, 0], $capturedTimeouts->getArrayCopy());
         $this->assertTrue($event->shouldSkipSleep());
+    }
+
+    public function testTheWorkerCanBeStoppedAfterTheWait()
+    {
+        [$connection, $capturedTimeouts] = $this->createConnectionWithGetNotifyCapture([
+            'get_notify_timeout' => 60000,
+        ], null, [['message' => 'queue_table', 'pid' => 42, 'payload' => 'default']]);
+
+        $listener = new PostgreSqlNotifyOnIdleListener();
+        $listener->addConnection('async', $connection);
+
+        $waits = null;
+        $dispatcher = new EventDispatcher();
+        $dispatcher->addListener(WorkerRunningEvent::class, static function () use ($capturedTimeouts, &$waits) {
+            $waits = $capturedTimeouts->getArrayCopy();
+        });
+        $dispatcher->addSubscriber($listener);
+
+        $worker = $this->createWorkerWithTransports(['async']);
+        $dispatcher->dispatch(new WorkerStartedEvent($worker));
+        $dispatcher->dispatch(new WorkerRunningEvent($worker, true));
+
+        $this->assertSame([60000, 0], $waits);
     }
 
     public function testTheWorkerSleepsWhenTheNotificationIsForAnotherQueue()
@@ -391,6 +475,54 @@ class PostgreSqlNotifyOnIdleListenerTest extends TestCase
         $listener->onWorkerRunning(new WorkerRunningEvent($worker, true));
 
         $this->assertSame([30000], $capturedTimeouts->getArrayCopy());
+    }
+
+    public function testTimeoutCappedByCooldown()
+    {
+        [$connection, $capturedTimeouts] = $this->createConnectionWithGetNotifyCapture([
+            'get_notify_timeout' => 60000,
+        ]);
+
+        $clock = new MockClock('2026-12-24 10:00:00 UTC');
+        $listener = new PostgreSqlNotifyOnIdleListener(null, $clock);
+        $listener->addConnection('async', $connection);
+
+        $worker = $this->createWorkerWithTransports(['async']);
+        $listener->onWorkerStarted(new WorkerStartedEvent($worker));
+        $listener->onTransportCoolingDown(new WorkerTransportCoolingDownEvent('async', CooldownStatus::until($clock->now()->modify('+3 seconds'))));
+        $listener->onWorkerRunning(new WorkerRunningEvent($worker, true));
+        $this->assertSame([3000], $capturedTimeouts->getArrayCopy());
+
+        // the worker polls the transport before the next wait
+        $clock->sleep(3);
+        $listener->onWorkerRunning(new WorkerRunningEvent($worker, true));
+        $this->assertSame([3000], $capturedTimeouts->getArrayCopy());
+
+        $listener->onWorkerRunning(new WorkerRunningEvent($worker, true));
+        $this->assertSame([3000, 60000], $capturedTimeouts->getArrayCopy());
+    }
+
+    public function testNoWaitWhenTheEndOfACooldownIsNotKnown()
+    {
+        [$connection, $capturedTimeouts] = $this->createConnectionWithGetNotifyCapture([
+            'get_notify_timeout' => 60000,
+        ]);
+
+        $listener = new PostgreSqlNotifyOnIdleListener();
+        $listener->addConnection('async', $connection);
+
+        $worker = $this->createWorkerWithTransports(['async']);
+        $listener->onWorkerStarted(new WorkerStartedEvent($worker));
+        $listener->onTransportCoolingDown(new WorkerTransportCoolingDownEvent('async', CooldownStatus::indefinite()));
+        $listener->onWorkerRunning(new WorkerRunningEvent($worker, true));
+
+        $this->assertCount(0, $capturedTimeouts);
+
+        $envelope = new Envelope(new \stdClass());
+        $listener->onMessageReceived(new WorkerMessageReceivedEvent($envelope, 'async'));
+        $listener->onMessageSettled();
+        $listener->onWorkerRunning(new WorkerRunningEvent($worker, true));
+        $this->assertSame([60000], $capturedTimeouts->getArrayCopy());
     }
 
     public function testTimeoutUsesMinOfAllConstraints()

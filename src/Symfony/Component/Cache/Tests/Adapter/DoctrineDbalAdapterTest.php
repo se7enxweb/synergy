@@ -50,6 +50,17 @@ class DoctrineDbalAdapterTest extends AdapterTestCase
         return new DoctrineDbalAdapter(DriverManager::getConnection(['driver' => 'pdo_sqlite', 'path' => self::$dbFile], $this->getDbalConfig()), '', $defaultLifetime);
     }
 
+    public function testClearPreservesPrefixesWithDifferentCase()
+    {
+        $pool = $this->createCachePool();
+        $pool->save($pool->getItem('shop.item')->set(1));
+        $pool->save($pool->getItem('SHOP.item')->set(2));
+
+        $this->assertTrue($pool->clear('shop.'));
+        $this->assertFalse($pool->hasItem('shop.item'));
+        $this->assertSame(2, $pool->getItem('SHOP.item')->get());
+    }
+
     public function testConfigureSchemaDecoratedDbalDriver()
     {
         if (file_exists(self::$dbFile)) {
@@ -343,7 +354,7 @@ class DoctrineDbalAdapterTest extends AdapterTestCase
             $pool->save($pool->getItem('bar')->set('bar'));
 
             $conn->beginTransaction();
-            $values = array_map(static fn ($item) => $item->get(), iterator_to_array($pool->getItems(['foo', 'bar'])));
+            $values = \array_map(static fn ($item) => $item->get(), iterator_to_array($pool->getItems(['foo', 'bar'])));
             $conn->commit();
 
             $this->assertSame(['foo' => 'foo', 'bar' => 'bar'], $values);

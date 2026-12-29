@@ -362,7 +362,7 @@ class HttpClientDataCollectorTest extends TestCase
   --header Content-Length: 211 \\
   --header Accept-Encoding: gzip \\
   --header User-Agent: Symfony HttpClient (Native) \\
-  --data-raw foo=fooval --data-raw bar=barval --data-raw baz=bazval --data-raw foobar[baz]=bazval --data-raw foobar[qux]=quxval --data-raw bazqux[0]=bazquxval1 --data-raw bazqux[1]=bazquxval2 --data-raw object[fooprop]=foopropval --data-raw object[barprop]=barpropval --data-raw tostring=tostringval',
+  --data-raw foo=fooval --data-raw bar=barval --data-raw baz=bazval --data-raw foobar%5Bbaz%5D=bazval --data-raw foobar%5Bqux%5D=quxval --data-raw bazqux%5B0%5D=bazquxval1 --data-raw bazqux%5B1%5D=bazquxval2 --data-raw object%5Bfooprop%5D=foopropval --data-raw object%5Bbarprop%5D=barpropval --data-raw tostring=tostringval',
         ];
 
         // escapeshellarg on Windows replaces double quotes & percent signs with spaces
@@ -441,6 +441,13 @@ class HttpClientDataCollectorTest extends TestCase
         self::assertStringContainsString("--header 'X-Shell: a`id`b \$(id) & echo'", $curlCommand);
         self::assertStringContainsString("--header 'X-Binary: a\xffb'", $curlCommand);
         self::assertStringContainsString("--data-raw 'it'\\''s `id` \$(id)'", $curlCommand);
+    }
+
+    public function testItGeneratesCurlCommandsWithEncodedFormData()
+    {
+        $curlCommand = $this->generateCurlCommandFromDebugInfo("> POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 51\r\n\r\n", options: ['body' => ['email' => 'user@example.com', 'text' => 'a+b & c=d']]);
+
+        self::assertStringEndsWith("--data-raw 'email=user%40example.com' --data-raw 'text=a%2Bb+%26+c%3Dd'", $curlCommand);
     }
 
     #[RequiresPhpExtension('curl')]
@@ -581,6 +588,22 @@ class HttpClientDataCollectorTest extends TestCase
         $curlCommand = $this->generateCurlCommandFromDebugInfo($request."* Connection died, retrying a fresh connect (retry count: 1)\n".$request."< HTTP/1.1 200 OK\r\n< \r\n");
 
         self::assertSame("curl \\\n  --compressed \\\n  --request GET \\\n  --url 'http://example.com/' \\\n  --header 'Accept: */*'", $curlCommand);
+    }
+
+    public function testItGeneratesCurlCommandsForTheRequestSentThroughAProxyTunnel()
+    {
+        $tunnel = "* Establishing HTTP proxy tunnel to example.com:443\n> CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\nProxy-Connection: Keep-Alive\r\n\r\n< HTTP/1.1 200 Connection established\r\n< \r\n* CONNECT tunnel established, response 200\n";
+        $request = "> GET / HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\n\r\n";
+        $curlCommand = $this->generateCurlCommandFromDebugInfo($tunnel.$request."< HTTP/1.1 200 OK\r\n< \r\n", 'https://example.com/');
+
+        self::assertSame("curl \\\n  --compressed \\\n  --request GET \\\n  --url 'https://example.com/' \\\n  --header 'Accept: */*'", $curlCommand);
+    }
+
+    public function testItDoesNotGenerateCurlCommandsWhenTheProxyTunnelFails()
+    {
+        $tunnel = "> CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Connection: Keep-Alive\r\n\r\n< HTTP/1.1 407 Proxy Authentication Required\r\n< \r\n";
+
+        self::assertNull($this->generateCurlCommandFromDebugInfo($tunnel, 'https://example.com/'));
     }
 
     public function testItDoesNotGenerateCurlCommandsWhenTheDebugInfoIsDisabled()

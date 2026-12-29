@@ -106,13 +106,14 @@ class PhraseProvider implements ProviderInterface
             $phraseLocale = $this->getLocale($locale);
 
             foreach ($domains as $domain) {
-                $this->readConfig['tags'] = $domain;
+                $readConfig = $this->readConfig;
+                $readConfig['tags'] = $domain;
 
                 if ($this->isFallbackLocaleEnabled && null !== $fallbackLocale = $this->getFallbackLocale($locale)) {
-                    $this->readConfig['fallback_locale_id'] = $fallbackLocale;
+                    $readConfig['fallback_locale_id'] = $fallbackLocale;
                 }
 
-                $cacheKey = $this->generateCacheKey($locale, $domain, $this->readConfig);
+                $cacheKey = $this->generateCacheKey($locale, $domain, $readConfig);
                 $cacheItem = $this->cache->getItem($cacheKey);
 
                 $headers = [];
@@ -123,7 +124,7 @@ class PhraseProvider implements ProviderInterface
                 }
 
                 $response = $this->client->request('GET', 'locales/'.$phraseLocale.'/download', [
-                    'query' => $this->readConfig,
+                    'query' => $readConfig,
                     'headers' => $headers,
                 ]);
 
@@ -164,7 +165,7 @@ class PhraseProvider implements ProviderInterface
         }
 
         $keys = array_unique(array_merge(...$keys));
-        $names = array_map(static fn ($v): ?string => preg_replace('/([\s:,])/', '\\\\\\\\$1', $v), $keys);
+        $names = \array_map(static fn ($v): ?string => preg_replace('/([\s:,])/', '\\\\\\\\$1', $v), $keys);
 
         foreach ($names as $name) {
             $response = $this->client->request('DELETE', 'keys', [

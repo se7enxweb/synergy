@@ -87,7 +87,7 @@ final class Dotenv
         $this->deferPutenv = true;
         try {
             $this->doLoad(false, \func_get_args());
-            $this->resolveLoadedVars();
+            $this->resolveLoadedVars(false);
         } finally {
             $this->deferPutenv = false;
         }
@@ -149,7 +149,7 @@ final class Dotenv
             }
         } finally {
             try {
-                $this->resolveLoadedVars();
+                $this->resolveLoadedVars($overrideExistingVars);
             } finally {
                 $this->deferPutenv = false;
             }
@@ -198,7 +198,7 @@ final class Dotenv
         $this->deferPutenv = true;
         try {
             $this->doLoad(true, \func_get_args());
-            $this->resolveLoadedVars();
+            $this->resolveLoadedVars(true);
         } finally {
             $this->deferPutenv = false;
         }
@@ -397,7 +397,8 @@ final class Dotenv
 
     private function lexValue(): string
     {
-        if (preg_match('/[ \t]*+(?:#.*)?$/Am', $this->data, $matches, 0, $this->cursor)) {
+        // as in a shell, "#" starts a comment only after a space, so a single word without quotes can start with "#"
+        if (preg_match('/(?!#[^\s\'"]*+[ \t]*+(?:#|$))[ \t]*+(?:#.*)?$/Am', $this->data, $matches, 0, $this->cursor)) {
             $this->moveCursor($matches[0]);
             $this->skipEmptyLines();
 
@@ -425,7 +426,7 @@ final class Dotenv
                 // In single-quoted strings, $ is literal and \ has no special meaning.
                 // Double backslashes so they survive the unescape in resolveValue(),
                 // and mark $ as \x00 so it's not treated as a variable reference.
-                $v .= str_replace(['\\', '$'], ['\\\\', "\x00"], substr($this->data, 1 + $this->cursor, $len - 1));
+                $v = $this->appendSegment($v, str_replace(['\\', '$'], ['\\\\', "\x00"], substr($this->data, 1 + $this->cursor, $len - 1)));
                 $this->lineno += substr_count($this->data, "\n", $this->cursor, $len);
                 $this->cursor += 1 + $len;
             } elseif ('"' === $this->data[$this->cursor]) {
@@ -435,8 +436,11 @@ final class Dotenv
                     throw $this->createFormatException('Missing quote to end the value');
                 }
 
-                while ('"' !== $this->data[$this->cursor] || ('\\' === $this->data[$this->cursor - 1] && '\\' !== $this->data[$this->cursor - 2])) {
-                    $value .= $this->data[$this->cursor];
+                $isEscaped = false;
+                while ('"' !== $this->data[$this->cursor] || $isEscaped) {
+                    $char = $this->data[$this->cursor];
+                    $isEscaped = !$isEscaped && '\\' === $char;
+                    $value .= $char;
                     ++$this->cursor;
 
                     if ($this->cursor === $this->end) {
@@ -445,15 +449,16 @@ final class Dotenv
                 }
                 ++$this->cursor;
                 $this->lineno += substr_count($value, "\n");
-                $value = str_replace(['\\"', '\r', '\n'], ['"', "\r", "\n"], $value);
+                $value = strtr($value, ['\\\\' => '\\\\', '\\"' => '"', '\r' => "\r", '\n' => "\n"]);
                 // Mark escaped $ (\$) as \x00 so it's treated as literal
-                $v .= $this->protectEscapedDollars($value);
+                $v = $this->appendSegment($v, $this->protectEscapedDollars($value));
             } else {
                 $value = '';
                 $prevChr = $this->data[$this->cursor - 1];
                 while ($this->cursor < $this->end && !\in_array($this->data[$this->cursor], ["\n", '"', "'"], true) && !((' ' === $prevChr || "\t" === $prevChr) && '#' === $this->data[$this->cursor])) {
-                    if ('\\' === $this->data[$this->cursor] && isset($this->data[$this->cursor + 1]) && ('"' === $this->data[$this->cursor + 1] || "'" === $this->data[$this->cursor + 1])) {
-                        ++$this->cursor;
+                    if ('\\' === $this->data[$this->cursor] && isset($this->data[$this->cursor + 1]) && \in_array($this->data[$this->cursor + 1], ['"', "'", '\\'], true)) {
+                        // read both backslashes of an escaped one, so that the second one doesn't escape a quote
+                        $value .= '\\' === $this->data[++$this->cursor] ? '\\' : '';
                     }
 
                     $value .= $prevChr = $this->data[$this->cursor];
@@ -472,7 +477,7 @@ final class Dotenv
                     throw $this->createFormatException('A value containing spaces must be surrounded by quotes');
                 }
 
-                $v .= $resolvedValue;
+                $v = $this->appendSegment($v, $resolvedValue);
 
                 if ($this->cursor < $this->end && '#' === $this->data[$this->cursor]) {
                     break;
@@ -483,6 +488,34 @@ final class Dotenv
         $this->skipEmptyLines();
 
         return $v;
+    }
+
+    /**
+     * Appends a quoted or unquoted segment to a raw value, keeping the variable
+     * reference that ends the value apart from the text that starts the segment.
+     */
+    private function appendSegment(string $value, string $segment): string
+    {
+        if ('' === $segment || !str_contains($value, '$')) {
+            return $value.$segment;
+        }
+
+        // leave the content of an unfinished $(...) or ${...} as is
+        foreach (['(' => ')', '{' => '}'] as $open => $close) {
+            if (false !== ($pos = strpos($value, '$'.$open)) && substr_count($value, $open, $pos) > substr_count($value, $close, $pos)) {
+                return $value.$segment;
+            }
+        }
+
+        // "$FOO"bar → ${FOO}bar
+        $value = preg_replace('/\$('.self::VARNAME_REGEX.')$/D', '${$1}', $value);
+
+        // "$"FOO → literal $ followed by FOO
+        if (str_ends_with($value, '$') && preg_match('/[A-Z_{(]/Ai', $segment)) {
+            $value = substr($value, 0, -1)."\x00";
+        }
+
+        return $value.$segment;
     }
 
     /**
@@ -541,7 +574,8 @@ final class Dotenv
         }
 
         $regex = '/
-            (\\\\)?               # escaped with a backslash?
+            (?<!\\\\)
+            (?P<backslashes>\\\\*) # escaped with a backslash?
             \$
             (?<cmd>
                 \(                # require opening parenthesis
@@ -551,7 +585,7 @@ final class Dotenv
         /x';
 
         return preg_replace_callback($regex, function ($matches) use ($loadedVars) {
-            if ('\\' === $matches[1]) {
+            if (1 === \strlen($matches['backslashes']) % 2) {
                 return substr($matches[0], 1);
             }
 
@@ -563,7 +597,7 @@ final class Dotenv
                 throw new \LogicException('Resolving commands requires the Symfony Process component. Try running "composer require symfony/process".');
             }
 
-            $process = Process::fromShellCommandline('echo '.$matches[0]);
+            $process = Process::fromShellCommandline('echo $'.$matches['cmd']);
 
             $env = [];
             foreach ($this->values as $name => $value) {
@@ -579,11 +613,11 @@ final class Dotenv
                 throw $this->createFormatException(\sprintf('Issue expanding a command (%s)', $process->getErrorOutput()));
             }
 
-            return rtrim($process->getOutput(), "\n\r");
+            return $matches['backslashes'].rtrim($process->getOutput(), "\n\r");
         }, $value);
     }
 
-    private function resolveVariables(string $value, array $loadedVars): string
+    private function resolveVariables(string $value, array $loadedVars, array $rawVars = [], ?string $onlyVar = null): string
     {
         if (!str_contains($value, '$')) {
             return $value;
@@ -602,18 +636,19 @@ final class Dotenv
                     |[^\}]
                 )*+)?
                 (?P<closing_brace>\})?             # optional closing brace
+                |(?P<literal>(?=\$\{?'.self::VARNAME_REGEX.')) # or another reference, which makes this $ a literal one
             )?
         /x';
 
-        return preg_replace_callback($regex, function ($matches) use ($loadedVars) {
+        return preg_replace_callback($regex, function ($matches) use ($loadedVars, $rawVars, $onlyVar) {
             // odd number of backslashes means the $ character is escaped
             if (1 === \strlen($matches['backslashes']) % 2) {
                 return substr($matches[0], 1);
             }
 
             // unescaped $ not followed by variable name
-            if (!isset($matches['name'])) {
-                return $matches[0];
+            if ('' === ($matches['name'] ?? '')) {
+                return isset($matches['literal']) ? str_replace('$', "\x00", $matches[0]) : $matches[0];
             }
 
             if ('{' === $matches['opening_brace'] && !isset($matches['closing_brace'])) {
@@ -621,25 +656,31 @@ final class Dotenv
             }
 
             $name = $matches['name'];
-            $isExternal = false;
+
+            if (null !== $onlyVar && $name !== $onlyVar) {
+                // the braces keep the name apart from the text that follows
+                return $matches['backslashes'].'${'.$name.($matches['default_value'] ?? '').'}'.($matches['opening_brace'] ? '' : $matches['closing_brace'] ?? '');
+            }
+
+            $isRaw = false;
             if (isset($loadedVars[$name]) && isset($this->values[$name])) {
                 $value = $this->values[$name];
             } elseif (null !== $externalValue = $this->getExternalValue($name, $loadedVars)) {
                 $value = $externalValue;
-                $isExternal = true;
+                $isRaw = isset($rawVars[$name]);
             } elseif (isset($this->values[$name])) {
                 $value = $this->values[$name];
             } else {
                 $value = (string) getenv($name, str_starts_with($name, 'HTTP_'));
-                $isExternal = true;
+                $isRaw = isset($rawVars[$name]);
             }
 
-            if ('' !== $value && !isset($loadedVars[$name])) {
-                if ($isExternal) {
-                    // unlike values parsed from a .env file, external ones are not escaped yet
-                    $value = str_replace('\\', '\\\\', $value);
-                }
-                $value = str_replace('$', "\x00", $value);
+            if ('' !== $value && !$isRaw) {
+                // unlike the raw values of the vars being loaded, resolved values and external ones are not escaped yet
+                $value = str_replace(['\\', '$'], ['\\\\', "\x00"], $value);
+            } elseif ($isRaw) {
+                // keep the $ that ends a raw value apart from the text that follows the reference
+                $value = preg_replace(['/\$('.self::VARNAME_REGEX.')$/D', '/\$$/D'], ['${$1}', "\x00"], $value);
             }
 
             if ('' === $value && isset($matches['default_value']) && '' !== $matches['default_value']) {
@@ -651,7 +692,7 @@ final class Dotenv
                 $value = substr($matches['default_value'], 2);
 
                 if ('=' === $matches['default_value'][1]) {
-                    $this->values[$name] = $value;
+                    $this->values[$name] = str_replace(["\x00", '\\\\'], ['$', '\\'], $value);
                 }
             }
 
@@ -795,7 +836,7 @@ final class Dotenv
         $this->end = 0;
 
         $resolved = $this->resolveCommands($value, $loadedVars);
-        $resolved = $this->resolveVariables($resolved, $loadedVars);
+        $resolved = $this->resolveVariables($resolved, $loadedVars, $this->loadedRawVars);
         $resolved = str_replace(["\x00", '\\\\'], ['$', '\\'], $resolved);
 
         if (null !== $envBackup) {
@@ -813,7 +854,7 @@ final class Dotenv
         return $resolved;
     }
 
-    private function resolveLoadedVars(): void
+    private function resolveLoadedVars(bool $overrideExistingVars): void
     {
         $loadedVars = self::getLoadedVars();
 
@@ -839,9 +880,10 @@ final class Dotenv
                 }
             }
 
-            for ($pass = 0; $pass < 5; ++$pass) {
+            // Start with a pass that resolves only the self-references, so that they are not expanded again in the vars that use them
+            for ($pass = $selfReferencingVars ? -1 : 0; $pass < 5; ++$pass) {
                 $resolved = [];
-                foreach ($rawVars as $name => $_) {
+                foreach (0 > $pass ? $selfReferencingVars : $rawVars as $name => $_) {
                     if (!str_contains($value = $_ENV[$name] ?? '', '$')) {
                         continue;
                     }
@@ -866,7 +908,7 @@ final class Dotenv
                     }
 
                     $resolvedValue = $this->resolveCommands($value, $loadedVars);
-                    $resolvedValue = $this->resolveVariables($resolvedValue, $loadedVars);
+                    $resolvedValue = $this->resolveVariables($resolvedValue, $loadedVars, $rawVars, 0 > $pass ? $name : null);
 
                     if (isset($selfReferencingVars[$name])) {
                         if (null !== $envBackup) {
@@ -886,10 +928,11 @@ final class Dotenv
                         $resolved[$name] = $resolvedValue;
                     }
                 }
-                if (!$resolved) {
+                if ($resolved) {
+                    $this->populate($resolved, true);
+                } elseif (0 <= $pass) {
                     break;
                 }
-                $this->populate($resolved, true);
             }
             if (5 === $pass && $resolved) {
                 throw new VariableCircularReferenceException('Too many levels of variable indirection in env vars: '.implode(', ', array_keys($resolved)).'.');
@@ -905,6 +948,11 @@ final class Dotenv
             }
             if ($restored) {
                 $this->populate($restored, true);
+            }
+
+            // Define the vars assigned with ${VAR:=default}
+            if ($this->values) {
+                $this->populate($this->values, $overrideExistingVars);
             }
 
             if ($this->usePutenv && $this->pendingPutenv) {

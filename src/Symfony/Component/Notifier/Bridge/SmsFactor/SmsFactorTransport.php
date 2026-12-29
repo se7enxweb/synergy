@@ -70,7 +70,7 @@ final class SmsFactorTransport extends AbstractTransport
 
         $endpoint = \sprintf('%s://%s/send', $this->getHttpScheme(), $this->getEndpoint());
         $response = $this->client->request('GET', $endpoint, [
-            'query' => array_filter($query),
+            'query' => array_filter($query, static fn ($value): bool => !\in_array($value, ['', [], null], true)),
             'auth_bearer' => $this->tokenApi,
             'headers' => [
                 'Accept' => 'application/json',
@@ -85,13 +85,13 @@ final class SmsFactorTransport extends AbstractTransport
 
         $responseData = $response->toArray(false);
 
-        if (1 !== $responseData['status'] ?? null || 200 !== $statusCode) {
-            throw new TransportException('Unable to send the SMS: '.$responseData['details'] ?? $responseData['message'] ?? 'Unknown error', $response);
+        if (1 !== ($responseData['status'] ?? null) || 200 !== $statusCode) {
+            throw new TransportException('Unable to send the SMS: '.($responseData['details'] ?? $responseData['message'] ?? 'Unknown error'), $response);
         }
-        if (0 < $responseData['invalid'] ?? 0) {
+        if (0 < ($responseData['invalid'] ?? 0)) {
             throw new TransportException('Unable to send the SMS: Invalid phone number', $response);
         }
-        if (1 !== $responseData['sent'] ?? 0) {
+        if (1 !== ($responseData['sent'] ?? 0)) {
             throw new TransportException('Unable to send the SMS: Unknown error', $response);
         }
 

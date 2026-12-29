@@ -35,6 +35,103 @@ class WeekTypeTest extends BaseTypeTestCase
         $this->assertSame(['year' => 2019, 'week' => 1], $form->getData());
     }
 
+    #[DataProvider('provideCompoundWidgets')]
+    public function testSubmitArrayWithNonexistentWeek(string $widget)
+    {
+        $form = $this->factory->create(static::TESTED_TYPE, null, [
+            'years' => [2021],
+            'widget' => $widget,
+            'input' => 'array',
+        ]);
+
+        // 2021 has 52 ISO weeks
+        $form->submit([
+            'year' => '2021',
+            'week' => '53',
+        ]);
+
+        $this->assertFalse($form->isSynchronized());
+        $this->assertNull($form->getData());
+        $this->assertCount(1, $form->getErrors());
+    }
+
+    public function testSubmitArrayWithWeekZeroAndTextWidget()
+    {
+        $form = $this->factory->create(static::TESTED_TYPE, null, [
+            'years' => [2021],
+            'widget' => 'text',
+            'input' => 'array',
+        ]);
+
+        $form->submit([
+            'year' => '2021',
+            'week' => '0',
+        ]);
+
+        $this->assertFalse($form->isSynchronized());
+        $this->assertNull($form->getData());
+    }
+
+    #[DataProvider('provideCompoundWidgets')]
+    public function testSubmitArrayWithLastWeekOfLongYear(string $widget)
+    {
+        $form = $this->factory->create(static::TESTED_TYPE, null, [
+            'years' => [2020],
+            'widget' => $widget,
+            'input' => 'array',
+        ]);
+
+        $form->submit([
+            'year' => '2020',
+            'week' => '53',
+        ]);
+
+        $this->assertTrue($form->isSynchronized());
+        $this->assertSame(['year' => 2020, 'week' => 53], $form->getData());
+    }
+
+    #[DataProvider('provideCompoundWidgets')]
+    public function testSubmitArrayWithYearOnly(string $widget)
+    {
+        $form = $this->factory->create(static::TESTED_TYPE, null, [
+            'years' => [2021],
+            'widget' => $widget,
+            'input' => 'array',
+            'required' => false,
+        ]);
+
+        $form->submit([
+            'year' => '2021',
+            'week' => '',
+        ]);
+
+        $this->assertTrue($form->isSynchronized());
+        $this->assertSame(['year' => 2021, 'week' => null], $form->getData());
+    }
+
+    public function testSubmitArrayKeepsOtherKeysOfTheInitialData()
+    {
+        $form = $this->factory->create(static::TESTED_TYPE, ['year' => 2020, 'week' => 5, 'label' => 'sprint'], [
+            'years' => [2020],
+            'widget' => 'text',
+            'input' => 'array',
+        ]);
+
+        $form->submit([
+            'year' => '2020',
+            'week' => '6',
+        ]);
+
+        $this->assertTrue($form->isSynchronized());
+        $this->assertSame(['year' => 2020, 'week' => 6, 'label' => 'sprint'], $form->getData());
+    }
+
+    public static function provideCompoundWidgets(): iterable
+    {
+        yield ['choice'];
+        yield ['text'];
+    }
+
     public function testSubmitString()
     {
         $form = $this->factory->create(static::TESTED_TYPE, null, [
@@ -286,9 +383,31 @@ class WeekTypeTest extends BaseTypeTestCase
         ]);
         $form->submit(null);
 
+        $this->assertTrue($form->isSynchronized());
         $this->assertNull($form->getData());
-        $this->assertNull($form->getNormData());
-        $this->assertSame('', $form->getViewData());
+        $this->assertSame(['year' => null, 'week' => null], $form->getNormData());
+        $this->assertNull($form->getViewData());
+    }
+
+    #[DataProvider('provideInputsForEmptySingleText')]
+    public function testSubmitEmptySingleTextClearsTheWeek(string $input, array|string $data, ?array $expected)
+    {
+        $form = $this->factory->create(static::TESTED_TYPE, $data, [
+            'widget' => 'single_text',
+            'input' => $input,
+            'required' => false,
+        ]);
+        $form->submit('');
+
+        $this->assertTrue($form->isSynchronized());
+        $this->assertSame($expected, $form->getData());
+        $this->assertNull($form->getViewData());
+    }
+
+    public static function provideInputsForEmptySingleText(): iterable
+    {
+        yield 'array' => ['array', ['year' => 2026, 'week' => 52], ['year' => null, 'week' => null]];
+        yield 'string' => ['string', '2026-W52', null];
     }
 
     public function testSubmitNullUsesDefaultEmptyData($emptyData = [], $expectedData = null)

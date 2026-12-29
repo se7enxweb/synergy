@@ -20,7 +20,7 @@ use Symfony\Component\Notifier\Transport\Dsn;
  */
 final class SmscTransportFactory extends AbstractTransportFactory
 {
-    public function create(Dsn $dsn): SmscTransport
+    public function create(#[\SensitiveParameter] Dsn $dsn): SmscTransport
     {
         $scheme = $dsn->getScheme();
 
@@ -33,7 +33,7 @@ final class SmscTransportFactory extends AbstractTransportFactory
         $from = $dsn->getRequiredOption('from');
         $host = 'default' === $dsn->getHost() ? null : $dsn->getHost();
 
-        return (new SmscTransport($login, $password, $from, $this->client, $this->dispatcher))->setHost($host)->setSsl($this->getSsl($dsn));
+        return (new SmscTransport($login, $password, $from, $this->client, $this->dispatcher))->setHost($host)->setPort($dsn->getPort())->setSsl($this->getSsl($dsn));
     }
 
     protected function getSupportedSchemes(): array

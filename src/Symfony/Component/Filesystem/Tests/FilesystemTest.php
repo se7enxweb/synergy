@@ -16,6 +16,7 @@ use PHPUnit\Framework\Attributes\Depends;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Symfony\Component\Filesystem\Exception\InvalidArgumentException;
 use Symfony\Component\Filesystem\Exception\IOException;
@@ -28,6 +29,51 @@ use Symfony\Component\Process\Process;
  */
 class FilesystemTest extends FilesystemTestCase
 {
+    #[\PHPUnit\Framework\Attributes\TestWith([false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([''])]
+    public function testCopyReportsRemoteReadFailure(string|false $failure)
+    {
+        if (!\ini_get('allow_url_fopen')) {
+            $this->markTestSkipped('URL wrappers are disabled.');
+        }
+
+        $wrapper = new class extends Fixtures\MockStream\MockStream {
+            public static string|false $failure;
+            private bool $started = false;
+
+            public function stream_read(int $count): string|false
+            {
+                if ($this->started) {
+                    return self::$failure;
+                }
+
+                $this->started = true;
+
+                return 'partial';
+            }
+
+            public function stream_eof(): bool
+            {
+                return false;
+            }
+
+            public function stream_stat(): array
+            {
+                return [];
+            }
+        };
+        $wrapper::$failure = $failure;
+        stream_wrapper_register('failedcopy', $wrapper::class, \STREAM_IS_URL);
+
+        try {
+            $this->expectException(IOException::class);
+            $this->expectExceptionMessage('Failed to copy');
+            $this->filesystem->copy('failedcopy://host/export', $this->workspace.'/export');
+        } finally {
+            stream_wrapper_unregister('failedcopy');
+        }
+    }
+
     public function testCopyCreatesNewFile()
     {
         $sourceFilePath = $this->workspace.\DIRECTORY_SEPARATOR.'copy_source_file';
@@ -139,6 +185,40 @@ class FilesystemTest extends FilesystemTestCase
 
         $this->assertFileExists($targetFilePath);
         $this->assertStringEqualsFile($targetFilePath, 'SOURCE FILE');
+    }
+
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testCopyRetriesAfterAPartialWrite()
+    {
+        $source = $this->workspace.'/source';
+        $target = $this->workspace.'/target';
+        file_put_contents($source, str_repeat('a', 131072));
+        touch($source, time() - 100);
+
+        pcntl_signal(\SIGXFSZ, \SIG_IGN);
+        if (!posix_setrlimit(\POSIX_RLIMIT_FSIZE, 65536, \POSIX_RLIMIT_INFINITY)) {
+            $this->markTestSkipped('Cannot limit the size of files.');
+        }
+
+        try {
+            $this->filesystem->copy($source, $target);
+            $this->fail('The incomplete copy should have failed.');
+        } catch (IOException $e) {
+            // since PHP 8.6, stream_copy_to_stream() doesn't tell why a write failed
+            $this->assertStringContainsString(\PHP_VERSION_ID < 80600 ? 'bytes copied): stream_copy_to_stream(): Write of ' : 'bytes copied).', $e->getMessage());
+            $this->assertLessThan(filesize($source), filesize($target));
+        } finally {
+            posix_setrlimit(\POSIX_RLIMIT_FSIZE, \POSIX_RLIMIT_INFINITY, \POSIX_RLIMIT_INFINITY);
+        }
+
+        $this->filesystem->copy($source, $target);
+
+        $this->assertSame(filesize($source), filesize($target));
+        $this->assertFileEquals($source, $target);
+        $this->assertSame(filemtime($source), filemtime($target));
     }
 
     public function testCopyDoesNotOverrideExistingFileByDefault()
@@ -733,6 +813,19 @@ class FilesystemTest extends FilesystemTestCase
         }
     }
 
+    public function testRemoveSymlinkWithTrailingSlashPreservesTarget()
+    {
+        $this->markAsSkippedIfSymlinkIsMissing();
+        mkdir($this->workspace.'/data');
+        file_put_contents($this->workspace.'/data/file', 'keep');
+        symlink($this->workspace.'/data', $this->workspace.'/link');
+
+        $this->filesystem->remove($this->workspace.'/link/');
+
+        $this->assertStringEqualsFile($this->workspace.'/data/file', 'keep');
+        $this->assertFalse(is_link($this->workspace.'/link'));
+    }
+
     public function testRemoveCleansInvalidLinks()
     {
         $this->markAsSkippedIfSymlinkIsMissing();
@@ -1184,6 +1277,36 @@ class FilesystemTest extends FilesystemTestCase
         $this->filesystem->chgrp($dir, 'user'.time().random_int(1000, 9999));
     }
 
+    public function testRenameDoesNotMirrorThroughATargetSymlink()
+    {
+        $this->markAsSkippedIfSymlinkIsMissing();
+        mkdir($this->workspace.'/source');
+        mkdir($this->workspace.'/other');
+        file_put_contents($this->workspace.'/other/data', 'keep');
+        symlink($this->workspace.'/other', $this->workspace.'/target');
+
+        try {
+            $this->filesystem->rename($this->workspace.'/source', $this->workspace.'/target', true);
+        } catch (IOException) {
+        }
+
+        $this->assertStringEqualsFile($this->workspace.'/other/data', 'keep');
+    }
+
+    public function testRenameMovesALinkToADirectoryIntoAMissingDirectory()
+    {
+        $this->markAsSkippedIfSymlinkIsMissing();
+        mkdir($this->workspace.'/data');
+        file_put_contents($this->workspace.'/data/file', 'keep');
+        symlink($this->workspace.'/data', $this->workspace.'/link');
+
+        $this->filesystem->rename($this->workspace.'/link', $this->workspace.'/missing/target');
+
+        $this->assertFalse(is_link($this->workspace.'/link'));
+        $this->assertStringEqualsFile($this->workspace.'/missing/target/file', 'keep');
+        $this->assertStringEqualsFile($this->workspace.'/data/file', 'keep');
+    }
+
     public function testRename()
     {
         $file = $this->workspace.\DIRECTORY_SEPARATOR.'file';
@@ -1196,6 +1319,37 @@ class FilesystemTest extends FilesystemTestCase
         $this->assertFileExists($newPath);
     }
 
+    public function testRenameRefusesToMoveADirectoryIntoItself()
+    {
+        $source = $this->workspace.'/source';
+        mkdir($source);
+        file_put_contents($source.'/file', 'content');
+
+        try {
+            $this->filesystem->rename($source, $source.'/missing/target');
+            $this->fail('Moving a directory inside itself should fail.');
+        } catch (IOException) {
+            $this->assertStringEqualsFile($source.'/file', 'content');
+            $this->assertDirectoryDoesNotExist($source.'/missing');
+        }
+    }
+
+    public function testRenameRefusesToOverwriteAParentDirectory()
+    {
+        $parent = $this->workspace.'/parent';
+        $this->filesystem->mkdir($parent.'/source');
+        file_put_contents($parent.'/source/file', 'content');
+        file_put_contents($parent.'/other', 'other');
+
+        try {
+            $this->filesystem->rename($parent.'/source', $parent, true);
+            $this->fail('Overwriting the parent directory should fail.');
+        } catch (IOException) {
+            $this->assertStringEqualsFile($parent.'/source/file', 'content');
+            $this->assertStringEqualsFile($parent.'/other', 'other');
+        }
+    }
+
     public function testRenameThrowsExceptionIfTargetAlreadyExists()
     {
         $this->expectException(IOException::class);
@@ -1206,6 +1360,38 @@ class FilesystemTest extends FilesystemTestCase
         touch($newPath);
 
         $this->filesystem->rename($file, $newPath);
+    }
+
+    public function testRenameRefusesUnreadableTarget()
+    {
+        $file = $this->workspace.'/file';
+        $target = $this->workspace.'/target';
+        touch($file);
+        touch($target);
+        chmod($target, 0o222);
+        if (is_readable($target)) {
+            $this->markTestSkipped('Cannot create an unreadable file on this system.');
+        }
+
+        $this->expectException(IOException::class);
+        $this->expectExceptionMessage('already exists');
+        $this->filesystem->rename($file, $target);
+    }
+
+    public function testRenameRefusesBrokenSymlink()
+    {
+        if ('\\' === \DIRECTORY_SEPARATOR) {
+            $this->markTestSkipped('Windows does not support creating "broken" symlinks');
+        }
+
+        $file = $this->workspace.'/file';
+        $target = $this->workspace.'/target';
+        touch($file);
+        $this->filesystem->symlink($this->workspace.'/missing', $target);
+
+        $this->expectException(IOException::class);
+        $this->expectExceptionMessage('already exists');
+        $this->filesystem->rename($file, $target);
     }
 
     public function testRenameOverwritesTheTargetIfItAlreadyExists()
@@ -1647,6 +1833,32 @@ class FilesystemTest extends FilesystemTestCase
         $this->assertFileDoesNotExist($targetPath.'obsolete');
     }
 
+    public function testMirrorRejectsAFileBeforeCleaningTheDestination()
+    {
+        file_put_contents($this->workspace.'/source', 'invalid');
+        mkdir($this->workspace.'/target');
+        file_put_contents($this->workspace.'/target/backup', 'data');
+
+        try {
+            $this->filesystem->mirror($this->workspace.'/source', $this->workspace.'/target', null, ['delete' => true]);
+            $this->fail('Expected an invalid mirror source to be rejected.');
+        } catch (IOException|\UnexpectedValueException) {
+            $this->assertStringEqualsFile($this->workspace.'/target/backup', 'data');
+        }
+    }
+
+    public function testMirrorDoesNotCopyPreviousBackupsIntoThemselves()
+    {
+        mkdir($this->workspace.'/backup');
+        file_put_contents($this->workspace.'/backup/previous', 'previous');
+        file_put_contents($this->workspace.'/current', 'current');
+
+        $this->filesystem->mirror($this->workspace, $this->workspace.'/backup');
+
+        $this->assertStringEqualsFile($this->workspace.'/backup/current', 'current');
+        $this->assertFileDoesNotExist($this->workspace.'/backup/backup/previous');
+    }
+
     public function testMirrorCreatesEmptyDirectory()
     {
         $sourcePath = $this->workspace.\DIRECTORY_SEPARATOR.'source'.\DIRECTORY_SEPARATOR;
@@ -1866,6 +2078,23 @@ class FilesystemTest extends FilesystemTestCase
         $this->assertFalse($this->filesystem->exists($targetPath.'target'));
     }
 
+    public function testMirrorRefusesToDeleteTheSourceThroughALinkToItsParent()
+    {
+        $this->markAsSkippedIfSymlinkIsMissing();
+
+        $parent = $this->workspace.'/parent';
+        $this->filesystem->mkdir($parent.'/source');
+        file_put_contents($parent.'/source/file', 'content');
+        $this->filesystem->symlink($parent, $this->workspace.'/link');
+
+        try {
+            $this->filesystem->mirror($parent.'/source', $this->workspace.'/link', null, ['delete' => true]);
+            $this->fail('Mirroring should fail before removing the source.');
+        } catch (IOException) {
+            $this->assertStringEqualsFile($parent.'/source/file', 'content');
+        }
+    }
+
     public function testMirrorFromSubdirectoryInToParentDirectory()
     {
         $targetPath = $this->workspace.\DIRECTORY_SEPARATOR.'foo'.\DIRECTORY_SEPARATOR;
@@ -2050,6 +2279,50 @@ class FilesystemTest extends FilesystemTestCase
         $this->assertFileExists($filename);
     }
 
+    public function testDumpFileRejectsCircularSymlinks()
+    {
+        $this->markAsSkippedIfSymlinkIsMissing();
+        if (!@symlink($this->workspace.'/second', $this->workspace.'/first') || !@symlink($this->workspace.'/first', $this->workspace.'/second')) {
+            $this->markTestSkipped('Cannot create circular symlinks on this filesystem.');
+        }
+
+        $filesystem = new class extends \Symfony\Component\Filesystem\Filesystem {
+            private int $calls = 0;
+
+            public function readlink(string $path, bool $canonicalize = false): ?string
+            {
+                if (++$this->calls > 4) {
+                    throw new \LogicException('Unbounded link resolution.');
+                }
+
+                return parent::readlink($path, $canonicalize);
+            }
+        };
+
+        $this->expectException(IOException::class);
+        $filesystem->dumpFile($this->workspace.'/first', 'data');
+    }
+
+    public function testDumpFileReplacesALinkThatCannotBeRead()
+    {
+        $this->markAsSkippedIfSymlinkIsMissing();
+        file_put_contents($this->workspace.'/file', 'keep');
+        symlink($this->workspace.'/file', $this->workspace.'/link');
+        $filesystem = new class extends \Symfony\Component\Filesystem\Filesystem {
+            public function readlink(string $path, bool $canonicalize = false): ?string
+            {
+                // what readlink() gives on failure, e.g. on Windows when the target of the link is missing
+                return '';
+            }
+        };
+
+        $filesystem->dumpFile($this->workspace.'/link', 'data');
+
+        $this->assertFalse(is_link($this->workspace.'/link'));
+        $this->assertStringEqualsFile($this->workspace.'/link', 'data');
+        $this->assertStringEqualsFile($this->workspace.'/file', 'keep');
+    }
+
     public function testDumpFile()
     {
         $filename = $this->workspace.\DIRECTORY_SEPARATOR.'foo'.\DIRECTORY_SEPARATOR.'baz.txt';
@@ -2068,6 +2341,41 @@ class FilesystemTest extends FilesystemTestCase
             $this->assertFilePermissions(664, $filename);
             umask($oldMask);
         }
+    }
+
+    public function testDumpFilePreservesOriginalWhenInputStalls()
+    {
+        if (!\function_exists('stream_socket_pair')) {
+            $this->markTestSkipped('Socket pairs are required.');
+        }
+
+        [$reader, $writer] = stream_socket_pair('\\' === \DIRECTORY_SEPARATOR ? \STREAM_PF_INET : \STREAM_PF_UNIX, \STREAM_SOCK_STREAM, \STREAM_IPPROTO_IP);
+        stream_set_blocking($reader, false);
+        fwrite($writer, 'partial');
+
+        $file = $this->workspace.'/report.csv';
+        file_put_contents($file, 'original');
+
+        $this->expectException(IOException::class);
+        try {
+            $this->filesystem->dumpFile($file, $reader);
+        } finally {
+            $this->assertStringEqualsFile($file, 'original');
+        }
+    }
+
+    public function testAppendReportsIncompleteInput()
+    {
+        if (!\function_exists('stream_socket_pair')) {
+            $this->markTestSkipped('Socket pairs are required.');
+        }
+
+        [$reader, $writer] = stream_socket_pair('\\' === \DIRECTORY_SEPARATOR ? \STREAM_PF_INET : \STREAM_PF_UNIX, \STREAM_SOCK_STREAM, \STREAM_IPPROTO_IP);
+        stream_set_blocking($reader, false);
+        fwrite($writer, 'partial');
+
+        $this->expectException(IOException::class);
+        $this->filesystem->appendToFile($this->workspace.'/report.csv', $reader);
     }
 
     public function testDumpFileWithResource()
@@ -2094,6 +2402,95 @@ class FilesystemTest extends FilesystemTestCase
 
         $this->assertFileExists($filename);
         $this->assertStringEqualsFile($filename, 'bar');
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testDumpFileReplacesAFileThatIsBeingRead()
+    {
+        require __DIR__.'/Fixtures/usleep.php';
+
+        $filename = $this->workspace.'/foo.txt';
+        file_put_contents($filename, 'FOO BAR');
+        $reader = fopen($filename, 'r');
+        $GLOBALS['filesystemUsleep'] = static fn () => \is_resource($reader) && fclose($reader);
+
+        $this->filesystem->dumpFile($filename, 'bar');
+
+        $this->assertStringEqualsFile($filename, 'bar');
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testRenameDoesNotWaitWhenTheTargetIsNotInUse()
+    {
+        require __DIR__.'/Fixtures/usleep.php';
+
+        $waited = [];
+        mkdir($this->workspace.'/dir');
+        touch($this->workspace.'/file');
+        touch($this->workspace.'/readonly');
+        chmod($this->workspace.'/readonly', 0o444);
+
+        foreach ([['missing', 'file'], ['file', 'dir'], ['file', 'readonly']] as [$origin, $target]) {
+            $GLOBALS['filesystemUsleep'] = static function () use (&$waited, $origin, $target) { $waited[$origin.' to '.$target] = true; };
+
+            try {
+                $this->filesystem->rename($this->workspace.'/'.$origin, $this->workspace.'/'.$target, true);
+            } catch (IOException) {
+            }
+        }
+
+        chmod($this->workspace.'/readonly', 0o666);
+        $this->assertSame([], $waited);
+    }
+
+    public function testDumpFileKeepsATemporaryFileThatAnotherProcessCreatedWithTheSameName()
+    {
+        $filesystem = new class extends \Symfony\Component\Filesystem\Filesystem {
+            public string $tmpFile;
+
+            public function rename(string $origin, string $target, bool $overwrite = false): void
+            {
+                parent::rename($origin, $target, $overwrite);
+
+                file_put_contents($this->tmpFile = $origin, 'other');
+            }
+        };
+
+        $filesystem->dumpFile($this->workspace.'/foo.txt', 'bar');
+
+        $this->assertStringEqualsFile($filesystem->tmpFile, 'other');
+    }
+
+    public function testDumpFileFollowsRelativeSymlinkWithRelativePath()
+    {
+        $this->markAsSkippedIfSymlinkIsMissing(true);
+
+        if ('\\' === \DIRECTORY_SEPARATOR) {
+            $this->markTestSkipped('Relative symlink targets are resolved against the current directory on Windows.');
+        }
+
+        file_put_contents($this->workspace.\DIRECTORY_SEPARATOR.'foo.txt', 'FOO BAR');
+        mkdir($this->workspace.\DIRECTORY_SEPARATOR.'sub');
+        $this->filesystem->symlink('foo.txt', $this->workspace.\DIRECTORY_SEPARATOR.'bar.txt');
+        $this->filesystem->symlink('../foo.txt', $this->workspace.\DIRECTORY_SEPARATOR.'sub'.\DIRECTORY_SEPARATOR.'baz.txt');
+
+        $cwd = getcwd();
+        chdir($this->workspace);
+
+        try {
+            $this->filesystem->dumpFile('bar.txt', 'bar');
+            $this->assertStringEqualsFile($this->workspace.\DIRECTORY_SEPARATOR.'foo.txt', 'bar');
+
+            $this->filesystem->dumpFile('sub'.\DIRECTORY_SEPARATOR.'baz.txt', 'baz');
+            $this->assertStringEqualsFile($this->workspace.\DIRECTORY_SEPARATOR.'foo.txt', 'baz');
+        } finally {
+            chdir($cwd);
+        }
+
+        $this->assertTrue(is_link($this->workspace.\DIRECTORY_SEPARATOR.'bar.txt'));
+        $this->assertTrue(is_link($this->workspace.\DIRECTORY_SEPARATOR.'sub'.\DIRECTORY_SEPARATOR.'baz.txt'));
     }
 
     public function testDumpFileFollowsSymlink()
@@ -2194,6 +2591,15 @@ class FilesystemTest extends FilesystemTestCase
             $this->assertFilePermissions(664, $filename);
             umask($oldMask);
         }
+    }
+
+    public function testWritingTheWholeStreamOfAFile()
+    {
+        $this->filesystem->dumpFile($this->workspace.'/dump.txt', fopen(__FILE__, 'r'));
+        $this->filesystem->appendToFile($this->workspace.'/append.txt', fopen(__FILE__, 'r'));
+
+        $this->assertFileEquals(__FILE__, $this->workspace.'/dump.txt');
+        $this->assertFileEquals(__FILE__, $this->workspace.'/append.txt');
     }
 
     public function testAppendToFileFollowsSymlink()

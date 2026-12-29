@@ -13,6 +13,7 @@ namespace Symfony\Component\Notifier\Bridge\ClickSend\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\JsonMockResponse;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\Notifier\Bridge\ClickSend\ClickSendOptions;
 use Symfony\Component\Notifier\Bridge\ClickSend\ClickSendTransport;
@@ -76,6 +77,23 @@ final class ClickSendTransportTest extends TransportTestCase
         $transport->send($message);
     }
 
+    public function testRejectedSmsIsNotReportedAsSent()
+    {
+        $client = new MockHttpClient(new MockResponse('{"response_code":"SUCCESS","data":{"messages":[{"status":"INVALID_RECIPIENT"}]}}'));
+
+        $this->expectException(\Symfony\Component\Notifier\Exception\TransportException::class);
+        $this->expectExceptionMessage('INVALID_RECIPIENT');
+        self::createTransport($client, 'Alert', null, null, null)->send(new SmsMessage('+33612345678', 'Alert'));
+    }
+
+    public function testPartiallyAcceptedListIsNotRetried()
+    {
+        $client = new MockHttpClient(new MockResponse('{"data":{"messages":[{"status":"INVALID_RECIPIENT"},{"status":"SUCCESS"}]}}'));
+        $message = new SmsMessage('+33612345678', 'Alert');
+
+        $this->assertSame($message, self::createTransport($client, 'Alert')->send($message)->getOriginalMessage());
+    }
+
     public function testNoInvalidArgumentExceptionIsThrownIfFromIsValidWithoutOptionalParameters()
     {
         $message = new SmsMessage('+33612345678', 'Hello!');
@@ -136,5 +154,19 @@ final class ClickSendTransportTest extends TransportTestCase
         yield ['+1123456789123'];
         yield ['+11234567891234'];
         yield ['+112345678912345'];
+    }
+
+    public function testSendMessageEqualToZero()
+    {
+        $body = null;
+        $client = new MockHttpClient(static function (string $method, string $url, array $options) use (&$body): JsonMockResponse {
+            $body = json_decode($options['body'], true);
+
+            return new JsonMockResponse([]);
+        });
+
+        self::createTransport($client, '+33612345679')->send(new SmsMessage('+33612345678', '0'));
+
+        $this->assertSame('0', $body['messages'][0]['body'] ?? null);
     }
 }

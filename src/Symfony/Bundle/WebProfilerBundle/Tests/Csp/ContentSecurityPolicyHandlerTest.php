@@ -229,6 +229,74 @@ class ContentSecurityPolicyHandlerTest extends TestCase
         ];
     }
 
+    #[DataProvider('provideCspHeadersWithKeywordsInAnyCase')]
+    public function testCspKeywordsAreCaseInsensitive(string $csp, string $expectedCsp)
+    {
+        $cspHandler = new ContentSecurityPolicyHandler($this->mockNonceGenerator('abc'));
+        $response = self::createResponse(['Content-Security-Policy' => $csp]);
+
+        $cspHandler->updateResponseHeaders(self::createRequest(), $response);
+
+        $this->assertSame($expectedCsp, $response->headers->get('Content-Security-Policy'));
+    }
+
+    public static function provideCspHeadersWithKeywordsInAnyCase(): iterable
+    {
+        yield 'unsafe-inline in upper case' => [
+            "script-src 'self' 'UNSAFE-INLINE'; style-src 'self' 'Unsafe-Inline'",
+            "script-src 'self' 'UNSAFE-INLINE'; style-src 'self' 'Unsafe-Inline'",
+        ];
+
+        yield 'nonce in upper case' => [
+            "script-src 'self' 'unsafe-inline' 'NONCE-xyz'; style-src 'self' 'UNSAFE-INLINE' 'Nonce-xyz'",
+            "script-src 'self' 'unsafe-inline' 'NONCE-xyz' 'nonce-abc'; style-src 'self' 'UNSAFE-INLINE' 'Nonce-xyz' 'nonce-abc'",
+        ];
+
+        yield 'hash algorithm in upper case' => [
+            "script-src 'unsafe-inline' 'SHA256-xyz='; style-src 'self'",
+            "script-src 'unsafe-inline' 'SHA256-xyz=' 'nonce-abc'; style-src 'self' 'unsafe-inline' 'nonce-abc'",
+        ];
+
+        yield 'none in upper case' => [
+            "default-src 'NONE'",
+            "default-src 'NONE'; script-src 'unsafe-inline' 'nonce-abc'; style-src 'unsafe-inline' 'nonce-abc'",
+        ];
+    }
+
+    #[DataProvider('provideCspHeadersWithStrictDynamic')]
+    public function testStrictDynamicDisablesUnsafeInlineForScripts(string $csp, string $expectedCsp)
+    {
+        $cspHandler = new ContentSecurityPolicyHandler($this->mockNonceGenerator('abc'));
+        $response = self::createResponse(['Content-Security-Policy' => $csp]);
+
+        $cspHandler->updateResponseHeaders(self::createRequest(), $response);
+
+        $this->assertSame($expectedCsp, $response->headers->get('Content-Security-Policy'));
+    }
+
+    public static function provideCspHeadersWithStrictDynamic(): iterable
+    {
+        yield 'script-src' => [
+            "script-src 'strict-dynamic' 'unsafe-inline' https:; style-src 'unsafe-inline'",
+            "script-src 'strict-dynamic' 'unsafe-inline' https: 'nonce-abc'; style-src 'unsafe-inline'",
+        ];
+
+        yield 'script-src-elem' => [
+            "script-src 'unsafe-inline'; script-src-elem 'strict-dynamic' 'unsafe-inline'; style-src 'unsafe-inline'",
+            "script-src 'unsafe-inline'; script-src-elem 'strict-dynamic' 'unsafe-inline' 'nonce-abc'; style-src 'unsafe-inline'",
+        ];
+
+        yield 'default-src' => [
+            "default-src 'strict-dynamic' 'unsafe-inline'",
+            "default-src 'strict-dynamic' 'unsafe-inline'; script-src 'strict-dynamic' 'unsafe-inline' 'nonce-abc'",
+        ];
+
+        yield 'keyword in upper case' => [
+            "script-src 'STRICT-DYNAMIC' 'unsafe-inline'; style-src 'unsafe-inline'",
+            "script-src 'STRICT-DYNAMIC' 'unsafe-inline' 'nonce-abc'; style-src 'unsafe-inline'",
+        ];
+    }
+
     private static function createRequest(array $headers = [])
     {
         $request = new Request();

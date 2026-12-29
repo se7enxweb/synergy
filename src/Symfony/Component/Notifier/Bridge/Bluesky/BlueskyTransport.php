@@ -23,8 +23,10 @@ use Symfony\Component\Notifier\Message\SentMessage;
 use Symfony\Component\Notifier\Transport\AbstractTransport;
 use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 use Symfony\Contracts\HttpClient\Exception\DecodingExceptionInterface;
+use Symfony\Contracts\HttpClient\Exception\ExceptionInterface as HttpClientExceptionInterface;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\HttpClient\ResponseInterface;
 
 /**
  * @author Tobias Nyholm <tobias.nyholm@gmail.com>
@@ -57,7 +59,7 @@ final class BlueskyTransport extends AbstractTransport
 
     public function supports(MessageInterface $message): bool
     {
-        return $message instanceof ChatMessage;
+        return $message instanceof ChatMessage && (null === $message->getOptions() || $message->getOptions() instanceof BlueskyOptions);
     }
 
     protected function doSend(MessageInterface $message): SentMessage
@@ -68,8 +70,25 @@ final class BlueskyTransport extends AbstractTransport
 
         if (!$this->authSession) {
             $this->authenticate();
+
+            return $this->createPost($message);
         }
 
+        try {
+            return $this->createPost($message);
+        } catch (TransportException $e) {
+            if (!$this->isSessionExpired($e->getResponse())) {
+                throw $e;
+            }
+        }
+
+        $this->authenticate();
+
+        return $this->createPost($message);
+    }
+
+    private function createPost(ChatMessage $message): SentMessage
+    {
         $post = [
             '$type' => 'app.bsky.feed.post',
             'text' => $message->getSubject(),
@@ -172,6 +191,15 @@ final class BlueskyTransport extends AbstractTransport
         }
     }
 
+    private function isSessionExpired(ResponseInterface $response): bool
+    {
+        try {
+            return 'ExpiredToken' === ($response->toArray(false)['error'] ?? null);
+        } catch (HttpClientExceptionInterface) {
+            return false;
+        }
+    }
+
     private function parseFacets(string $input): array
     {
         $facets = [];
@@ -216,7 +244,7 @@ final class BlueskyTransport extends AbstractTransport
 
         // partial/naive URL regex based on: https://stackoverflow.com/a/3809435
         // tweaked to disallow some trailing punctuation
-        $regex = ';(?:^|\W)(https?:\/\/(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*[-a-zA-Z0-9@%_\+~#//=])?);';
+        $regex = ';(?:^|\W)(https?:\/\/(www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,63}\b([-a-zA-Z0-9()@:%_\+.~#?&//=]*[-a-zA-Z0-9@%_\+~#//=])?);';
         foreach ($this->getMatchAndPosition($input, $regex) as $match) {
             $facets[] = [
                 'index' => [

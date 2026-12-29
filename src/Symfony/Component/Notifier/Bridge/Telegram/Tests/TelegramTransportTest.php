@@ -17,6 +17,7 @@ use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\JsonMockResponse;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\Notifier\Bridge\Telegram\Reply\Markup\Button\InlineKeyboardButton;
+use Symfony\Component\Notifier\Bridge\Telegram\Reply\Markup\ForceReply;
 use Symfony\Component\Notifier\Bridge\Telegram\Reply\Markup\InlineKeyboardMarkup;
 use Symfony\Component\Notifier\Bridge\Telegram\TelegramOptions;
 use Symfony\Component\Notifier\Bridge\Telegram\TelegramTransport;
@@ -858,11 +859,12 @@ final class TelegramTransportTest extends TransportTestCase
     {
         return [
             'photo' => [
-                'messageOptions' => (new TelegramOptions())->uploadPhoto(self::FIXTURE_FILE)->hasSpoiler(true),
+                'messageOptions' => (new TelegramOptions())->uploadPhoto(self::FIXTURE_FILE)->hasSpoiler(true)->replyMarkup(new ForceReply(true)),
                 'endpoint' => 'sendPhoto',
                 'fileOption' => 'photo',
                 'expectedParameters' => [
                     'has_spoiler' => true,
+                    'reply_markup' => '{"force_reply":true,"selective":false}',
                     'chat_id' => 'testChannel',
                     'parse_mode' => 'MarkdownV2',
                     'photo' => self::FIXTURE_FILE,
@@ -1145,6 +1147,103 @@ final class TelegramTransportTest extends TransportTestCase
         $this->assertSame('telegram://api.telegram.org?channel=testChannel', $sentMessage->getTransport());
     }
 
+    public function testSendLocationOnTheZeroMeridianAndTheEquator()
+    {
+        $expectedBody = [
+            'latitude' => 0.0,
+            'longitude' => 0.0,
+            'chat_id' => 'testChannel',
+            'parse_mode' => 'MarkdownV2',
+        ];
+
+        $client = new MockHttpClient(function (string $method, string $url, array $options = []) use ($expectedBody): ResponseInterface {
+            $this->assertStringEndsWith('/sendLocation', $url);
+            $this->assertEquals($expectedBody, json_decode($options['body'], true));
+
+            return new JsonMockResponse(['ok' => true, 'result' => ['message_id' => 1]]);
+        });
+
+        $transport = self::createTransport($client, 'testChannel');
+
+        $sentMessage = $transport->send(new ChatMessage('', (new TelegramOptions())->location(0.0, 0.0)));
+
+        $this->assertEquals(1, $sentMessage->getMessageId());
+    }
+
+    public function testSendVenueOnTheZeroMeridian()
+    {
+        $expectedBody = [
+            'latitude' => 51.4769,
+            'longitude' => 0.0,
+            'title' => 'Royal Observatory',
+            'address' => 'Greenwich',
+            'chat_id' => 'testChannel',
+            'parse_mode' => 'MarkdownV2',
+        ];
+
+        $client = new MockHttpClient(function (string $method, string $url, array $options = []) use ($expectedBody): ResponseInterface {
+            $this->assertStringEndsWith('/sendVenue', $url);
+            $this->assertEquals($expectedBody, json_decode($options['body'], true));
+
+            return new JsonMockResponse(['ok' => true, 'result' => ['message_id' => 1]]);
+        });
+
+        $transport = self::createTransport($client, 'testChannel');
+
+        $sentMessage = $transport->send(new ChatMessage('', (new TelegramOptions())->venue(51.4769, 0.0, 'Royal Observatory', 'Greenwich')));
+
+        $this->assertEquals(1, $sentMessage->getMessageId());
+    }
+
+    public function testSendMessageWithZeroAsText()
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options = []): ResponseInterface {
+            $this->assertStringEndsWith('/sendMessage', $url);
+            $this->assertSame('0', json_decode($options['body'], true)['text'] ?? null);
+
+            return new JsonMockResponse(['ok' => true, 'result' => ['message_id' => 1]]);
+        });
+
+        $transport = self::createTransport($client, 'testChannel');
+
+        $sentMessage = $transport->send(new ChatMessage('0'));
+
+        $this->assertEquals(1, $sentMessage->getMessageId());
+    }
+
+    public function testSendPhotoWithZeroAsCaption()
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options = []): ResponseInterface {
+            $this->assertStringEndsWith('/sendPhoto', $url);
+            $this->assertSame('0', json_decode($options['body'], true)['caption'] ?? null);
+
+            return new JsonMockResponse(['ok' => true, 'result' => ['message_id' => 1]]);
+        });
+
+        $transport = self::createTransport($client, 'testChannel');
+
+        $sentMessage = $transport->send(new ChatMessage('0', (new TelegramOptions())->photo('https://example.com/photo.png')));
+
+        $this->assertEquals(1, $sentMessage->getMessageId());
+    }
+
+    public function testSendMessageKeepsZeroAndFalseOptions()
+    {
+        $client = new MockHttpClient(function (string $method, string $url, array $options = []): ResponseInterface {
+            $body = json_decode($options['body'], true);
+            $this->assertSame(0, $body['message_thread_id'] ?? null);
+            $this->assertFalse($body['disable_notification'] ?? null);
+
+            return new JsonMockResponse(['ok' => true, 'result' => ['message_id' => 1]]);
+        });
+
+        $transport = self::createTransport($client, 'testChannel');
+
+        $sentMessage = $transport->send(new ChatMessage('hello', (new TelegramOptions())->messageThreadId(0)->disableNotification(false)));
+
+        $this->assertEquals(1, $sentMessage->getMessageId());
+    }
+
     public function testSendVenueWithOptions()
     {
         $response = new JsonMockResponse([
@@ -1334,9 +1433,7 @@ final class TelegramTransportTest extends TransportTestCase
 
     public static function sendFailureProvider(): iterable
     {
-        yield 'unreachable server' => [static function (string $method, string $url): MockResponse {
-            return new MockResponse('', ['error' => \sprintf('Could not resolve host for "%s".', $url)]);
-        }];
+        yield 'unreachable server' => [static fn (string $method, string $url): MockResponse => new MockResponse('', ['error' => \sprintf('Could not resolve host for "%s".', $url)])];
         yield 'HTML error page' => [new MockResponse('<html>Bad Gateway</html>', ['http_code' => 502])];
         yield 'empty error body' => [new MockResponse('', ['http_code' => 502])];
         yield 'error body read failure' => [new MockResponse((static function () { yield ''; })(), ['http_code' => 502])];

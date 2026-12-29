@@ -52,7 +52,7 @@ class RedisTraitTest extends TestCase
 
     public function testTlsHostPrefixEnablesTlsForAllConnections()
     {
-        $mock = new class () {
+        $mock = new class {
             use RedisTrait;
         };
 
@@ -87,7 +87,7 @@ class RedisTraitTest extends TestCase
 
     public static function provideCreateConnection(): array
     {
-        $hosts = array_map(static fn ($host) => \sprintf('host[%s]', $host), explode(' ', getenv('REDIS_CLUSTER_HOSTS') ?: ''));
+        $hosts = \array_map(static fn ($host) => \sprintf('host[%s]', $host), explode(' ', getenv('REDIS_CLUSTER_HOSTS') ?: ''));
 
         return [
             [
@@ -277,6 +277,28 @@ class RedisTraitTest extends TestCase
 
         $mock::createConnection('rediss://localhost:1?ssl[verify_peer]=0', ['class' => $relayClusterClass::class]);
         $this->assertSame(['verify_peer' => false], $relayClusterClass::$context['stream']);
+    }
+
+    #[DataProvider('provideDsnWithCredentialsAndNoMainHost')]
+    public function testCredentialsWithoutMainHost(string $dsn, array $expectedParameters)
+    {
+        $predisClass = $this->createPredisCaptureClass();
+
+        $mock = new class {
+            use RedisTrait;
+        };
+
+        $mock::createConnection($dsn, ['class' => $predisClass, 'redis_sentinel' => 'mymaster']);
+
+        $this->assertSame([['scheme' => 'tcp', 'host' => 'h1', 'port' => 26379, 'password' => 'sentinel-pass']], $predisClass::$captured['parameters']);
+        $this->assertSame($expectedParameters, array_intersect_key($predisClass::$captured['options']['parameters'], ['username' => 0, 'password' => 0]));
+    }
+
+    public static function provideDsnWithCredentialsAndNoMainHost(): \Generator
+    {
+        yield 'password with slashes' => ['redis://pass@?host[h1:26379]&auth=sentinel-pass', ['password' => 'pass']];
+        yield 'user and password with slashes' => ['redis://user:pass@?host[h1:26379]&auth=sentinel-pass', ['username' => 'user', 'password' => 'pass']];
+        yield 'password without slashes' => ['redis:pass@?host[h1:26379]&auth=sentinel-pass', ['password' => 'pass']];
     }
 
     #[DataProvider('providePredisMasterAuthResolution')]

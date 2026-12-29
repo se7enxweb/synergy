@@ -13,11 +13,13 @@ namespace Symfony\Component\Lock\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Lock\BlockingSharedLockStoreInterface;
 use Symfony\Component\Lock\BlockingStoreInterface;
+use Symfony\Component\Lock\Exception\LockAcquiringException;
 use Symfony\Component\Lock\Exception\LockConflictedException;
 use Symfony\Component\Lock\Exception\LockReleasingException;
 use Symfony\Component\Lock\Key;
@@ -32,6 +34,25 @@ use Symfony\Component\Lock\Store\InMemoryStore;
  */
 class LockTest extends TestCase
 {
+    #[TestWith(['acquire', 'save'])]
+    #[TestWith(['acquireRead', 'saveRead'])]
+    public function testBlockingRetryStartsWithAFreshLifetime(string $acquire, string $save)
+    {
+        $store = $this->createMock(SharedLockStoreInterface::class);
+        $attempt = 0;
+        $store->expects($this->exactly(2))->method($save)->willReturnCallback(static function (Key $key) use (&$attempt) {
+            if (1 === ++$attempt) {
+                $key->reduceLifetime(0);
+                throw new LockConflictedException();
+            }
+
+            $key->reduceLifetime(30);
+        });
+
+        $lock = new Lock(new Key(__METHOD__), $store);
+        $this->assertTrue($lock->$acquire(true));
+    }
+
     public function testAcquireNoBlocking()
     {
         $key = new Key(__METHOD__);
@@ -337,6 +358,81 @@ class LockTest extends TestCase
         $this->assertFalse($lock->acquireRead());
 
         unset($lock);
+    }
+
+    #[TestWith(['acquire', 'acquireRead'])]
+    #[TestWith(['acquireRead', 'acquire'])]
+    #[Group('time-sensitive')]
+    public function testFailedAcquireKeepsTheLifetimeOfTheLockThatIsHeld(string $first, string $second)
+    {
+        $store = new class implements SharedLockStoreInterface {
+            public bool $conflict = false;
+
+            public function save(Key $key): void
+            {
+                $key->reduceLifetime(300);
+
+                if ($this->conflict) {
+                    throw new LockConflictedException();
+                }
+            }
+
+            public function saveRead(Key $key): void
+            {
+                $this->save($key);
+            }
+
+            public function delete(Key $key): void
+            {
+            }
+
+            public function exists(Key $key): bool
+            {
+                return !$key->isExpired();
+            }
+
+            public function putOffExpiration(Key $key, float $ttl): void
+            {
+                $key->reduceLifetime($ttl);
+            }
+        };
+        $lock = new Lock(new Key(__METHOD__), $store, 10, false);
+
+        $this->assertTrue($lock->$first());
+        sleep(4);
+        $store->conflict = true;
+        $this->assertFalse($lock->$second());
+
+        $this->assertEqualsWithDelta(6, $lock->getRemainingLifetime(), 0.1);
+        sleep(7);
+        $this->assertTrue($lock->isExpired());
+    }
+
+    #[TestWith(['acquire', 'save'])]
+    #[TestWith(['acquireRead', 'saveRead'])]
+    #[TestWith(['refresh', 'putOffExpiration'])]
+    #[Group('time-sensitive')]
+    public function testStoreFailureCannotExtendAnExistingLease(string $operation, string $method)
+    {
+        $key = new Key(__METHOD__);
+        $key->reduceLifetime(10);
+        $store = $this->createStub(SharedLockStoreInterface::class);
+        $store->method($method)->willReturnCallback(static function (Key $key) {
+            $key->reduceLifetime(300);
+
+            throw new \RuntimeException('Store unavailable');
+        });
+        $lock = new Lock($key, $store, 300, false);
+
+        sleep(4);
+        try {
+            $lock->$operation();
+            $this->fail('The store error should be reported.');
+        } catch (LockAcquiringException) {
+            $this->assertEqualsWithDelta(6, $lock->getRemainingLifetime(), 0.1);
+        }
+        sleep(7);
+        $this->assertTrue($lock->isExpired());
     }
 
     public function testReleaseThrowsExceptionWhenDeletionFail()

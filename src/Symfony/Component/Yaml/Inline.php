@@ -27,6 +27,8 @@ class Inline
     public const REGEX_QUOTED_STRING = '(?:"([^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+)"|\'([^\']*+(?:\'\'[^\']*+)*+)\')';
     public const PARSE_DATETIME_AS_STRING = 131072;
 
+    private const POSITIVE_INFINITY_WITH_SIGN = ['+.inf', '+.Inf', '+.INF'];
+
     public static int $parsedLineNumber = -1;
     public static ?string $parsedFilename = null;
 
@@ -185,6 +187,7 @@ class Inline
             case Escaper::requiresDoubleQuoting($value):
             case Yaml::DUMP_FORCE_DOUBLE_QUOTES_ON_VALUES & $flags:
                 return Escaper::escapeWithDoubleQuotes($value);
+            case \in_array($value, self::POSITIVE_INFINITY_WITH_SIGN, true):
             case Escaper::requiresSingleQuoting($value):
                 $singleQuoted = Escaper::escapeWithSingleQuotes($value);
                 if (!str_contains($value, "'")) {
@@ -449,8 +452,13 @@ class Inline
                         $value = self::parseMapping($state, $sequence, $flags, $i, $references);
                         break;
                     default:
-                        // a !php/const or !php/enum key of an embedded mapping is evaluated by parseMapping()
-                        $evaluate = null === $tag && !Parser::preg_match('/!php\/(?:const|enum) [^ ,\]]+?(?<!:): +[^ ,\]]/A', substr($sequence, $i, strcspn($sequence, ',]', $i)));
+                        if (null === $tag) {
+                            // a !php/const or !php/enum key of an embedded mapping is evaluated by parseMapping()
+                            $evaluate = !Parser::preg_match('/!php\/(?:const|enum) [^ ,\]]+?(?<!:): +[^ ,\]]/A', substr($sequence, $i, strcspn($sequence, ',]', $i)));
+                        } else {
+                            $evaluate = self::shouldEvaluateTaggedScalar($tag, $sequence[$i]);
+                        }
+
                         $offset = $i;
                         $quoted = '"' === $sequence[$i] || "'" === $sequence[$i];
                         $value = self::parseScalar($sequence, $flags, $quoted ? [',', ']', ':'] : [',', ']'], $i, $evaluate, $references, $isQuoted, $state);
@@ -704,7 +712,7 @@ class Inline
                         $state->anchorNodeCounts[$anchorRef] = 0;
                         if (!$isMergeKey) {
                             if ($allowOverwrite || !isset($output[$key])) {
-                                $output[$key] = null !== $tag ? new TaggedValue($tag, $value) : $value;
+                                $output[$key] = null !== $tag && '' !== $tag ? new TaggedValue($tag, $value) : $value;
                             } elseif (isset($output[$key])) {
                                 throw new ParseException(\sprintf('Duplicate key "%s" detected.', $key), self::$parsedLineNumber + 1, $mapping);
                             }
@@ -743,7 +751,7 @@ class Inline
                                     $output += $parsedValue;
                                 }
                             } elseif ($allowOverwrite || !isset($output[$key])) {
-                                if (null !== $tag) {
+                                if (null !== $tag && '' !== $tag) {
                                     $output[$key] = new TaggedValue($tag, $value);
                                 } else {
                                     $output[$key] = $value;
@@ -766,7 +774,7 @@ class Inline
                             if ($isMergeKey) {
                                 $output += (array) $value;
                             } elseif ($allowOverwrite || !isset($output[$key])) {
-                                if (null !== $tag) {
+                                if (null !== $tag && '' !== $tag) {
                                     $output[$key] = new TaggedValue($tag, $value);
                                 } else {
                                     $output[$key] = $value;
@@ -776,7 +784,8 @@ class Inline
                             }
                             break;
                         default:
-                            $value = self::parseScalar($mapping, $flags, [',', '}', "\n"], $i, null === $tag, $references, $isValueQuoted, $state);
+                            $evaluate = null === $tag || self::shouldEvaluateTaggedScalar($tag, $mapping[$i]);
+                            $value = self::parseScalar($mapping, $flags, [',', '}', "\n"], $i, $evaluate, $references, $isValueQuoted, $state);
                             if (null !== $anchorRef) {
                                 $references[$anchorRef] = $value;
                                 $state->anchorNodeCounts[$anchorRef] = $state->nodeCount - $nodeCount;
@@ -796,7 +805,7 @@ class Inline
 
                                 $output += $value;
                             } elseif ($allowOverwrite || !isset($output[$key])) {
-                                if (null !== $tag) {
+                                if (null !== $tag && '' !== $tag) {
                                     $output[$key] = new TaggedValue($tag, $value);
                                 } else {
                                     $output[$key] = $value;
@@ -1035,6 +1044,7 @@ class Inline
 
                         return '0x' === $scalar[0].$scalar[1] ? hexdec($scalar) : (float) $scalar;
                     case '.inf' === $scalarLower:
+                    case \in_array($scalar, self::POSITIVE_INFINITY_WITH_SIGN, true):
                         return -log(0);
                     case '.nan' === $scalarLower:
                         return \NAN;
@@ -1300,5 +1310,11 @@ class Inline
     private static function createInvalidTagValueException(string $tag, string $value): ParseException
     {
         return new ParseException(\sprintf('The value "%s" is not a valid "%s" value.', $value, $tag), self::$parsedLineNumber + 1, $value, self::$parsedFilename);
+    }
+
+    private static function shouldEvaluateTaggedScalar(string $tag, string $firstChar): bool
+    {
+        // A tag without a value holds an empty string. Do not resolve a second tag or an alias.
+        return '' !== $tag && !\in_array($firstChar, [',', ']', '}', "\n", '!', '*'], true);
     }
 }

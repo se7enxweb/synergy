@@ -29,6 +29,22 @@ class CsvEncoderTest extends TestCase
         $this->encoder = new CsvEncoder();
     }
 
+    #[\PHPUnit\Framework\Attributes\RequiresPhpExtension('pcntl')]
+    #[\PHPUnit\Framework\Attributes\RequiresPhpExtension('posix')]
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testDecodeRejectsIncompleteTemporaryStream()
+    {
+        pcntl_signal(\SIGXFSZ, \SIG_IGN);
+        if (!posix_setrlimit(\POSIX_RLIMIT_FSIZE, 65536, 65536)) {
+            $this->markTestSkipped('Cannot limit the size of files.');
+        }
+
+        $this->expectException(NotEncodableValueException::class);
+        $this->expectExceptionMessage('Failed to write CSV data to the temporary stream.');
+        (new CsvEncoder())->decode("id,value\n1,".str_repeat('a', 3 * 1024 * 1024)."\n2,last\n", 'csv');
+    }
+
     public function testTrueFalseValues()
     {
         $data = [
@@ -57,6 +73,21 @@ class CsvEncoderTest extends TestCase
             'int_one' => '1',
             'string_one' => '1',
         ], $this->encoder->decode($csv, 'csv', [CsvEncoder::AS_COLLECTION_KEY => false]));
+    }
+
+    #[\PHPUnit\Framework\Attributes\RequiresPhpExtension('pcntl')]
+    #[\PHPUnit\Framework\Attributes\RequiresPhpExtension('posix')]
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    #[\PHPUnit\Framework\Attributes\PreserveGlobalState(false)]
+    public function testEncodeRejectsIncompleteExport()
+    {
+        pcntl_signal(\SIGXFSZ, \SIG_IGN);
+        if (!posix_setrlimit(\POSIX_RLIMIT_FSIZE, 65536, 65536)) {
+            $this->markTestSkipped('Cannot limit the size of files.');
+        }
+
+        $this->expectException(NotEncodableValueException::class);
+        $this->encoder->encode([['value' => str_repeat('a', 3 * 1024 * 1024)]], 'csv');
     }
 
     public function testDoubleQuotesAndSlashes()
@@ -426,6 +457,14 @@ class CsvEncoderTest extends TestCase
         );
     }
 
+    public function testEncodeDuplicateHeaders()
+    {
+        $context = [CsvEncoder::HEADERS_KEY => ['name', 'id', 'name']];
+        $rows = [['id' => 1, 'name' => 'Alice', 'city' => 'Paris']];
+
+        $this->assertSame("name,id,city\nAlice,1,Paris\n", $this->encoder->encode($rows, 'csv', $context));
+    }
+
     public function testEncodeFormulasInHeaders()
     {
         $this->encoder = new CsvEncoder([CsvEncoder::ESCAPE_FORMULAS_KEY => true]);
@@ -788,6 +827,29 @@ class CsvEncoderTest extends TestCase
         yield ['user.id,user'];
     }
 
+    #[DataProvider('provideNullAndNestedValues')]
+    public function testDecodeNullAndNestedValuesOfTheSameKey(array $data, string $csv, array $expected)
+    {
+        $this->assertSame($csv, $this->encoder->encode($data, 'csv'));
+        $this->assertSame($expected, $this->encoder->decode($csv, 'csv'));
+    }
+
+    public static function provideNullAndNestedValues(): iterable
+    {
+        $null = ['id' => 1, 'user' => null];
+        $nested = ['id' => 2, 'user' => ['name' => null, 'city' => 'Paris']];
+        $decodedNull = ['id' => '1', 'user' => ''];
+        $decodedNested = ['id' => '2', 'user' => ['name' => '', 'city' => 'Paris']];
+
+        yield 'null first' => [[$null, $nested], "id,user.name,user.city,user\n1,,,\n2,,Paris,\n", [$decodedNull, $decodedNested]];
+        yield 'nested first' => [[$nested, $null], "id,user,user.name,user.city\n2,,,Paris\n1,,,\n", [$decodedNested, $decodedNull]];
+        yield 'several levels' => [
+            [['a' => null], ['a' => ['b' => null, 'c' => 1]], ['a' => ['b' => ['d' => 2], 'c' => 3]]],
+            "a,a.b,a.c,a.b.d\n,,,\n,,1,\n,,3,2\n",
+            [['a' => ''], ['a' => ['b' => '', 'c' => '1']], ['a' => ['b' => ['d' => '2'], 'c' => '3']]],
+        ];
+    }
+
     public function testDecodeHeadersNestedUpToTheMaximumDepth()
     {
         $item = 'a';
@@ -1058,6 +1120,23 @@ class CsvEncoderTest extends TestCase
 
         $encoder = new CsvEncoder([CsvEncoder::END_OF_LINE => "\r\n"]);
         $this->assertSame("foo,bar\r\nhello,test\r\n", $encoder->encode($value, 'csv'));
+    }
+
+    public function testEncodeRowsWithRepeatedIteratorKeys()
+    {
+        $rows = (static function () {
+            yield from [['id' => 1], ['id' => 2]];
+            yield from [['id' => 3], ['id' => 4]];
+        })();
+
+        $this->assertSame("id\n1\n2\n3\n4\n", $this->encoder->encode($rows, 'csv'));
+    }
+
+    public function testEncodeAssociativeIteratorAsOneRow()
+    {
+        $row = new \ArrayIterator(['user' => ['id' => 1], 'name' => 'Alice']);
+
+        $this->assertSame("user.id,name\n1,Alice\n", $this->encoder->encode($row, 'csv'));
     }
 
     #[DataProvider('provideIterable')]

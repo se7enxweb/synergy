@@ -33,9 +33,28 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
 use Symfony\Contracts\HttpClient\Test\TestHttpServer;
 
+// must be loaded before the first pause, because PHP keeps the function that it finds then
+require_once __DIR__.'/Fixtures/time_nanosleep.php';
+
 class RetryableHttpClientTest extends TestCase
 {
     use TestServerPortTrait;
+
+    public function testLongRetryAfterWithoutPauseHandler()
+    {
+        $GLOBALS['recorded_pauses'] = [];
+        $client = new RetryableHttpClient(new MockHttpClient([
+            new MockResponse('', ['http_code' => 503, 'response_headers' => ['Retry-After: 4295']]),
+            new MockResponse('ok'),
+        ]));
+
+        try {
+            $this->assertSame('ok', $client->request('GET', 'https://example.com')->getContent());
+            $this->assertSame([[4295, 0]], $GLOBALS['recorded_pauses']);
+        } finally {
+            unset($GLOBALS['recorded_pauses']);
+        }
+    }
 
     public function testRetryOnError()
     {
@@ -159,6 +178,24 @@ class RetryableHttpClientTest extends TestCase
         }
     }
 
+    public function testRetryRewindsTheDefaultBody()
+    {
+        $body = fopen('php://temp', 'r+');
+        fwrite($body, 'payload');
+        rewind($body);
+
+        $sent = [];
+        $client = new RetryableHttpClient(new MockHttpClient(static function (string $method, string $url, array $options) use (&$sent) {
+            $sent[] = self::readBody($options['body']);
+
+            return new MockResponse('', ['http_code' => 1 === \count($sent) ? 503 : 200]);
+        }), new GenericRetryStrategy([503], 0), 1);
+
+        $response = $client->withOptions(['body' => $body])->request('PUT', 'http://example.com/');
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(['payload', 'payload'], $sent);
+    }
+
     public function testRetrySendsTheStreamBodyAgain()
     {
         $body = fopen('php://temp', 'r+');
@@ -192,6 +229,28 @@ class RetryableHttpClientTest extends TestCase
         $this->assertSame(200, $client->request('POST', 'http://example.com/', ['body' => ['form' => ['file' => $file]]])->getStatusCode());
         $this->assertCount(2, $sentBodies);
         $this->assertStringContainsString("\r\n\r\npayload\r\n", $sentBodies[1]);
+    }
+
+    public function testRetryPreservesMultipartStreamsPassedByReference()
+    {
+        $file = fopen('php://temp', 'r+');
+        fwrite($file, 'payload');
+        rewind($file);
+        $body = ['form' => ['file' => &$file]];
+
+        $sentBodies = [];
+        $client = new RetryableHttpClient(new MockHttpClient(static function (string $method, string $url, array $options) use (&$sentBodies) {
+            $sentBodies[] = self::readBody($options['body']);
+
+            return new MockResponse('', ['http_code' => 1 === \count($sentBodies) ? 503 : 200]);
+        }), new GenericRetryStrategy([503], 0), 1);
+
+        $this->assertSame(200, $client->request('POST', 'http://example.com/', ['body' => $body])->getStatusCode());
+        $this->assertIsResource($file);
+        $this->assertCount(2, $sentBodies);
+        foreach ($sentBodies as $sentBody) {
+            $this->assertStringContainsString("\r\n\r\npayload\r\n", $sentBody);
+        }
     }
 
     public function testRetrySendsTheStreamsNestedInObjectsAgain()
@@ -236,12 +295,21 @@ class RetryableHttpClientTest extends TestCase
 
     public function testRetrySendsTheBodiesThatAreBuiltForEachRequestAgain()
     {
+        $parts = new \AppendIterator();
+        $parts->append(new \ArrayIterator(['pay']));
+        $parts->append(new \ArrayIterator(['load']));
+        $queue = new \SplQueue();
+        $queue->enqueue('payload');
+
         $bodies = [
+            'appended iterators' => $parts,
+            'queue' => $queue,
             'generator closure' => static function () {
                 yield 'pay';
                 yield 'load';
             },
             'iterator' => new \ArrayIterator(['pay', 'load']),
+            'filtered iterator' => new \CallbackFilterIterator(new \ArrayIterator(['pay', 'load']), static fn () => true),
         ];
 
         foreach ($bodies as $type => $body) {
@@ -260,7 +328,28 @@ class RetryableHttpClientTest extends TestCase
     public function testNoRetryWhenTheBodyCannotBeSentAgain()
     {
         $chunks = ['pay', 'load'];
+        $parts = new \AppendIterator();
+        $parts->append(new \ArrayIterator(['pay']));
+        $parts->append(new \NoRewindIterator(new \ArrayIterator(['load'])));
+        $queue = new \SplQueue();
+        $queue->enqueue('payload');
+        $queue->setIteratorMode(\SplQueue::IT_MODE_DELETE);
+        $heap = new \SplMaxHeap();
+        $heap->insert('payload');
+        $priorityQueue = new \SplPriorityQueue();
+        $priorityQueue->insert('payload', 1);
+
         $bodies = [
+            'appended non-rewindable iterator' => $parts,
+            'queue in delete mode' => $queue,
+            'heap' => $heap,
+            'priority queue' => $priorityQueue,
+            'non-rewindable iterator' => new \NoRewindIterator(new \ArrayIterator(['pay', 'load'])),
+            'filtered non-rewindable iterator' => new \CallbackFilterIterator(new \NoRewindIterator(new \ArrayIterator(['pay', 'load'])), static fn () => true),
+            'filtered generator' => new \CallbackFilterIterator((static function () {
+                yield 'pay';
+                yield 'load';
+            })(), static fn () => true),
             'generator' => (static function () {
                 yield 'pay';
                 yield 'load';
@@ -318,6 +407,7 @@ class RetryableHttpClientTest extends TestCase
 
         $chunks = ['foo=', '0123456789'];
         $bodies = [
+            'non-rewindable iterator' => new \NoRewindIterator(new \ArrayIterator(['foo=', '0123456789'])),
             'generator' => (static function () {
                 yield 'foo=';
                 yield '0123456789';

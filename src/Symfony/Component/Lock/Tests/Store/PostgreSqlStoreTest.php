@@ -56,6 +56,73 @@ class PostgreSqlStoreTest extends AbstractStoreTestCase
         $store->exists(new Key('foo'));
     }
 
+    #[Group('time-sensitive')]
+    public function testReconnectsAfterTheServerEndedTheConnection()
+    {
+        $dsn = 'pgsql:host='.$this->getPostgresHost().';user=postgres;password=password';
+        $store = new PostgreSqlStore($dsn.';application_name=sf_postgresql_store');
+        $store->save($lost = new Key(__METHOD__));
+        $this->assertTrue((new \PDO($dsn))->query("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE application_name = 'sf_postgresql_store'")->fetchColumn());
+        sleep(1);
+
+        try {
+            $store->save(new Key('other'));
+            $this->fail('Losing the locks of the session should be reported.');
+        } catch (\PDOException) {
+        }
+
+        $this->assertFalse($store->exists($lost));
+        $store->save($key = new Key(__METHOD__));
+        $this->assertTrue($store->exists($key));
+    }
+
+    #[Group('time-sensitive')]
+    public function testCloseAfterTheServerEndedTheConnection()
+    {
+        $dsn = 'pgsql:host='.$this->getPostgresHost().';user=postgres;password=password';
+        $store = new PostgreSqlStore($dsn.';application_name=sf_postgresql_store_close');
+        $store->save($key = new Key(__METHOD__));
+        $store->delete($key);
+        $this->assertTrue((new \PDO($dsn))->query("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE application_name = 'sf_postgresql_store_close'")->fetchColumn());
+        sleep(1);
+
+        $store->close();
+
+        $store->save($key);
+        $this->assertTrue($store->exists($key));
+    }
+
+    #[\PHPUnit\Framework\Attributes\TestWith([false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([true])]
+    public function testDeleteLeavesTransactionLockOnTheSameKey(bool $shared)
+    {
+        $conn = new \PDO('pgsql:host='.$this->getPostgresHost(), 'postgres', 'password');
+        $store = new PostgreSqlStore($conn);
+        $key = new Key(__METHOD__);
+        $conn->beginTransaction();
+        try {
+            $conn->exec('SELECT pg_advisory_xact_lock'.($shared ? '_shared' : '').'('.crc32((string) $key).')');
+            $shared ? $store->saveRead($key) : $store->save($key);
+            $store->delete($key);
+            $this->assertFalse($store->exists($key));
+        } finally {
+            $conn->rollBack();
+        }
+    }
+
+    public function testDifferentAdvisoryKeyWithSameLowBitsDoesNotKeepLockAlive()
+    {
+        $conn = new \PDO('pgsql:host='.$this->getPostgresHost(), 'postgres', 'password');
+        $store = new PostgreSqlStore($conn);
+        $key = new Key(__METHOD__);
+        $store->save($key);
+
+        $conn->exec('SELECT pg_advisory_unlock_all()');
+        $conn->exec('SELECT pg_advisory_lock(4294967296 + '.crc32((string) $key).')');
+
+        $this->assertFalse($store->exists($key));
+    }
+
     public function testSaveAfterConflict()
     {
         $store1 = $this->getStore();

@@ -14,6 +14,7 @@ namespace Symfony\Component\Lock\Store;
 use Symfony\Component\Lock\Exception\InvalidArgumentException;
 use Symfony\Component\Lock\Exception\InvalidTtlException;
 use Symfony\Component\Lock\Exception\LockConflictedException;
+use Symfony\Component\Lock\Exception\LockExpiredException;
 use Symfony\Component\Lock\Key;
 use Symfony\Component\Lock\PersistingStoreInterface;
 
@@ -36,6 +37,7 @@ class PdoStore implements PersistingStoreInterface
     use ExpiringStoreTrait;
 
     private \PDO $conn;
+    private int $connCheckedAt = 0;
     private string $dsn;
     private string $driver;
     private ?string $username = null;
@@ -101,11 +103,14 @@ class PdoStore implements PersistingStoreInterface
     {
         $sql = "INSERT INTO $this->table ($this->idCol, $this->tokenCol, $this->expirationCol) VALUES (:id, :token, {$this->getExpirationStatement($this->initialTtl)})";
         $conn = $this->getConnection();
+        // Read first, since a deadlock can end the transaction
+        $inTransaction = $conn->inTransaction();
+
         try {
             $stmt = $conn->prepare($sql);
         } catch (\PDOException $e) {
             if ($this->isTableMissing($e) && (!$conn->inTransaction() || \in_array($this->getDriver(), ['sqlite', 'sqlsrv'], true))) {
-                $this->createTable();
+                $this->createMissingTable();
             }
             $stmt = $conn->prepare($sql);
         }
@@ -117,17 +122,34 @@ class PdoStore implements PersistingStoreInterface
             $stmt->execute();
         } catch (\PDOException $e) {
             if ($this->isTableMissing($e) && (!$conn->inTransaction() || \in_array($this->getDriver(), ['sqlite', 'sqlsrv'], true))) {
-                $this->createTable();
+                $this->createMissingTable();
 
                 try {
                     $stmt->execute();
                 } catch (\PDOException) {
-                    $this->putOffExpiration($key, $this->initialTtl);
+                    $this->saveExisting($key, $inTransaction);
                 }
             } else {
                 // the lock is already acquired. It could be us. Let's try to put off.
-                $this->putOffExpiration($key, $this->initialTtl);
+                $this->saveExisting($key, $inTransaction);
             }
+        }
+    }
+
+    /**
+     * Takes over the existing row after a failed INSERT.
+     */
+    private function saveExisting(Key $key, bool $inTransaction): void
+    {
+        try {
+            $this->updateExpiration($key, $this->initialTtl, true);
+        } catch (\PDOException $e) {
+            // The deadlock comes from other processes competing for the key. If it rolled back a transaction of the caller, the caller has to know.
+            if ($inTransaction || '40001' !== ($e->errorInfo[0] ?? null)) {
+                throw $e;
+            }
+
+            throw new LockConflictedException('', 0, $e);
         }
     }
 
@@ -154,7 +176,7 @@ class PdoStore implements PersistingStoreInterface
                 throw $e;
             }
             // PostgreSQL supports DDL inside a transaction, so we can always create the table.
-            $this->createTable();
+            $this->createMissingTable();
             $stmt = $this->executeInSavepoint($sql, $id, $token);
         }
 
@@ -163,6 +185,11 @@ class PdoStore implements PersistingStoreInterface
         }
     }
 
+    /**
+     * @throws LockExpiredException
+     * @throws LockConflictedException
+     * @throws \PDOException
+     */
     public function putOffExpiration(Key $key, float $ttl): void
     {
         if ($ttl < 1) {
@@ -173,23 +200,7 @@ class PdoStore implements PersistingStoreInterface
             throw new LockConflictedException();
         }
 
-        $key->reduceLifetime($ttl);
-
-        $sql = "UPDATE $this->table SET $this->expirationCol = {$this->getExpirationStatement($ttl)}, $this->tokenCol = :token1 WHERE $this->idCol = :id AND ($this->tokenCol = :token2 OR $this->expirationCol <= {$this->getCurrentTimestampStatement()})";
-        $stmt = $this->getConnection()->prepare($sql);
-
-        $uniqueToken = $this->getUniqueToken($key);
-        $stmt->bindValue(':id', $this->getKeyName($key));
-        $stmt->bindValue(':token1', $uniqueToken);
-        $stmt->bindValue(':token2', $uniqueToken);
-        $result = $stmt->execute();
-
-        // If this method is called twice in the same second, the row wouldn't be updated. We have to call exists to know if we are the owner
-        if (!(\is_object($result) ? $result : $stmt)->rowCount() && !$this->exists($key)) {
-            throw new LockConflictedException();
-        }
-
-        $this->checkNotExpired($key);
+        $this->updateExpiration($key, $ttl, false);
     }
 
     public function delete(Key $key): void
@@ -224,9 +235,21 @@ class PdoStore implements PersistingStoreInterface
 
     private function getConnection(): \PDO
     {
+        // The server can end the connection of a long-running process, so check the one that was opened here at most once per second
+        if (isset($this->conn, $this->dsn) && $this->connCheckedAt < $now = time()) {
+            $this->connCheckedAt = $now;
+
+            try {
+                @$this->conn->query('oci' === $this->getDriver() ? 'SELECT 1 FROM DUAL' : 'SELECT 1');
+            } catch (\PDOException) {
+                unset($this->conn);
+            }
+        }
+
         if (!isset($this->conn)) {
             $this->conn = new \PDO($this->dsn, $this->username, $this->password, $this->connectionOptions);
             $this->conn->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+            $this->connCheckedAt = time();
         }
 
         return $this->conn;
@@ -268,8 +291,18 @@ class PdoStore implements PersistingStoreInterface
     private function prune(): void
     {
         $sql = "DELETE FROM $this->table WHERE $this->expirationCol <= {$this->getCurrentTimestampStatement()}";
+        $conn = $this->getConnection();
+        // Read first, since a failed statement can end the transaction on SQLite
+        $inTransaction = $conn->inTransaction();
 
-        $this->getConnection()->exec($sql);
+        try {
+            $conn->exec($sql);
+        } catch (\PDOException $e) {
+            // The key is already committed, unless a transaction is open
+            if ($inTransaction) {
+                throw $e;
+            }
+        }
     }
 
     private function getDriver(): string
@@ -308,6 +341,24 @@ class PdoStore implements PersistingStoreInterface
             'sqlsrv' => "CAST(DATEDIFF_BIG(ms, '1970-01-01', SYSUTCDATETIME()) AS FLOAT) / 1000.0",
             default => (new \DateTimeImmutable())->format('U.u'),
         };
+    }
+
+    private function createMissingTable(): void
+    {
+        try {
+            $this->createTable();
+        } catch (\PDOException $e) {
+            $conn = $this->getConnection();
+            if ($conn->inTransaction()) {
+                throw $e;
+            }
+
+            try {
+                $conn->query("SELECT 1 FROM $this->table WHERE 1 = 0");
+            } catch (\PDOException) {
+                throw $e;
+            }
+        }
     }
 
     private function isTableMissing(\PDOException $exception): bool
@@ -354,5 +405,28 @@ class PdoStore implements PersistingStoreInterface
         }
 
         return $stmt;
+    }
+
+    private function updateExpiration(Key $key, float $ttl, bool $acquiring): void
+    {
+        $key->reduceLifetime($ttl);
+
+        // Refreshing must not take over the expired row of another owner, only a new acquisition can
+        $condition = $acquiring ? " OR $this->expirationCol <= {$this->getCurrentTimestampStatement()}" : '';
+        $sql = "UPDATE $this->table SET $this->expirationCol = {$this->getExpirationStatement($ttl)}, $this->tokenCol = :token1 WHERE $this->idCol = :id AND ($this->tokenCol = :token2$condition)";
+        $stmt = $this->getConnection()->prepare($sql);
+
+        $uniqueToken = $this->getUniqueToken($key);
+        $stmt->bindValue(':id', $this->getKeyName($key));
+        $stmt->bindValue(':token1', $uniqueToken);
+        $stmt->bindValue(':token2', $uniqueToken);
+        $result = $stmt->execute();
+
+        // If this method is called twice in the same second, the row wouldn't be updated. We have to call exists to know if we are the owner
+        if (!(\is_object($result) ? $result : $stmt)->rowCount() && !$this->exists($key)) {
+            throw new LockConflictedException();
+        }
+
+        $this->checkNotExpired($key);
     }
 }
