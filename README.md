@@ -42,8 +42,8 @@ Synergy replaces it.
 
 Requirements: PHP >=8.4.1; CI tests PHP 8.4, 8.5 and 8.6.
 
-Maintained lines
-----------------
+Lines with regular releases
+---------------------------
 
 | Line | Branch | PHP | Status |
 | ---- | ------ | --- | ------ |
