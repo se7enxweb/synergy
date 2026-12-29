@@ -80,8 +80,8 @@ abstract class Kernel implements KernelInterface, RebootableInterface, Terminabl
     public const RELEASE_VERSION = 10;
     public const EXTRA_VERSION = 'DEV';
 
-    public const END_OF_MAINTENANCE = '07/2025';
-    public const END_OF_LIFE = '07/2025';
+    public const END_OF_MAINTENANCE = '12/2036';
+    public const END_OF_LIFE = '12/2036';
 
     public function __construct(
         protected string $environment,
