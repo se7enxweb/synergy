@@ -1,8 +1,7 @@
 Symfony 2.1: continued by 7x Prime and 7x Primer
 =======================================================
 
-This **2.1** branch of [7x Synergy](https://github.com/se7enxweb/synergy) is kept for history only. It
-receives no changes, no security fixes and no releases.
+This **2.1** branch of [7x Synergy](https://github.com/se7enxweb/synergy) holds the Symfony 2.1 line.
 
 7x continues the earlier Symfony generations in their own repositories, on PHP 8:
 
