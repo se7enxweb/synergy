@@ -56,8 +56,8 @@ abstract class Kernel extends AbstractKernel implements KernelInterface, Reboota
     public const RELEASE_VERSION = 0;
     public const EXTRA_VERSION = 'DEV';
 
-    public const END_OF_MAINTENANCE = '01/2028';
-    public const END_OF_LIFE = '01/2028';
+    public const END_OF_MAINTENANCE = '12/2036';
+    public const END_OF_LIFE = '12/2036';
 
     public function __clone()
     {
