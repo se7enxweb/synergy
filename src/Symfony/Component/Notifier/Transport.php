@@ -42,12 +42,17 @@ final class Transport
         Bridge\Esendex\EsendexTransportFactory::class,
         Bridge\Expo\ExpoTransportFactory::class,
         Bridge\FacebookPage\FacebookPageTransportFactory::class,
+        Bridge\FarazSms\FarazSmsTransportFactory::class,
         Bridge\Firebase\FirebaseTransportFactory::class,
         Bridge\FortySixElks\FortySixElksTransportFactory::class,
         Bridge\FreeMobile\FreeMobileTransportFactory::class,
         Bridge\GatewayApi\GatewayApiTransportFactory::class,
+        Bridge\Github\GithubTransportFactory::class,
+        Bridge\Gitlab\GitlabTransportFactory::class,
         Bridge\GoIp\GoIpTransportFactory::class,
         Bridge\GoogleChat\GoogleChatTransportFactory::class,
+        Bridge\Gotify\GotifyTransportFactory::class,
+        Bridge\GoSms\GoSmsTransportFactory::class,
         Bridge\Infobip\InfobipTransportFactory::class,
         Bridge\Instagram\InstagramTransportFactory::class,
         Bridge\Iqsms\IqsmsTransportFactory::class,
@@ -55,6 +60,7 @@ final class Transport
         Bridge\Jira\JiraTransportFactory::class,
         Bridge\JoliNotif\JoliNotifTransportFactory::class,
         Bridge\KazInfoTeh\KazInfoTehTransportFactory::class,
+        Bridge\Kudosity\KudosityTransportFactory::class,
         Bridge\LightSms\LightSmsTransportFactory::class,
         Bridge\LineBot\LineBotTransportFactory::class,
         Bridge\LineNotify\LineNotifyTransportFactory::class,
@@ -104,6 +110,7 @@ final class Transport
         Bridge\Telnyx\TelnyxTransportFactory::class,
         Bridge\Termii\TermiiTransportFactory::class,
         Bridge\Threads\ThreadsTransportFactory::class,
+        Bridge\Trello\TrelloTransportFactory::class,
         Bridge\TurboSms\TurboSmsTransportFactory::class,
         Bridge\Twilio\TwilioTransportFactory::class,
         Bridge\Twitter\TwitterTransportFactory::class,
@@ -162,7 +169,7 @@ final class Transport
         return $this->fromDsnObject(new Dsn($dsn));
     }
 
-    public function fromDsnObject(Dsn $dsn): TransportInterface
+    public function fromDsnObject(#[\SensitiveParameter] Dsn $dsn): TransportInterface
     {
         foreach ($this->factories as $factory) {
             if ($factory->supports($dsn)) {

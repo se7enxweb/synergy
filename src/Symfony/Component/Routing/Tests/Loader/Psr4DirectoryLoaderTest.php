@@ -96,7 +96,45 @@ class Psr4DirectoryLoaderTest extends TestCase
         );
 
         $this->assertNull($collection->get('my_route'));
+        $this->assertNotNull($collection->get('sub_my_route'));
         $this->assertNotNull($collection->get('my_other_controller_one'));
+    }
+
+    public function testNestedControllersAreImportedOnce()
+    {
+        $imported = [];
+        $locator = new FileLocator(\dirname(__DIR__).'/Fixtures');
+        $loader = new DelegatingLoader(
+            new LoaderResolver([
+                new Psr4DirectoryLoader($locator),
+                new class($imported) extends AttributeClassLoader {
+                    public function __construct(
+                        private array &$imported,
+                    ) {
+                        parent::__construct();
+                    }
+
+                    public function load(mixed $class, ?string $type = null): RouteCollection
+                    {
+                        $this->imported[] = $class;
+
+                        return parent::load($class, $type);
+                    }
+
+                    protected function configureRoute(Route $route, \ReflectionClass $class, \ReflectionMethod $method, object $attr): void
+                    {
+                        $route->setDefault('_controller', $class->getName().'::'.$method->getName());
+                    }
+                },
+            ])
+        );
+
+        $loader->load(
+            ['path' => 'Psr4Controllers', 'namespace' => 'Symfony\Component\Routing\Tests\Fixtures\Psr4Controllers'],
+            'attribute'
+        );
+
+        $this->assertSame(array_values(array_unique($imported)), $imported);
     }
 
     #[DataProvider('provideNamespacesThatNeedTrimming')]
@@ -141,9 +179,21 @@ class Psr4DirectoryLoaderTest extends TestCase
                 'namespace' => 'App\Application/Controllers',
                 'expectedExceptionMessage' => 'Namespace "App\Application/Controllers" is not a valid PSR-4 prefix.',
             ],
+            'leading digit' => [
+                'namespace' => 'App\2Controllers',
+                'expectedExceptionMessage' => 'Namespace "App\2Controllers" is not a valid PSR-4 prefix.',
+            ],
+            'hyphen' => [
+                'namespace' => 'App\Admin-Controllers',
+                'expectedExceptionMessage' => 'Namespace "App\Admin-Controllers" is not a valid PSR-4 prefix.',
+            ],
+            'empty segment' => [
+                'namespace' => 'App\\\\Controllers',
+                'expectedExceptionMessage' => 'Namespace "App\\\\Controllers" is not a valid PSR-4 prefix.',
+            ],
             'invalid namespace' => [
-                'namespace' => 'App\Contro llers',
-                'expectedExceptionMessage' => 'Namespace "App\Contro llers" is not a valid PSR-4 prefix.',
+                'namespace' => 'App\Some Controllers',
+                'expectedExceptionMessage' => 'Namespace "App\Some Controllers" is not a valid PSR-4 prefix.',
             ],
         ];
     }

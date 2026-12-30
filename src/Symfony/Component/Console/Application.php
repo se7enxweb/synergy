@@ -105,6 +105,10 @@ class Application implements ResetInterface
         if (\defined('SIGINT') && SignalRegistry::isSupported()) {
             $this->signalRegistry = new SignalRegistry();
             $this->signalsToDispatchEvent = [\SIGINT, \SIGQUIT, \SIGTERM, \SIGUSR1, \SIGUSR2, \SIGALRM];
+        } elseif (SignalRegistry::isSupported(2)) {
+            // On Windows, a signal does not interrupt blocking calls: no event is dispatched by default,
+            // so that Ctrl+C still ends the commands that don't subscribe to SIGINT right away
+            $this->signalRegistry = new SignalRegistry();
         }
     }
 
@@ -755,7 +759,7 @@ class Application implements ResetInterface
     public function findNamespace(string $namespace): string
     {
         $allNamespaces = $this->getNamespaces();
-        $expr = implode('[^:]*:', array_map('preg_quote', explode(':', $namespace))).'[^:]*';
+        $expr = implode('[^:]*:', \array_map('preg_quote', explode(':', $namespace))).'[^:]*';
         $namespaces = preg_grep('{^'.$expr.'}', $allNamespaces);
 
         if (!$namespaces) {
@@ -811,7 +815,7 @@ class Application implements ResetInterface
         }
 
         $allCommands = $this->commandLoader ? array_merge($this->commandLoader->getNames(), array_keys($this->commands)) : array_keys($this->commands);
-        $expr = implode('[^:]*:', array_map('preg_quote', explode(':', $name))).'[^:]*';
+        $expr = implode('[^:]*:', \array_map('preg_quote', explode(':', $name))).'[^:]*';
         $commands = preg_grep('{^'.$expr.'}', $allCommands);
 
         if (!$commands) {
@@ -857,7 +861,7 @@ class Application implements ResetInterface
 
         // check whether all commands left are aliases to the same one
         if (\count($commands) > 1) {
-            $uniqueCommands = array_unique(array_map(function ($nameOrAlias) use (&$commandList) {
+            $uniqueCommands = array_unique(\array_map(function ($nameOrAlias) use (&$commandList) {
                 if (!$commandList[$nameOrAlias] instanceof Command) {
                     $commandList[$nameOrAlias] = $this->commandLoader->get($nameOrAlias);
                 }
@@ -878,7 +882,7 @@ class Application implements ResetInterface
             foreach ($abbrevs as $abbrev) {
                 $maxLen = max(Helper::width($abbrev), $maxLen);
             }
-            $abbrevs = array_map(static function ($cmd) use ($commandList, $usableWidth, $maxLen, &$commands) {
+            $abbrevs = \array_map(static function ($cmd) use ($commandList, $usableWidth, $maxLen, &$commands) {
                 if ($commandList[$cmd]->isHidden()) {
                     unset($commands[array_search($cmd, $commands)]);
 
@@ -1114,6 +1118,7 @@ class Application implements ResetInterface
         $registeredSignals = false;
         if (($commandSignals = $command->getSubscribedSignals()) || $this->dispatcher && $this->signalsToDispatchEvent) {
             $signalRegistry = $this->getSignalRegistry();
+            $alarmSignal = \defined('SIGALRM') ? \SIGALRM : null;
 
             $registeredSignals = true;
             $this->getSignalRegistry()->pushCurrentHandlers();
@@ -1130,31 +1135,34 @@ class Application implements ResetInterface
                 foreach ($this->signalsToDispatchEvent as $signal) {
                     // When this application runs inside another application that handles the signal, the outer application decides if the process exits
                     // Otherwise, exit with 128 + the signal number, the exit code a shell reports for a process killed by the signal
-                    $previousHandler = pcntl_signal_get_handler($signal);
+                    $previousHandler = SignalRegistry::getHandler($signal);
                     $signalEvent = new ConsoleSignalEvent($command, $input, $output, $signal, \is_array($previousHandler) && $previousHandler[0] instanceof SignalRegistry ? false : 128 + $signal);
-                    $alarmEvent = \SIGALRM === $signal ? new ConsoleAlarmEvent($command, $input, $output) : null;
+                    $alarmEvent = $alarmSignal === $signal ? new ConsoleAlarmEvent($command, $input, $output) : null;
 
-                    $signalRegistry->register($signal, function ($signal) use ($signalEvent, $alarmEvent, $command, $commandSignals, $input, $output) {
-                        $this->dispatcher->dispatch($signalEvent, ConsoleEvents::SIGNAL);
-                        $exitCode = $signalEvent->getExitCode();
+                    $signalRegistry->register($signal, function ($signal) use ($signalEvent, $alarmEvent, $alarmSignal, $command, $commandSignals, $input, $output) {
+                        try {
+                            $this->dispatcher->dispatch($signalEvent, ConsoleEvents::SIGNAL);
+                            $exitCode = $signalEvent->getExitCode();
 
-                        if (null !== $alarmEvent) {
-                            if (false !== $exitCode) {
-                                $alarmEvent->setExitCode($exitCode);
-                            } else {
-                                $alarmEvent->abortExit();
+                            if (null !== $alarmEvent) {
+                                if (false !== $exitCode) {
+                                    $alarmEvent->setExitCode($exitCode);
+                                } else {
+                                    $alarmEvent->abortExit();
+                                }
+                                $this->dispatcher->dispatch($alarmEvent);
+                                $exitCode = $alarmEvent->getExitCode();
                             }
-                            $this->dispatcher->dispatch($alarmEvent);
-                            $exitCode = $alarmEvent->getExitCode();
-                        }
 
-                        // If the command is signalable, we call the handleSignal() method
-                        if (\in_array($signal, $commandSignals, true)) {
-                            $exitCode = $command->handleSignal($signal, $exitCode);
-                        }
-
-                        if (\SIGALRM === $signal) {
-                            $this->scheduleAlarm();
+                            // If the command is signalable, we call the handleSignal() method
+                            if (\in_array($signal, $commandSignals, true)) {
+                                $exitCode = $command->handleSignal($signal, $exitCode);
+                            }
+                        } finally {
+                            // The next alarm is scheduled even when a listener or the command throws, or no alarm would follow
+                            if ($alarmSignal === $signal) {
+                                $this->scheduleAlarm();
+                            }
                         }
 
                         if (false !== $exitCode) {
@@ -1171,8 +1179,8 @@ class Application implements ResetInterface
             }
 
             foreach ($commandSignals as $signal) {
-                $signalRegistry->register($signal, function (int $signal) use ($command): void {
-                    if (\SIGALRM === $signal) {
+                $signalRegistry->register($signal, function (int $signal) use ($command, $alarmSignal): void {
+                    if ($alarmSignal === $signal) {
                         $this->scheduleAlarm();
                     }
 
@@ -1535,12 +1543,8 @@ class Application implements ResetInterface
             $levelInput = null === $tokens ? clone $input : new ArgvInput(['', ...$tokens]);
             try {
                 $levelInput->bind($definition);
-            } catch (ExceptionInterface $e) {
-                if (!$this->ignoresValidationErrors($node)) {
-                    throw $e;
-                }
-
-                // the node ignores validation errors, so the remaining tokens are its own
+            } catch (ExceptionInterface) {
+                // the remaining tokens are the node's own: running it reports the error, unless it ignores validation errors
                 break;
             }
             $unparsed = $levelInput->getUnparsedTokens();
@@ -1658,6 +1662,10 @@ class Application implements ResetInterface
         $children = [];
         $prefixLength = \strlen($path) + 1;
         foreach ($this->getTreeDescendants($path) as $name) {
+            if ($this->get($name)->isHidden()) {
+                continue;
+            }
+
             $childSegment = explode(':', substr($name, $prefixLength))[0];
             $children[$childSegment] = $path.':'.$childSegment;
         }
@@ -1686,7 +1694,7 @@ class Application implements ResetInterface
 
             if (!$option->acceptValue()) {
                 // the token is replayed as it was given, so that a repeated shortcut such as "-vv" keeps its meaning
-                $given = array_map(static fn ($shortcut) => '-'.$shortcut, array_filter(explode('|', $option->getShortcut() ?? '')));
+                $given = \array_map(static fn ($shortcut) => '-'.$shortcut, array_filter(explode('|', $option->getShortcut() ?? '')));
                 $tokens[] = $value ? (array_values(array_intersect($consumed, ['--'.$name, ...$given]))[0] ?? '--'.$name) : '--no-'.$name;
             } elseif (null === $value) {
                 $tokens[] = '--'.$name;

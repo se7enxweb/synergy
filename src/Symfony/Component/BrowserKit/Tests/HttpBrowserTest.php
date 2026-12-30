@@ -12,8 +12,12 @@
 namespace Symfony\Component\BrowserKit\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\IgnoreDeprecations;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\BrowserKit\Cookie;
 use Symfony\Component\BrowserKit\CookieJar;
+use Symfony\Component\BrowserKit\Exception\LogicException;
 use Symfony\Component\BrowserKit\History;
 use Symfony\Component\BrowserKit\HttpBrowser;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -77,7 +81,7 @@ class HttpBrowserTest extends AbstractBrowserTest
     public function testUrlsAreNotUriTemplates()
     {
         $requests = [];
-        $client = new MockHttpClient(function (string $method, string $url) use (&$requests) {
+        $client = new MockHttpClient(static function (string $method, string $url) use (&$requests) {
             $requests[] = $url;
 
             return 1 === \count($requests) ? new MockResponse('', ['http_code' => 302, 'response_headers' => ['Location: https://example.org/{secret}']]) : new MockResponse();
@@ -353,6 +357,8 @@ class HttpBrowserTest extends AbstractBrowserTest
         $browser->request('POST', '/', ['foo' => 'bar'], ['file1' => $this->getUploadedFile('file1')]);
     }
 
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
     #[DataProvider('provideDefaultCredentials')]
     public function testRedirectToAnotherOriginDropsTheDefaultCredentialsOfTheClient(array $defaultOptions, string $header)
     {
@@ -386,6 +392,29 @@ class HttpBrowserTest extends AbstractBrowserTest
         yield 'Cookie header' => [['headers' => ['Cookie' => 'foo=bar']], 'cookie'];
     }
 
+    #[TestWith([0, ['/start']])]
+    #[TestWith([1, ['/start', '/target1']])]
+    #[TestWith([2, ['/start', '/target1', '/target2']])]
+    public function testMaxRedirectsIsTheNumberOfFollowedRedirects(int $maxRedirects, array $expectedPaths)
+    {
+        $paths = [];
+        $client = new HttpBrowser(new MockHttpClient(static function (string $method, string $url) use (&$paths) {
+            $paths[] = parse_url($url, \PHP_URL_PATH);
+
+            return new MockResponse('', ['http_code' => 302, 'response_headers' => ['Location: /target'.\count($paths)]]);
+        }));
+        $client->setMaxRedirects($maxRedirects);
+
+        try {
+            $client->request('GET', 'http://www.example.com/start');
+            $this->fail('The maximum number of redirections should be reached.');
+        } catch (LogicException) {
+            $this->assertSame($expectedPaths, $paths);
+        }
+    }
+
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
     public function testRequestAfterAFailedRedirectGetsTheDefaultCredentialsOfTheClient()
     {
         $credentials = [];

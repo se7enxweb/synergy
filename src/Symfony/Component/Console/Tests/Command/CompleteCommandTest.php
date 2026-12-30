@@ -107,7 +107,9 @@ class CompleteCommandTest extends TestCase
         yield 'empty' => [['bin/console'], ['help', 'list', 'completion', 'hello', 'ahoy', 'h', 'ahah']];
         yield 'partial' => [['bin/console', 'he'], ['help', 'list', 'completion', 'hello', 'ahoy', 'h', 'ahah']];
         yield 'complete-shortcut-name' => [['bin/console', 'hell'], ['hello']];
-        yield 'complete-aliases' => [['bin/console', 'ah'], ['ahoy']];
+        yield 'first alias prefix' => [['bin/console', 'aho'], ['ahoy']];
+        yield 'second alias prefix' => [['bin/console', 'aha'], ['ahah']];
+        yield 'full alias' => [['bin/console', 'ahah'], ['ahah']];
         yield 'short-alias-completes-to-name' => [['bin/console', 'h'], ['hello']];
         yield 'ambiguous-of-same-command-completes-to-first-match' => [['bin/console', 'ah'], ['ahoy']];
     }
@@ -171,6 +173,16 @@ class CompleteCommandTest extends TestCase
 
         $this->assertSame(126, $this->tester->getStatusCode());
         $this->assertStringContainsString('Completion script version is not supported ("0.9" given, ">=1" required).', $this->tester->getDisplay());
+    }
+
+    public function testFileExtensionsUseTheScriptVersion()
+    {
+        $this->application->addCommand(new CompleteCommandTest_FileCommand());
+
+        foreach (['1' => '', '2' => ':paths', '3' => ':files:yaml|yml'] as $version => $header) {
+            $this->execute(['--api-version' => (string) $version, '--current' => '3', '--input' => ['bin/console', 'file', '--yaml']]);
+            $this->assertSame($header, trim($this->tester->getDisplay(true)));
+        }
     }
 
     public function testMergeApplicationDefinitionKeepsNativeArguments()
@@ -269,6 +281,7 @@ class CompleteCommandTest_FileCommand extends Command
         $this->setName('file')
              ->addArgument('file')
              ->addOption('dir', null, InputOption::VALUE_REQUIRED)
+             ->addOption('yaml', null, InputOption::VALUE_REQUIRED)
         ;
     }
 
@@ -278,6 +291,8 @@ class CompleteCommandTest_FileCommand extends Command
             $suggestions->suggestPaths()->suggestValue(new Suggestion('default', 'The default file'));
         } elseif ($input->mustSuggestOptionValuesFor('dir')) {
             $suggestions->suggestDirectories();
+        } elseif ($input->mustSuggestOptionValuesFor('yaml')) {
+            $suggestions->suggestPaths('yaml', 'yml');
         }
     }
 }

@@ -13,6 +13,7 @@ namespace Symfony\Component\Tui\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresFunction;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Tui\Ansi\AnsiUtils;
@@ -23,20 +24,347 @@ use Symfony\Component\Tui\Input\Key;
 use Symfony\Component\Tui\Input\Keybindings;
 use Symfony\Component\Tui\Render\RenderContext;
 use Symfony\Component\Tui\Render\Renderer;
+use Symfony\Component\Tui\Style\CursorShape;
+use Symfony\Component\Tui\Style\Direction;
 use Symfony\Component\Tui\Style\Style;
 use Symfony\Component\Tui\Style\StyleSheet;
+use Symfony\Component\Tui\Style\TextAlign;
 use Symfony\Component\Tui\Terminal\ScreenBuffer;
 use Symfony\Component\Tui\Terminal\TerminalInterface;
 use Symfony\Component\Tui\Terminal\VirtualTerminal;
 use Symfony\Component\Tui\Tui;
 use Symfony\Component\Tui\Widget\AbstractWidget;
+use Symfony\Component\Tui\Widget\CollapsibleWidget;
 use Symfony\Component\Tui\Widget\ContainerWidget;
+use Symfony\Component\Tui\Widget\EditorWidget;
 use Symfony\Component\Tui\Widget\InputWidget;
+use Symfony\Component\Tui\Widget\MarkdownWidget;
+use Symfony\Component\Tui\Widget\ParentInterface;
 use Symfony\Component\Tui\Widget\SelectListWidget;
+use Symfony\Component\Tui\Widget\TabPosition;
+use Symfony\Component\Tui\Widget\TabsWidget;
 use Symfony\Component\Tui\Widget\TextWidget;
 
 class TuiTest extends TestCase
 {
+    public function testLegacyAndVirtualWidgetRectCoordinatesAreUnchanged()
+    {
+        [$legacy] = $this->createScreenTui(4, false);
+        foreach ([$legacy, new Tui(null, new VirtualTerminal(40, 4), null, null, null, null, true)] as $tui) {
+            $tui->add((new TextWidget("A\nB\nC\nD\nE\nF"))->finalize());
+            $tui->add($footer = new TextWidget('footer'));
+            $tui->requestRender();
+            $tui->processRender();
+            $this->assertSame(6, $tui->getWidgetRect($footer)?->row);
+        }
+    }
+
+    public function testEntirelyOffscreenWidgetRectsRemainUnclipped()
+    {
+        [$tui] = $this->createScreenTui(4);
+        $tui->add($first = (new TextWidget('A'))->finalize());
+        $tui->add((new TextWidget("B\nC\nD\nE\nF"))->finalize());
+        $tui->add($input = new TextWidget('input'));
+        $tui->add((new TextWidget("P1\nP2\nP3\nP4\nP5\nP6"))->transient());
+        $tui->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        foreach ([$first, $input] as $widget) {
+            $this->assertSame(-4, $tui->getWidgetRect($widget)?->row);
+            $this->assertSame(1, $tui->getWidgetRect($widget)?->rows);
+        }
+    }
+
+    #[DataProvider('displayedWidgetLayouts')]
+    public function testWidgetRectUsesTheDisplayedRow(int $rows, string $committed, string $popupText, bool $hidePopup, int $expectedFooter, int $expectedPrefix, ?int $expectedPopup)
+    {
+        [$tui, $screen] = $this->createScreenTui($rows);
+        $tui->add($prefix = (new TextWidget($committed))->finalize());
+        $tui->add($popup = (new TextWidget($popupText))->transient());
+        $tui->add($footer = new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        if ($hidePopup) {
+            $popup->setStyle((new Style())->withHidden());
+            $tui->requestRender();
+            $tui->processRender();
+        }
+        $this->assertSame($expectedFooter, $tui->getWidgetRect($footer)?->row);
+        $this->assertSame('footer', rtrim($screen->getLines()[$expectedFooter]));
+        $this->assertSame($expectedPrefix, $tui->getWidgetRect($prefix)?->row);
+        if (!$hidePopup) {
+            $this->assertSame($expectedPopup, $tui->getWidgetRect($popup)?->row);
+        }
+    }
+
+    public static function displayedWidgetLayouts(): iterable
+    {
+        yield 'footer follows committed rows after shrink' => [8, 'A', "P1\nP2\nP3\nP4", true, 1, 0, null];
+        yield 'committed history' => [4, "A\nB\nC\nD\nE\nF", '', false, 3, -3, null];
+        yield 'clipped live rows' => [4, 'A', "P1\nP2\nP3\nP4\nP5\nP6", false, 3, 0, -3];
+    }
+
+    #[DataProvider('popupWrappers')]
+    public function testCommittedRowsKeepATransientChildsGapLasting(bool $wrapped)
+    {
+        [$tui, $screen] = $this->createScreenTui(2);
+        $container = new ContainerWidget();
+        $container->setStyle((new Style())->withGap(1));
+        $final = (new TextWidget('A'))->finalize();
+        if ($wrapped) {
+            $child = new ContainerWidget();
+            $child->add($final);
+        } else {
+            $child = $final;
+        }
+        $container->add($child->transient());
+        $container->add(new TextWidget('footer'));
+        $tui->add($container);
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame(['A'], $screen->getScrollback());
+        $this->assertSame(['', 'footer'], array_map('rtrim', $screen->getLines()));
+    }
+
+    public function testHorizontalStatusRowsStayLastingWhenAPopupDisappears()
+    {
+        [$tui, $screen] = $this->createScreenTui(7);
+        $container = new ContainerWidget();
+        $container->setStyle((new Style())->withGap(1));
+        $container->add((new TextWidget("A\nB\nC"))->finalize());
+        $horizontal = new ContainerWidget();
+        $horizontal->setStyle((new Style())->withDirection(Direction::Horizontal));
+        $horizontal->add(new TextWidget("S1\nS2\nS3"));
+        $horizontal->add($popup = (new TextWidget("P1\nP2\nP3"))->transient());
+        $container->add($horizontal);
+        $container->add(new TextWidget('footer'));
+        $tui->add($container);
+        foreach ([false, true] as $hidden) {
+            $popup->setStyle((new Style())->withHidden($hidden));
+            $tui->requestRender();
+            $tui->processRender();
+            $this->assertSame(['A', 'B'], $screen->getScrollback());
+        }
+    }
+
+    public function testFillWrapperRowsStayLastingWhenAPopupDisappears()
+    {
+        [$tui, $screen] = $this->createScreenTui(5);
+        $tui->add((new TextWidget("A\nB\nC\nD"))->finalize());
+        $wrapper = new ContainerWidget();
+        $wrapper->expandVertically(true);
+        $wrapper->add($popup = (new TextWidget('popup'))->transient());
+        $tui->add($wrapper);
+        $tui->add(new TextWidget('footer'));
+        foreach ([false, true] as $hidden) {
+            $popup->setStyle((new Style())->withHidden($hidden));
+            $tui->requestRender();
+            $tui->processRender();
+            $this->assertSame(['A'], $screen->getScrollback());
+        }
+    }
+
+    public function testAnInjectedRendererMustDeriveCommittedRegions()
+    {
+        $terminal = $this->createStub(TerminalInterface::class);
+        $terminal->method('getEventDispatcher')->willReturn(new EventDispatcher());
+        $terminal->method('isVirtual')->willReturn(false);
+
+        // Virtual terminals never render committed regions, so their renderer needs nothing.
+        new Tui(null, new VirtualTerminal(40, 4), null, null, new Renderer(), null, true);
+        new Tui(null, $terminal, null, null, new Renderer(null, null, true), null, true);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('The renderer must be created with committedRegions: true when Tui renders committed regions.');
+        new Tui(null, $terminal, null, null, new Renderer(), null, true);
+    }
+
+    public function testFlagsDoNotChangeOutputWhenCommittedRegionsAreDisabled()
+    {
+        $outputs = ['', ''];
+        foreach ([false, true] as $index => $flagged) {
+            $terminal = $this->createStub(TerminalInterface::class);
+            $terminal->method('getEventDispatcher')->willReturn(new EventDispatcher());
+            $terminal->method('getColumns')->willReturn(40);
+            $terminal->method('getRows')->willReturn(5);
+            $terminal->method('isVirtual')->willReturn(false);
+            $terminal->method('write')->willReturnCallback(static function (string $data) use (&$outputs, $index): void {
+                $outputs[$index] .= $data;
+            });
+            $tui = new Tui(null, $terminal);
+            $tui->add((new TextWidget("A\nB\nC\nD"))->finalize($flagged));
+            $tui->add($popup = (new TextWidget("P1\nP2\nP3"))->transient($flagged));
+            $tui->add(new TextWidget('footer'));
+            $tui->requestRender();
+            $tui->processRender();
+            $popup->setText('P1');
+            $tui->requestRender();
+            $tui->processRender();
+        }
+        $this->assertSame($outputs[0], $outputs[1]);
+    }
+
+    public function testHorizontalFinalSiblingsCommitTheEntireHeight()
+    {
+        [$tui, $screen] = $this->createScreenTui(3);
+        $horizontal = new ContainerWidget();
+        $horizontal->setStyle((new Style())->withDirection(Direction::Horizontal));
+        $horizontal->add((new TextWidget("A\nB\nC"))->finalize());
+        $horizontal->add((new TextWidget('side'))->finalize());
+        $tui->add($horizontal);
+        $tui->add(new TextWidget('input'));
+        $tui->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame(['A'.str_repeat(' ', 19).'side', 'B'], array_map('rtrim', $screen->getScrollback()));
+        $this->assertSame(['C', 'input', 'footer'], array_map('rtrim', $screen->getLines()));
+    }
+
+    #[DataProvider('changesAboveScrolledCommittedRows')]
+    public function testAFullRenderReplaysRowsChangedAboveScrolledCommittedOnes(string $change, array $expectedScrollback)
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $tui->add($a = (new TextWidget("A1\nA2"))->finalize());
+        $messages = [];
+        for ($i = 1; $i <= 4; ++$i) {
+            $tui->add($messages[$i] = (new TextWidget("m$i"))->finalize());
+        }
+        $tui->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame(['A1', 'A2', 'm1'], $screen->getScrollback());
+        $this->assertSame(['m2', 'm3', 'm4', 'footer'], array_map('rtrim', $screen->getLines()));
+
+        // Rows above a finalized widget may only change together with a full render.
+        match ($change) {
+            'shrunk' => $a->setText('Y1'),
+            'grown' => $a->setText("Y1\nY2\nY3"),
+            'changed in place' => $a->setText("X1\nX2"),
+            'removed' => $tui->remove($messages[1]),
+        };
+        $tui->requestRender(true);
+        $tui->processRender();
+        $this->assertSame($expectedScrollback, $screen->getScrollback());
+        $this->assertSame(['m2', 'm3', 'm4', 'footer'], array_map('rtrim', $screen->getLines()));
+    }
+
+    public static function changesAboveScrolledCommittedRows(): iterable
+    {
+        yield 'shrunk' => ['shrunk', ['Y1', 'm1']];
+        yield 'grown' => ['grown', ['Y1', 'Y2', 'Y3', 'm1']];
+        yield 'changed in place' => ['changed in place', ['X1', 'X2', 'm1']];
+        yield 'removed' => ['removed', ['A1', 'A2']];
+    }
+
+    public function testTransientPopupBeforeAnyCommittedContentDoesNotScroll()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $tui->add((new TextWidget(''))->finalize());
+        $tui->add(new TextWidget('input'));
+        $tui->add($popup = (new TextWidget("P1\nP2\nP3\nP4"))->transient());
+        $tui->add(new TextWidget('footer'));
+        foreach ([true, false, true] as $hidden) {
+            $popup->setStyle((new Style())->withHidden($hidden));
+            $tui->requestRender();
+            $tui->processRender();
+            $this->assertSame([], $screen->getScrollback());
+            $this->assertSame($hidden ? ['input', 'footer', '', ''] : ['P2', 'P3', 'P4', 'footer'], array_map('rtrim', $screen->getLines()));
+        }
+    }
+
+    #[DataProvider('popupWrappers')]
+    public function testTransientChildGapDoesNotPushCommittedRows(bool $wrapped)
+    {
+        [$tui, $screen] = $this->createScreenTui(5);
+        $container = new ContainerWidget();
+        $container->setStyle((new Style())->withGap(1));
+        $container->add((new TextWidget("A\nB\nC"))->finalize());
+        $popup = (new TextWidget('popup'))->transient();
+        $wrapper = new ContainerWidget();
+        if ($wrapped) {
+            $wrapper->add($popup);
+        }
+        $container->add($wrapped ? $wrapper : $popup);
+        $container->add(new TextWidget('footer'));
+        $tui->add($container);
+        foreach ([true, false, true] as $hidden) {
+            $popup->setStyle((new Style())->withHidden($hidden));
+            $tui->requestRender();
+            $tui->processRender();
+            $this->assertSame([], $screen->getScrollback());
+            $this->assertSame($hidden ? ['A', 'B', 'C', '', 'footer'] : ['A', '', 'popup', '', 'footer'], array_map('rtrim', $screen->getLines()));
+        }
+    }
+
+    public static function popupWrappers(): iterable
+    {
+        yield 'direct' => [false];
+        yield 'nested' => [true];
+    }
+
+    public function testStopAfterAllTransientContentVanishesReturnsToOrigin()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $tui->add($popup = (new TextWidget("P1\nP2\nP3\nP4"))->transient());
+        $tui->requestRender();
+        $tui->processRender();
+        $popup->setStyle((new Style())->withHidden());
+        $tui->requestRender();
+        $tui->processRender();
+        $tui->stop();
+        $screen->write('SHELL');
+        $this->assertSame(['SHELL', '', '', ''], array_map('rtrim', $screen->getLines()));
+        $this->assertSame([], $screen->getScrollback());
+    }
+
+    #[DataProvider('vanishingBlockKinds')]
+    public function testStopFollowsTheFooterAfterALiveBlockVanishes(bool $transient)
+    {
+        [$tui, $screen] = $this->createScreenTui(8);
+        $tui->add((new TextWidget('final'))->finalize());
+        $tui->add($popup = (new TextWidget("P1\nP2\nP3\nP4"))->transient($transient));
+        $tui->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        $popup->setStyle((new Style())->withHidden());
+        $tui->requestRender();
+        $tui->processRender();
+        $tui->stop();
+        $screen->write('SHELL');
+        $this->assertSame(['final', 'footer', 'SHELL', '', '', '', '', ''], array_map('rtrim', $screen->getLines()));
+        $this->assertSame([], $screen->getScrollback());
+    }
+
+    public static function vanishingBlockKinds(): iterable
+    {
+        yield 'lasting' => [false];
+        yield 'transient' => [true];
+    }
+
+    public function testProcessRenderPassesWidgetRegionsToTheWriter()
+    {
+        $screen = new ScreenBuffer(40, 5);
+        $terminal = $this->createStub(TerminalInterface::class);
+        $terminal->method('getEventDispatcher')->willReturn(new EventDispatcher());
+        $terminal->method('getColumns')->willReturn(40);
+        $terminal->method('getRows')->willReturn(5);
+        $terminal->method('isVirtual')->willReturn(false);
+        $terminal->method('write')->willReturnCallback($screen->write(...));
+        $tui = new Tui(null, $terminal, null, null, null, null, true);
+        $tui->add((new TextWidget("A\nB\nC\nD"))->finalize());
+        $tui->add($popup = (new TextWidget('popup'))->transient());
+        $tui->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([], $screen->getScrollback());
+        $this->assertSame(['A', 'B', 'C', 'popup', 'footer'], array_map('rtrim', $screen->getLines()));
+        $popup->setText("popup\nsecond");
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([], $screen->getScrollback());
+        $this->assertSame(['A', 'B', 'popup', 'second', 'footer'], array_map('rtrim', $screen->getLines()));
+    }
+
     public function testRejectsTerminalUsingDifferentEventDispatcher()
     {
         $this->expectException(InvalidArgumentException::class);
@@ -199,6 +527,74 @@ class TuiTest extends TestCase
         $tui->stop();
     }
 
+    #[DataProvider('provideDirections')]
+    public function testDescendantsChangedWhileDetachedAreRenderedOnceAttachedAgain(Direction $direction)
+    {
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add($parent = new ContainerWidget()->setStyle(new Style(direction: $direction)));
+        $parent->add($outer = new ContainerWidget());
+        $outer->add($inner = new ContainerWidget());
+        $inner->add($text = new TextWidget('Before'));
+
+        $tui->start();
+        $tui->processRender();
+        $this->assertStringContainsString('Before', $terminal->getOutput());
+
+        $parent->remove($outer);
+        $text->setText('After');
+        $terminal->clearOutput();
+        $parent->add($outer);
+        $tui->requestRender(true);
+        $tui->processRender();
+
+        $this->assertStringContainsString('After', $terminal->getOutput());
+        $this->assertStringNotContainsString('Before', $terminal->getOutput());
+    }
+
+    #[DataProvider('provideDirections')]
+    public function testUnchangedWidgetsAreNotRenderedAgainOnceAttachedAgain(Direction $direction)
+    {
+        $widget = new class extends AbstractWidget {
+            public int $renders = 0;
+
+            public function render(RenderContext $context): array
+            {
+                ++$this->renders;
+
+                return ['Unchanged'];
+            }
+        };
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add($parent = new ContainerWidget()->setStyle(new Style(direction: $direction)));
+        $parent->add($outer = new ContainerWidget());
+        $outer->add($inner = new ContainerWidget());
+        $inner->add($widget);
+
+        $tui->start();
+        $tui->processRender();
+        $renders = $widget->renders;
+
+        $parent->remove($outer);
+        $terminal->clearOutput();
+        $parent->add($outer);
+        $tui->requestRender(true);
+        $tui->processRender();
+
+        $this->assertStringContainsString('Unchanged', $terminal->getOutput());
+        $this->assertSame($renders, $widget->renders);
+    }
+
+    /**
+     * @return iterable<string, array{Direction}>
+     */
+    public static function provideDirections(): iterable
+    {
+        yield 'vertical' => [Direction::Vertical];
+        yield 'horizontal' => [Direction::Horizontal];
+    }
+
     public function testFocus()
     {
         $terminal = new VirtualTerminal(40, 10);
@@ -229,6 +625,253 @@ class TuiTest extends TestCase
         $this->assertSame($input, $tui->getFocus());
     }
 
+    public function testFocusKeysFollowTheRowsOfTheScreen()
+    {
+        $tui = new Tui(terminal: new VirtualTerminal(40, 10));
+        $tui->add($top = new ContainerWidget())->add($bottom = new ContainerWidget());
+        foreach ([$bottom, $top, $bottom, $top] as $container) {
+            $container->add(new InputWidget());
+        }
+        $tui->setFocus($top->all()[0]);
+
+        $rows = [];
+        for ($i = 0; $i < 4; ++$i) {
+            $tui->requestRender();
+            $tui->processRender();
+            $rows[] = $tui->getWidgetRect($tui->getFocus())->row;
+            $tui->handleInput("\x1b[17~");
+        }
+
+        $this->assertSame([0, 1, 2, 3], $rows);
+    }
+
+    #[DataProvider('provideComposites')]
+    public function testPositionsOfTheContentOfComposites(\Closure $composite, int $row, int $col)
+    {
+        $content = new ContainerWidget();
+        $content->setStyle(new Style()->withPadding([0, 0, 0, 2]));
+        $content->add(new TextWidget('first'))->add($text = new TextWidget('second'));
+
+        $tui = new Tui(terminal: new VirtualTerminal(40, 20));
+        $tui->add($header = new TextWidget('header'));
+        $tui->add($widget = $composite($content)->setStyle(new Style()->withBorder([1])->withPadding([0, 1])));
+        $render = static function () use ($tui): void {
+            $tui->requestRender();
+            $tui->processRender();
+        };
+
+        $render();
+        $this->assertSame([$row, $col, 2], [$tui->getWidgetRect($content)?->row, $tui->getWidgetRect($content)?->col, $tui->getWidgetRect($content)?->rows]);
+        $this->assertSame([$row + 1, $col + 2], [$tui->getWidgetRect($text)?->row, $tui->getWidgetRect($text)?->col]);
+
+        // The composite is moved from its cache, then rendered again with its content in the cache
+        $header->setText("header\non two lines");
+        $render();
+        $this->assertSame($row + 2, $tui->getWidgetRect($text)?->row);
+        $header->setText('header');
+        $widget->invalidate();
+        $render();
+        $this->assertSame($row, $tui->getWidgetRect($content)?->row);
+        $this->assertSame($row + 1, $tui->getWidgetRect($text)?->row);
+
+        $content->setStyle(new Style()->withHidden());
+        $render();
+        $this->assertNull($tui->getWidgetRect($content));
+        $this->assertNull($tui->getWidgetRect($text));
+    }
+
+    /**
+     * @return iterable<string, array{\Closure(AbstractWidget): AbstractWidget, int, int}>
+     */
+    public static function provideComposites(): iterable
+    {
+        $tabs = static fn (TabPosition $position) => static fn (AbstractWidget $content) => new TabsWidget()->setPosition($position)->add($content, 'Tab');
+
+        yield 'tabs at the top' => [$tabs(TabPosition::Top), 5, 2];
+        yield 'tabs at the bottom' => [$tabs(TabPosition::Bottom), 2, 2];
+        yield 'tabs on the left' => [$tabs(TabPosition::Left), 3, 11];
+        yield 'tabs on the right' => [$tabs(TabPosition::Right), 3, 2];
+        yield 'collapsible' => [static fn (AbstractWidget $content) => new CollapsibleWidget('Summary', $content, true), 3, 2];
+    }
+
+    public function testPositionOfATextAlignedComposite()
+    {
+        $tui = new Tui(terminal: new VirtualTerminal(20, 5));
+        $tui->add(new CollapsibleWidget('Summary', $text = new TextWidget('text'), true)->setStyle(new Style()->withTextAlign(TextAlign::Right)));
+        $tui->requestRender();
+        $tui->processRender();
+
+        // The widest line, "▼ Summary", takes 9 of the 20 columns
+        $this->assertSame([1, 11], [$tui->getWidgetRect($text)?->row, $tui->getWidgetRect($text)?->col]);
+    }
+
+    public function testPositionsInAMeasuredComposite()
+    {
+        $tui = new Tui(terminal: new VirtualTerminal(40, 10));
+        $tui->add($row = new ContainerWidget()->setStyle(new Style()->withDirection(Direction::Horizontal)));
+        $row->add($sibling = new TextWidget('left'));
+        $row->add($box = new ContainerWidget()->setStyle(new Style()->withFlex(0)));
+        $box->add(new CollapsibleWidget('Summary', $text = new TextWidget('text'), true));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([1, 31], [$tui->getWidgetRect($text)?->row, $tui->getWidgetRect($text)?->col]);
+
+        // The box is measured again, and drawn from its cache
+        $sibling->setText('other');
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([1, 31], [$tui->getWidgetRect($text)?->row, $tui->getWidgetRect($text)?->col]);
+    }
+
+    public function testPositionsInACompositeThatDoesNotTellWhereItDrawsItsChild()
+    {
+        $composite = new class(new CollapsibleWidget('Summary', $text = new TextWidget('text'), true)) extends AbstractWidget implements ParentInterface {
+            public function __construct(
+                private AbstractWidget $child,
+            ) {
+            }
+
+            public function all(): array
+            {
+                return [$this->child];
+            }
+
+            public function render(RenderContext $context): array
+            {
+                return ['title', ...$this->getContext()->renderWidget($this->child, $context)];
+            }
+        };
+        $tui = new Tui(terminal: new VirtualTerminal(20, 5));
+        $tui->add($composite);
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertNotNull($tui->getWidgetRect($composite));
+        $this->assertNull($tui->getWidgetRect($text));
+    }
+
+    public function testExpandedContentOfACompositeKeepsItsRows()
+    {
+        $content = new ContainerWidget();
+        $content->add(new ContainerWidget()->expandVertically(true))->add($footer = new TextWidget('footer'));
+        $tui = new Tui(terminal: $terminal = new VirtualTerminal(20, 6));
+        $tui->add(new CollapsibleWidget('Summary', $content, true));
+        $tui->requestRender();
+        $tui->processRender();
+
+        $screen = new ScreenBuffer(20, 6);
+        $screen->write($terminal->getOutput());
+        $this->assertStringStartsWith('footer', $screen->getLines()[5]);
+        $this->assertSame(5, $tui->getWidgetRect($footer)?->row);
+    }
+
+    public function testPositionOfAChildThatACompositeStopsDrawing()
+    {
+        $composite = new class($text = new TextWidget('text')) extends AbstractWidget implements ParentInterface {
+            public bool $drawn = true;
+
+            public function __construct(
+                private AbstractWidget $child,
+            ) {
+            }
+
+            public function all(): array
+            {
+                return [$this->child];
+            }
+
+            public function render(RenderContext $context): array
+            {
+                return ['title', ...($this->drawn ? $this->getContext()->renderWidgetAt($this->child, $context, 1, 0) : [])];
+            }
+        };
+        $tui = new Tui(terminal: new VirtualTerminal(20, 5));
+        $tui->add($composite);
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame(1, $tui->getWidgetRect($text)?->row);
+
+        $composite->drawn = false;
+        $composite->invalidate();
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertNull($tui->getWidgetRect($text));
+    }
+
+    #[DataProvider('provideSteadyCursorShapes')]
+    public function testFocusedWidgetSetsASteadyCursor(AbstractWidget $widget, CursorShape $shape, string $expected)
+    {
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(new StyleSheet([$widget::class.'::cursor' => new Style(cursorShape: $shape)]), $terminal);
+        $tui->add($widget);
+
+        $tui->start();
+        $tui->processRender();
+
+        $this->assertStringContainsString($expected, $terminal->getOutput());
+    }
+
+    /**
+     * @return iterable<string, array{AbstractWidget, CursorShape, string}>
+     */
+    public static function provideSteadyCursorShapes(): iterable
+    {
+        yield 'block in an input' => [new InputWidget(), CursorShape::SteadyBlock, "\x1b[2 q"];
+        yield 'underline in an input' => [new InputWidget(), CursorShape::SteadyUnderline, "\x1b[4 q"];
+        yield 'bar in an editor' => [new EditorWidget(), CursorShape::SteadyBar, "\x1b[6 q"];
+    }
+
+    #[TestWith(['red', '#cd0000'])]
+    #[TestWith(['#12ab9f', '#12ab9f'])]
+    public function testCursorColor(string $color, string $expected)
+    {
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(new StyleSheet([
+            InputWidget::class.'::cursor' => new Style()->withColor($color),
+            EditorWidget::class.'::cursor' => new Style()->withColor($color),
+        ]), $terminal);
+        $tui->add($input = new InputWidget())->add($editor = new EditorWidget())->add($plain = new InputWidget());
+        $plain->addStyleClass('plain');
+        $tui->addStyleSheet(new StyleSheet(['.plain::cursor' => new Style()->withColor('default')]));
+        $render = static function (AbstractWidget $focused) use ($tui, $terminal): string {
+            $terminal->clearOutput();
+            $tui->setFocus($focused);
+            $tui->requestRender();
+            $tui->processRender();
+
+            return $terminal->getOutput();
+        };
+
+        $tui->start();
+        $this->assertStringContainsString("\x1b]12;".$expected."\x07", $render($input));
+        $this->assertStringNotContainsString("\x1b]12;", $render($editor), 'The color is only written when it changes.');
+        $this->assertStringContainsString("\x1b]112\x07", $render($plain));
+        $this->assertStringContainsString("\x1b]12;".$expected."\x07", $render($editor));
+
+        $editor->setPlaceholder('Message');
+        $this->assertStringNotContainsString("\x1b]112\x07", $render($editor), 'The color also applies on a placeholder.');
+
+        $terminal->clearOutput();
+        $tui->stop();
+        $this->assertStringContainsString("\x1b]112\x07", $terminal->getOutput());
+
+        $tui->start();
+        $this->assertStringContainsString("\x1b]12;".$expected."\x07", $render($editor));
+    }
+
+    public function testCursorColorIsLeftAloneByDefault()
+    {
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add(new InputWidget());
+        $tui->start();
+        $tui->processRender();
+        $tui->stop();
+
+        $this->assertStringNotContainsString("\x1b]12;", $terminal->getOutput());
+        $this->assertStringNotContainsString("\x1b]112", $terminal->getOutput());
+    }
+
     public function testRequestRenderForce()
     {
         $terminal = new VirtualTerminal(40, 10);
@@ -244,6 +887,88 @@ class TuiTest extends TestCase
         $tui->processRender();
 
         $this->assertStringContainsString('Hello', $terminal->getOutput());
+    }
+
+    public function testStyleSheetAddedAfterTheFirstFrameIsApplied()
+    {
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add(new TextWidget('Top')->addStyleClass('title'));
+        $tui->add($outer = new ContainerWidget());
+        $outer->add($inner = new ContainerWidget());
+        $inner->add(new TextWidget('Nested')->addStyleClass('title'));
+        $inner->add(new TextWidget('Secret')->addStyleClass('secret'));
+        $tui->addStyleSheet(new StyleSheet(['.secret' => new Style(hidden: true)]));
+
+        $tui->start();
+        $tui->processRender();
+        $this->assertStringNotContainsString("\x1b[1m", $terminal->getOutput());
+        $this->assertStringNotContainsString('Secret', $terminal->getOutput());
+        $terminal->clearOutput();
+
+        $tui->addStyleSheet(new StyleSheet([
+            '.title' => new Style()->withBold(),
+            '.secret' => new Style(hidden: false),
+        ]));
+        $tui->processRender();
+
+        $this->assertMatchesRegularExpression('/\x1b\[1mTop/', $terminal->getOutput());
+        $this->assertMatchesRegularExpression('/\x1b\[1mNested/', $terminal->getOutput());
+        $this->assertStringContainsString('Secret', $terminal->getOutput());
+    }
+
+    public function testStyleSheetAddedWhileAWidgetIsDetachedIsAppliedOnceAttachedAgain()
+    {
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add($outer = new ContainerWidget());
+        $outer->add($inner = new ContainerWidget());
+        $inner->add(new TextWidget('Nested')->addStyleClass('title'));
+
+        $tui->start();
+        $tui->processRender();
+
+        $tui->remove($outer);
+        $tui->addStyleSheet(new StyleSheet(['.title' => new Style()->withBold()]));
+        $tui->processRender();
+        $terminal->clearOutput();
+
+        $tui->add($outer);
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertMatchesRegularExpression('/\x1b\[1mNested/', $terminal->getOutput());
+    }
+
+    public function testWidgetsAreNotRenderedAgainOnceAttachedAgainWithTheSameStyleSheet()
+    {
+        $widget = new class extends AbstractWidget {
+            public int $renders = 0;
+
+            public function render(RenderContext $context): array
+            {
+                ++$this->renders;
+
+                return ['Unchanged'];
+            }
+        };
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add($outer = new ContainerWidget());
+        $outer->add($inner = new ContainerWidget());
+        $inner->add($widget);
+        $tui->addStyleSheet(new StyleSheet(['.title' => new Style()->withBold()]));
+
+        $tui->start();
+        $tui->processRender();
+        $renders = $widget->renders;
+
+        $tui->remove($outer);
+        $tui->add($outer);
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame($renders, $widget->renders);
     }
 
     public function testTickInvalidationQueuesRenderWithoutExplicitRequest()
@@ -686,6 +1411,167 @@ class TuiTest extends TestCase
         $this->assertSame("\x1b[0 q\x1b[?25h", $terminal->getOutput());
     }
 
+    public function testRestartDrawsOnlyTheRowsThatWereOnScreenBelowTheInterveningOutput()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $tui->add((new TextWidget("A\nB\nC\nD\nE"))->finalize());
+        $tui->add(new TextWidget('footer'));
+        $tui->start();
+        $tui->processRender();
+        $tui->stop();
+        $screen->write("output\r\n");
+
+        $tui->start();
+        $tui->processRender();
+
+        $this->assertSame(['A', 'B', 'C', 'D', 'E', 'footer', 'output'], $screen->getScrollback());
+        $this->assertSame(['C', 'D', 'E', 'footer'], array_map('rtrim', $screen->getLines()));
+    }
+
+    #[TestWith([4, 8])]
+    #[TestWith([8, 4])]
+    public function testRestartWritesTheWholeFrameBelowInterveningOutputWhenTheHeightChanged(int $rows, int $newRows)
+    {
+        $screen = new ScreenBuffer(40, $rows);
+        $terminal = $this->createStub(TerminalInterface::class);
+        $terminal->method('getEventDispatcher')->willReturn(new EventDispatcher());
+        $terminal->method('getColumns')->willReturn(40);
+        $terminal->method('getRows')->willReturnCallback(static function () use (&$rows): int { return $rows; });
+        $terminal->method('isVirtual')->willReturn(false);
+        $terminal->method('write')->willReturnCallback(static function (string $data) use (&$screen): void {
+            $screen->write($data);
+        });
+        $tui = new Tui(null, $terminal, null, null, null, null, true);
+        $tui->add((new ContainerWidget())->expandVertically(true)->add(new TextWidget('X')));
+        $tui->add((new TextWidget("A\nB\nC\nD\nE"))->finalize());
+        $tui->add(new TextWidget('footer'));
+        $tui->start();
+        $tui->processRender();
+        $tui->stop();
+
+        $rows = $newRows;
+        $screen = new ScreenBuffer(40, $rows);
+        $screen->write("output\r\n");
+        $tui->start();
+        $tui->processRender();
+
+        // The expanded container gains a blank row at height 8, shifting every committed row below it.
+        $frame = 8 === $rows ? ['X', '', 'A', 'B', 'C', 'D', 'E', 'footer'] : ['X', 'A', 'B', 'C', 'D', 'E', 'footer'];
+        $this->assertSame(['output', ...$frame], array_map('rtrim', [...$screen->getScrollback(), ...$screen->getLines()]));
+    }
+
+    public function testAddingAStyleSheetReplaysTheCommittedRows()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        foreach (['T1', 'T2', 'T3', 'T4', 'T5'] as $text) {
+            $tui->add((new TextWidget($text))->addStyleClass('message')->finalize());
+        }
+        $tui->start();
+        $tui->processRender();
+
+        $tui->addStyleSheet(new StyleSheet(['.message' => new Style()->withPadding([1, 0, 0, 0])]));
+        $tui->processRender();
+
+        $this->assertSame(['', 'T1', '', 'T2', '', 'T3', '', 'T4', '', 'T5'], array_map('rtrim', [...$screen->getScrollback(), ...$screen->getLines()]));
+    }
+
+    public function testStopWithAFullRepaintPendingIgnoresRowsRetainedToEraseThePopup()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $tui->add((new TextWidget('final'))->finalize());
+        $tui->add($popup = (new TextWidget("one\ntwo"))->transient());
+        $tui->start();
+        $tui->processRender();
+        $tui->remove($popup);
+        $tui->requestRender();
+        $tui->processRender();
+        $tui->requestRender(true);
+        $tui->stop();
+        $screen->write('PROMPT');
+
+        $this->assertSame(['final', 'PROMPT', '', ''], array_map('rtrim', $screen->getLines()));
+    }
+
+    public function testSameSizeResizeKeepsAShortFrameThatEndsOnTheLastRow()
+    {
+        [$tui, $screen, $resize] = $this->createResizingTui(6);
+        $screen->write("shell 1\r\nshell 2\r\nshell 3\r\n");
+        $tui->add((new TextWidget('m1'))->finalize());
+        $tui->add($editor = new TextWidget('editor'));
+        $tui->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+
+        $resize(40, 6);
+        $this->assertSame(['shell 1', 'shell 2', 'shell 3', 'm1', 'editor', 'footer'], array_map('rtrim', $screen->getLines()));
+
+        $editor->setText('edited');
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame(['shell 1', 'shell 2', 'shell 3', 'm1', 'edited', 'footer'], array_map('rtrim', $screen->getLines()));
+    }
+
+    public function testSameSizeResizeRepaintsTheScreenWithoutReplayingCommittedRows()
+    {
+        [$tui, $screen, $resize] = $this->createResizingTui(4);
+        for ($i = 1; $i <= 6; ++$i) {
+            $tui->add((new TextWidget("m$i"))->finalize());
+        }
+        $tui->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame(['m1', 'm2', 'm3'], $screen->getScrollback());
+        $this->assertSame(['m4', 'm5', 'm6', 'footer'], array_map('rtrim', $screen->getLines()));
+
+        // Nothing moved, so the rows on screen are written again where they are and the scrollback is left alone
+        $written = $resize(40, 4);
+        $this->assertStringNotContainsString("\x1b[2J", $written);
+        $this->assertStringNotContainsString("\x1b[3J", $written);
+        $this->assertStringContainsString('m4', $written);
+        $this->assertStringContainsString('footer', $written);
+        $this->assertSame(['m1', 'm2', 'm3'], $screen->getScrollback());
+        $this->assertSame(['m4', 'm5', 'm6', 'footer'], array_map('rtrim', $screen->getLines()));
+
+        // A real size change still replays
+        $this->assertStringContainsString("\x1b[2J\x1b[3J\x1b[H", $resize(30, 4));
+        $this->assertStringContainsString("\x1b[2J\x1b[3J\x1b[H", $resize(40, 5));
+    }
+
+    #[DataProvider('framesOnAnUntrustedScreen')]
+    public function testSameSizeResizeErasesWhatLiesBelowTheFrame(int $messages, int $junkFromRow, array $frame)
+    {
+        [$tui, $screen, $resize] = $this->createResizingTui(12);
+        for ($i = 1; $i <= $messages; ++$i) {
+            $tui->add((new TextWidget("m$i"))->finalize());
+        }
+        if ($messages > 0) {
+            $tui->add(new TextWidget('editor'));
+            $tui->add(new TextWidget('footer'));
+        }
+        $tui->requestRender();
+        $tui->processRender();
+
+        // The screen cannot be trusted: something else wrote over it and put the cursor back where the TUI keeps it
+        $junk = '';
+        for ($row = $junkFromRow; $row <= 12; ++$row) {
+            $junk .= "\x1b[{$row};1Hjunk row {$row}";
+        }
+        $screen->write($junk."\x1b[".max(1, \count($frame)).';1H');
+        $this->assertStringContainsString('junk row', implode("\n", $screen->getLines()));
+
+        $written = $resize(40, 12);
+        $this->assertStringNotContainsString("\x1b[3J", $written);
+        $this->assertSame([], $screen->getScrollback());
+        $this->assertSame(array_pad($frame, 12, ''), array_map('rtrim', $screen->getLines()));
+    }
+
+    public static function framesOnAnUntrustedScreen(): iterable
+    {
+        yield 'frame shorter than the screen' => [3, 6, ['m1', 'm2', 'm3', 'editor', 'footer']];
+        yield 'frame as high as the screen' => [10, 1, ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'editor', 'footer']];
+        yield 'empty frame' => [0, 1, []];
+    }
+
     public function testInputEventCanConsumeGlobalInputBeforeFocusedWidget()
     {
         $terminal = new VirtualTerminal(40, 10);
@@ -837,10 +1723,16 @@ class TuiTest extends TestCase
         yield 'between ticks' => [static function (Tui $tui, VirtualTerminal $terminal, \Closure $stop): void { $stop(); }];
     }
 
-    public function testNothingIsDrawnWhenAWidgetStopsTheTuiWhileRendering()
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testNothingIsDrawnWhenAWidgetStopsTheTuiWhileRendering(bool $committedRegions)
     {
-        $terminal = new VirtualTerminal(40, 10);
-        $tui = new Tui(null, $terminal);
+        if ($committedRegions) {
+            [$tui, $screen] = $this->createScreenTui(10);
+        } else {
+            $terminal = new VirtualTerminal(40, 10);
+            $tui = new Tui(null, $terminal);
+        }
         $tui->add(new class extends AbstractWidget {
             public function beforeRender(): void
             {
@@ -856,6 +1748,11 @@ class TuiTest extends TestCase
         $tui->processRender();
 
         $this->assertFalse($tui->isRunning());
+        if ($committedRegions) {
+            $this->assertSame('', trim($screen->getScreen()));
+
+            return;
+        }
         $this->assertStringNotContainsString('drawn', $terminal->getOutput());
         $this->assertStringEndsWith("\x1b[?25h", $terminal->getOutput(), 'The cursor is left visible.');
     }
@@ -903,6 +1800,193 @@ class TuiTest extends TestCase
         $tui->start();
         $tui->processRender();
         $this->assertStringContainsString('after', $terminal->getOutput());
+    }
+
+    public function testAWidgetInvalidatedWhileItRendersIsRenderedAgain()
+    {
+        $widget = new class extends AbstractWidget {
+            public bool $loaded = false;
+
+            public function render(RenderContext $context): array
+            {
+                if ($this->loaded) {
+                    return ['loaded'];
+                }
+
+                $this->loaded = true;
+                $this->invalidate();
+
+                return ['loading'];
+            }
+        };
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add($row = new ContainerWidget()->setStyle(new Style(direction: Direction::Horizontal)));
+        $row->add($column = new ContainerWidget());
+        $column->add($widget);
+
+        $tui->start();
+        $tui->tick();
+        $tui->tick();
+
+        $this->assertStringContainsString('loaded', $terminal->getOutput());
+        $terminal->clearOutput();
+
+        $tui->requestRender(true);
+        $tui->tick();
+
+        $this->assertStringContainsString('loaded', $terminal->getOutput());
+        $this->assertStringNotContainsString('loading', $terminal->getOutput());
+    }
+
+    public function testAWidgetInvalidatedBeforeItRendersIsNotRenderedForever()
+    {
+        $widget = new class extends AbstractWidget {
+            public int $renders = 0;
+            private string $title = '';
+
+            public function beforeRender(): void
+            {
+                $this->title = 'title';
+                $this->invalidate();
+            }
+
+            public function render(RenderContext $context): array
+            {
+                ++$this->renders;
+
+                return [$this->title];
+            }
+        };
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add($row = new ContainerWidget()->setStyle(new Style(direction: Direction::Horizontal)));
+        // Measured, then rendered
+        $row->add($widget->setStyle(new Style(flex: 0)));
+
+        $tui->start();
+        $tui->tick();
+        $tui->tick();
+        $this->assertStringContainsString('title', $terminal->getOutput());
+
+        $renders = $widget->renders;
+        $tui->tick();
+        $tui->tick();
+
+        $this->assertSame($renders, $widget->renders);
+    }
+
+    public function testAWidgetUpdatingASiblingBeforeItRendersIsNotRenderedForever()
+    {
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add($status = new TextWidget('status'));
+        $tui->add($widget = new class($status) extends AbstractWidget {
+            public int $syncs = 0;
+
+            public function __construct(private TextWidget $status)
+            {
+            }
+
+            public function beforeRender(): void
+            {
+                ++$this->syncs;
+                $this->status->invalidate();
+            }
+
+            public function render(RenderContext $context): array
+            {
+                return ['widget'];
+            }
+        });
+
+        $tui->start();
+        $tui->tick();
+        $tui->tick();
+        $syncs = $widget->syncs;
+        $tui->tick();
+        $tui->tick();
+
+        $this->assertSame($syncs, $widget->syncs);
+    }
+
+    public function testAWidgetRemovingItselfBeforeItRendersIsNotDrawnAgain()
+    {
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add($row = new ContainerWidget()->setStyle(new Style(direction: Direction::Horizontal)));
+        $row->add(new class extends AbstractWidget {
+            public function beforeRender(): void
+            {
+                $this->getParent()?->remove($this);
+            }
+
+            public function render(RenderContext $context): array
+            {
+                return ['toast'];
+            }
+        });
+        $row->add(new TextWidget('text'));
+
+        $tui->start();
+        $tui->tick();
+        $tui->tick();
+        $terminal->clearOutput();
+        $tui->requestRender(true);
+        $tui->tick();
+
+        $this->assertStringContainsString('text', $terminal->getOutput());
+        $this->assertStringNotContainsString('toast', $terminal->getOutput());
+    }
+
+    #[DataProvider('provideTextWidgets')]
+    public function testAWidgetSettingTheSameTextOnAChildWhileItRendersIsNotRenderedForever(TextWidget|MarkdownWidget $child)
+    {
+        $widget = new class($child) extends AbstractWidget implements ParentInterface {
+            public int $renders = 0;
+
+            public function __construct(
+                private TextWidget|MarkdownWidget $title,
+            ) {
+            }
+
+            public function all(): array
+            {
+                return [$this->title];
+            }
+
+            public function render(RenderContext $context): array
+            {
+                ++$this->renders;
+                $this->title->setText('title');
+
+                return $this->getContext()->renderWidget($this->title, $context);
+            }
+        };
+        $terminal = new VirtualTerminal(40, 10);
+        $tui = new Tui(terminal: $terminal);
+        $tui->add($widget);
+
+        $tui->start();
+        $tui->tick();
+        $tui->tick();
+        $tui->tick();
+        $this->assertStringContainsString('title', $terminal->getOutput());
+
+        $renders = $widget->renders;
+        $tui->tick();
+        $tui->tick();
+
+        $this->assertSame($renders, $widget->renders);
+    }
+
+    /**
+     * @return iterable<string, array{TextWidget|MarkdownWidget}>
+     */
+    public static function provideTextWidgets(): iterable
+    {
+        yield 'text' => [new TextWidget('')];
+        yield 'markdown' => [new MarkdownWidget('')];
     }
 
     public function testGetById()
@@ -1161,6 +2245,17 @@ class TuiTest extends TestCase
         $this->assertStringNotContainsString('[run returned]', $output);
     }
 
+    public function testAFatalErrorRestoresTheTitle()
+    {
+        [$output, $status] = $this->runFixture('fatal_error_with_title.php');
+
+        $this->assertSame(255, $status, $output);
+        $this->assertStringContainsString("\x1b[22;0t\x1b]0;App\x07[fatal]", $output);
+        [, $afterError] = explode('[fatal]', $output, 2);
+        $this->assertStringContainsString('Allowed memory size', $afterError);
+        $this->assertStringContainsString("\x1b[23;0t", $afterError);
+    }
+
     public function testKeepsRunningOnceStdinIsGone()
     {
         $process = proc_open([\PHP_BINARY, __DIR__.'/Fixtures/run_with_stdin_at_eof.php'], [
@@ -1233,5 +2328,55 @@ class TuiTest extends TestCase
         fclose($pipes[1]);
 
         return [$output, proc_close($process)];
+    }
+
+    private function createScreenTui(int $rows, bool $committedRegions = true): array
+    {
+        $screen = new ScreenBuffer(40, $rows);
+        $terminal = $this->createStub(TerminalInterface::class);
+        $terminal->method('getEventDispatcher')->willReturn(new EventDispatcher());
+        $terminal->method('getColumns')->willReturn(40);
+        $terminal->method('getRows')->willReturn($rows);
+        $terminal->method('isVirtual')->willReturn(false);
+        $terminal->method('write')->willReturnCallback($screen->write(...));
+
+        return [new Tui(null, $terminal, null, null, null, null, $committedRegions), $screen];
+    }
+
+    /**
+     * A committed-regions Tui on a 40x$rows non-virtual terminal that reports resizes like Terminal does on SIGWINCH.
+     * The Tui is started; the returned closure changes the size, delivers the signal, renders and returns the bytes of that frame.
+     *
+     * @return array{Tui, ScreenBuffer, callable(int $columns, int $rows): string}
+     */
+    private function createResizingTui(int $rows): array
+    {
+        $screen = new ScreenBuffer(40, $rows);
+        $size = (object) ['columns' => 40, 'rows' => $rows];
+        $written = '';
+        $terminal = $this->createStub(TerminalInterface::class);
+        $terminal->method('getEventDispatcher')->willReturn(new EventDispatcher());
+        $terminal->method('getColumns')->willReturnCallback(static fn (): int => $size->columns);
+        $terminal->method('getRows')->willReturnCallback(static fn (): int => $size->rows);
+        $terminal->method('isVirtual')->willReturn(false);
+        $terminal->method('write')->willReturnCallback(static function (string $data) use (&$written, $screen): void {
+            $written .= $data;
+            $screen->write($data);
+        });
+        $terminal->method('start')->willReturnCallback(static function (callable $onInput, callable $onResize) use (&$resize): void {
+            $resize = $onResize;
+        });
+        $tui = new Tui(null, $terminal, null, null, null, null, true);
+        $tui->start();
+
+        return [$tui, $screen, static function (int $columns, int $rows) use ($tui, &$written, $size, &$resize): string {
+            $size->columns = $columns;
+            $size->rows = $rows;
+            $written = '';
+            $resize();
+            $tui->processRender();
+
+            return $written;
+        }];
     }
 }

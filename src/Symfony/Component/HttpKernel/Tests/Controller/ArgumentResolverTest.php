@@ -11,6 +11,7 @@
 
 namespace Symfony\Component\HttpKernel\Tests\Controller;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ServiceLocator;
 use Symfony\Component\HttpFoundation\Request;
@@ -22,12 +23,14 @@ use Symfony\Component\HttpKernel\Attribute\MapQueryParameter;
 use Symfony\Component\HttpKernel\Attribute\MapRequestHeader;
 use Symfony\Component\HttpKernel\Attribute\ValueResolver;
 use Symfony\Component\HttpKernel\Controller\ArgumentResolver;
+use Symfony\Component\HttpKernel\Controller\ArgumentResolver\BackedEnumValueResolver;
 use Symfony\Component\HttpKernel\Controller\ArgumentResolver\DateTimeValueResolver;
 use Symfony\Component\HttpKernel\Controller\ArgumentResolver\DefaultValueResolver;
 use Symfony\Component\HttpKernel\Controller\ArgumentResolver\QueryParameterValueResolver;
 use Symfony\Component\HttpKernel\Controller\ArgumentResolver\RequestAttributeValueResolver;
 use Symfony\Component\HttpKernel\Controller\ArgumentResolver\RequestHeaderValueResolver;
 use Symfony\Component\HttpKernel\Controller\ArgumentResolver\TraceableSourceValueResolver;
+use Symfony\Component\HttpKernel\Controller\ArgumentResolver\UidValueResolver;
 use Symfony\Component\HttpKernel\Controller\ValueResolverInterface;
 use Symfony\Component\HttpKernel\ControllerMetadata\ArgumentMetadata;
 use Symfony\Component\HttpKernel\ControllerMetadata\ArgumentMetadataFactory;
@@ -45,7 +48,7 @@ class ArgumentResolverTest extends TestCase
     public static function getResolver(array $chainableResolvers = [], ?array $namedResolvers = null): ArgumentResolver
     {
         if (null !== $namedResolvers) {
-            $namedResolvers = new ServiceLocator(array_map(static fn ($resolver) => static fn () => $resolver, $namedResolvers));
+            $namedResolvers = new ServiceLocator(\array_map(static fn ($resolver) => static fn () => $resolver, $namedResolvers));
         }
 
         return new ArgumentResolver(new ArgumentMetadataFactory(), $chainableResolvers, $namedResolvers);
@@ -247,14 +250,14 @@ class ArgumentResolverTest extends TestCase
         $this->assertEquals([$session], self::getResolver()->getArguments($request, $controller));
     }
 
-    public function testGetSessionMissMatchWithInterface()
+    public function testSessionInterfaceImplementationDoesNotMatchConcreteSession()
     {
-        $this->expectException(\RuntimeException::class);
-        $session = new Session(new MockArraySessionStorage());
         $request = Request::create('/');
-        $request->setSession($session);
-        $controller = (new ArgumentResolverTestController())->controllerWithExtendingSession(...);
+        $request->setSession($this->createStub(SessionInterface::class));
+        $controller = (new ArgumentResolverTestController())->controllerWithSession(...);
 
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('requires the "$session" argument that could not be resolved');
         self::getResolver()->getArguments($request, $controller);
     }
 
@@ -335,6 +338,27 @@ class ArgumentResolverTest extends TestCase
         $this->assertSame([1], $resolver->getArguments($request, $controller));
     }
 
+    public function testBuiltInTypesAreNotAutoloaded()
+    {
+        $request = Request::create('/');
+        $request->attributes->add(['id' => '42', 'slug' => 'foo']);
+        $autoloadedClasses = [];
+        $autoloader = static function (string $class) use (&$autoloadedClasses) {
+            $autoloadedClasses[] = $class;
+        };
+        $resolver = self::getResolver([new UidValueResolver(), new BackedEnumValueResolver(), new DateTimeValueResolver(), new RequestAttributeValueResolver()]);
+
+        spl_autoload_register($autoloader, true, true);
+        try {
+            $arguments = $resolver->getArguments($request, static fn (int $id, string $slug) => null);
+        } finally {
+            spl_autoload_unregister($autoloader);
+        }
+
+        $this->assertSame([42, 'foo'], $arguments);
+        $this->assertSame([], array_intersect(['int', 'string'], $autoloadedClasses));
+    }
+
     public function testSourceResolverStagesTheValueForATypeResolver()
     {
         $resolver = self::getResolver(
@@ -400,6 +424,42 @@ class ArgumentResolverTest extends TestCase
 
         $this->assertCount(1, $arguments);
         $this->assertSame('2026-01-15', $arguments[0]->format('Y-m-d'));
+    }
+
+    #[DataProvider('provideControllersWithAnOptionalSourceValue')]
+    public function testNextResolversDoNotReplaceAMissingSourceValue(callable $controller)
+    {
+        $entityResolver = new class implements ValueResolverInterface {
+            public function resolve(Request $request, ArgumentMetadata $argument): iterable
+            {
+                return [new Post($request->attributes->get($argument->getName()) ?? $request->attributes->get('id'))];
+            }
+        };
+
+        $resolver = self::getResolver(
+            [$entityResolver, new RequestAttributeValueResolver(), new DefaultValueResolver()],
+            [
+                QueryParameterValueResolver::class => new QueryParameterValueResolver(),
+                RequestHeaderValueResolver::class => new RequestHeaderValueResolver(),
+            ],
+        );
+
+        $request = Request::create('/');
+        $request->attributes->set('id', '5');
+
+        $this->assertSame([null], $resolver->getArguments($request, $controller));
+
+        $request = Request::create('/?related=7');
+        $request->attributes->set('id', '5');
+        $request->headers->set('related', '7');
+
+        $this->assertSame('7', $resolver->getArguments($request, $controller)[0]->title);
+    }
+
+    public static function provideControllersWithAnOptionalSourceValue(): iterable
+    {
+        yield 'query parameter' => [static function (#[MapQueryParameter] ?Post $related = null) {}];
+        yield 'header' => [static function (#[MapRequestHeader] ?Post $related = null) {}];
     }
 
     public function testSourceResolverStillReportsWhenNothingTypesTheValue()

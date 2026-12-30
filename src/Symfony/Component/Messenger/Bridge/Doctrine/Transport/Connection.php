@@ -197,7 +197,7 @@ class Connection implements ResetInterface
         if (!$platform instanceof AbstractMySQLPlatform && !$platform instanceof PostgreSQLPlatform && !$platform instanceof SQLitePlatform && !$platform instanceof SQLServerPlatform) {
             $sql = $this->getInsertSql(1);
 
-            return $this->executeInsert(fn () => array_map(fn (array $message) => $this->insert($sql, $this->getInsertParameters($now, ...$message), self::INSERT_TYPES), $messages));
+            return $this->executeInsert(fn () => \array_map(fn (array $message) => $this->insert($sql, $this->getInsertParameters($now, ...$message), self::INSERT_TYPES), $messages));
         }
 
         $batches = [];
@@ -229,7 +229,7 @@ class Connection implements ResetInterface
                 $types = array_merge(...array_fill(0, \count($batch), self::INSERT_TYPES));
 
                 if ($platform instanceof PostgreSQLPlatform) {
-                    $ids += array_combine(array_keys($batch), array_map(strval(...), $this->driverConnection->fetchFirstColumn($sql.' RETURNING id', $parameters, $types)));
+                    $ids += array_combine(array_keys($batch), \array_map(\strval(...), $this->driverConnection->fetchFirstColumn($sql.' RETURNING id', $parameters, $types)));
                 } else {
                     $this->driverConnection->executeStatement($sql, $parameters, $types);
                 }
@@ -282,7 +282,7 @@ class Connection implements ResetInterface
             // We need to be sure to empty the queue before blocking again
             $this->queueEmptiedAt = null;
 
-            $doctrineEnvelopes = array_map($this->decodeEnvelopeHeaders(...), $doctrineEnvelopes);
+            $doctrineEnvelopes = \array_map($this->decodeEnvelopeHeaders(...), $doctrineEnvelopes);
 
             $now = \DateTimeImmutable::createFromTimestamp(microtime(true));
 
@@ -327,7 +327,7 @@ class Connection implements ResetInterface
             }
 
             if ($this->autoSetup && $e instanceof TableNotFoundException) {
-                $this->setup();
+                $this->setupMissingTable();
                 goto get;
             }
 
@@ -455,6 +455,31 @@ class Connection implements ResetInterface
         $this->autoSetup = false;
     }
 
+    /**
+     * @return array{count: int, delayed: int, oldest_ready_age: int|null}
+     */
+    public function getQueueStats(): array
+    {
+        $now = \DateTimeImmutable::createFromTimestamp(microtime(true));
+        $query = $this->createQueryBuilder()
+            ->select('COUNT(m.id)', 'COUNT(CASE WHEN m.available_at <= ? THEN 1 END)', 'MIN(m.available_at)')
+            ->where('m.queue_name = ?')
+            ->andWhere('m.delivered_at is null OR m.delivered_at < ?')
+        ;
+
+        [$total, $ready, $oldest] = $this->executeQuery($query->getSQL(), [
+            $now,
+            $this->configuration['queue_name'],
+            $now->modify(\sprintf('-%d seconds', $this->configuration['redeliver_timeout'])),
+        ], [Types::DATETIME_IMMUTABLE, Types::STRING, Types::DATETIME_IMMUTABLE])->fetchNumeric();
+
+        return [
+            'count' => (int) $ready,
+            'delayed' => $total - $ready,
+            'oldest_ready_age' => $ready ? $now->getTimestamp() - (new \DateTimeImmutable($oldest, $now->getTimezone()))->getTimestamp() : null,
+        ];
+    }
+
     public function getMessageCount(): int
     {
         $queryBuilder = $this->createAvailableMessagesQueryBuilder()
@@ -472,7 +497,7 @@ class Connection implements ResetInterface
             $queryBuilder->setMaxResults($limit);
         }
 
-        return array_map(
+        return \array_map(
             $this->decodeEnvelopeHeaders(...),
             $this->executeQuery($queryBuilder->getSQL(), $queryBuilder->getParameters(), $queryBuilder->getParameterTypes())->fetchAllAssociative()
         );
@@ -539,7 +564,7 @@ class Connection implements ResetInterface
 
                 foreach ($nextQueryBuilders as [$nextQueryBuilder, $columns]) {
                     $nextQueryBuilder->setMaxResults(self::LISTING_BATCH_SIZE - \count($doctrineEnvelopes));
-                    array_push($doctrineEnvelopes, ...$this->executeQuery($nextQueryBuilder->getSQL(), [...$parameters, ...array_map(static fn (string $column) => $last[$column], $columns)], $types)->fetchAllAssociative());
+                    array_push($doctrineEnvelopes, ...$this->executeQuery($nextQueryBuilder->getSQL(), [...$parameters, ...\array_map(static fn (string $column) => $last[$column], $columns)], $types)->fetchAllAssociative());
 
                     if (self::LISTING_BATCH_SIZE === \count($doctrineEnvelopes)) {
                         break;
@@ -629,6 +654,21 @@ class Connection implements ResetInterface
         ));
     }
 
+    private function setupMissingTable(): void
+    {
+        try {
+            $this->setup();
+        } catch (DBALException $e) {
+            try {
+                $this->driverConnection->executeQuery('SELECT 1 FROM '.$this->configuration['table_name'].' WHERE 1 = 0')->free();
+            } catch (DBALException) {
+                throw $e;
+            }
+
+            $this->autoSetup = false;
+        }
+    }
+
     private function executeQuery(string $sql, array $parameters = [], array $types = []): Result
     {
         try {
@@ -639,7 +679,7 @@ class Connection implements ResetInterface
             }
         }
 
-        $this->setup();
+        $this->setupMissingTable();
 
         return $this->driverConnection->executeQuery($sql, $parameters, $types);
     }
@@ -654,7 +694,7 @@ class Connection implements ResetInterface
             }
         }
 
-        $this->setup();
+        $this->setupMissingTable();
 
         return $this->driverConnection->executeStatement($sql, $parameters, $types);
     }
@@ -686,7 +726,7 @@ class Connection implements ResetInterface
 
             // handle setup after transaction is no longer open
             if ($this->autoSetup && $e instanceof TableNotFoundException) {
-                $this->setup();
+                $this->setupMissingTable();
                 goto insert;
             }
 
@@ -749,7 +789,13 @@ class Connection implements ResetInterface
             $availableAt = $availableAt->modify('+1 second');
         }
 
-        return [$body, json_encode($headers), $this->configuration['queue_name'], $now, $availableAt];
+        try {
+            $encodedHeaders = json_encode($headers, \JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new TransportException($e->getMessage(), 0, $e);
+        }
+
+        return [$body, $encodedHeaders, $this->configuration['queue_name'], $now, $availableAt];
     }
 
     private function getSchema(): Schema

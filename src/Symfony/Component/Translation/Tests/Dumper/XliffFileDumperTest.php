@@ -11,6 +11,7 @@
 
 namespace Symfony\Component\Translation\Tests\Dumper;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Translation\Dumper\XliffFileDumper;
 use Symfony\Component\Translation\Loader\XliffFileLoader;
@@ -18,6 +19,19 @@ use Symfony\Component\Translation\MessageCatalogue;
 
 class XliffFileDumperTest extends TestCase
 {
+    #[\PHPUnit\Framework\Attributes\TestWith(['1.2', "order\0status", 'Status'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['2.0', "order\0status", 'Status'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['1.2', 'order', "Order\0status"])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['2.0', 'order', "Order\0status"])]
+    public function testRejectsTruncatedCatalogueEntries(string $version, string $key, string $value)
+    {
+        $catalogue = new MessageCatalogue('en', ['messages' => [$key => $value]]);
+
+        $this->expectException(\Symfony\Component\Translation\Exception\InvalidArgumentException::class);
+
+        (new XliffFileDumper())->formatCatalogue($catalogue, 'messages', ['xliff_version' => $version]);
+    }
+
     public function testFormatCatalogue()
     {
         $catalogue = new MessageCatalogue('en_US');
@@ -55,6 +69,33 @@ class XliffFileDumperTest extends TestCase
             __DIR__.'/../Fixtures/resources-2.0-clean.xlf',
             $dumper->formatCatalogue($catalogue, 'messages', ['default_locale' => 'fr_FR', 'xliff_version' => '2.0'])
         );
+    }
+
+    #[DataProvider('provideXliff2Versions')]
+    public function testFormatCatalogueWithNewXliffVersions(string $version, string $namespace)
+    {
+        $catalogue = new MessageCatalogue('fr');
+        $catalogue->add(['greeting' => 'Bonjour']);
+
+        $xml = (new XliffFileDumper())->formatCatalogue($catalogue, 'messages', [
+            'default_locale' => 'en',
+            'xliff_version' => $version,
+        ]);
+
+        $dom = new \DOMDocument();
+        $this->assertTrue($dom->loadXML($xml));
+        $this->assertSame($version, $dom->documentElement->getAttribute('version'));
+        $this->assertSame($namespace, $dom->documentElement->namespaceURI);
+        $this->assertSame('en', $dom->documentElement->getAttribute('srcLang'));
+        $this->assertSame('fr', $dom->documentElement->getAttribute('trgLang'));
+        $this->assertSame('Bonjour', $dom->getElementsByTagName('target')->item(0)->textContent);
+        $this->assertSame(['greeting' => 'Bonjour'], new XliffFileLoader()->load($xml, 'fr')->all('messages'));
+    }
+
+    public static function provideXliff2Versions(): iterable
+    {
+        yield '2.1' => ['2.1', 'urn:oasis:names:tc:xliff:document:2.0'];
+        yield '2.2' => ['2.2', 'urn:oasis:names:tc:xliff:document:2.2'];
     }
 
     public function testFormatIcuCatalogueXliff2()
@@ -164,6 +205,23 @@ class XliffFileDumperTest extends TestCase
 
         $this->assertStringEqualsFile(
             __DIR__.'/../Fixtures/resources-2.0-empty-notes.xlf',
+            $dumper->formatCatalogue($catalogue, 'messages', ['default_locale' => 'fr_FR', 'xliff_version' => '2.0'])
+        );
+    }
+
+    public function testFormatCatalogueXliff2IgnoresXliff1Attributes()
+    {
+        $catalogue = new MessageCatalogue('en_US');
+        $catalogue->add(['foo' => 'bar']);
+        $catalogue->setMetadata('foo', [
+            'notes' => [['priority' => 1, 'from' => 'developer', 'content' => 'baz']],
+            'target-attributes' => ['state' => 'translated', 'state-qualifier' => 'exact-match', 'order' => '1'],
+        ]);
+
+        $dumper = new XliffFileDumper();
+
+        $this->assertStringEqualsFile(
+            __DIR__.'/../Fixtures/resources-2.0-xliff1-attributes.xlf',
             $dumper->formatCatalogue($catalogue, 'messages', ['default_locale' => 'fr_FR', 'xliff_version' => '2.0'])
         );
     }

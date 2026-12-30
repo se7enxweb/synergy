@@ -18,6 +18,7 @@ use Psr\Log\NullLogger;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\JsonMockResponse;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Component\HttpClient\ScopingHttpClient;
 use Symfony\Component\Translation\Bridge\Crowdin\CrowdinProvider;
 use Symfony\Component\Translation\Dumper\XliffFileDumper;
 use Symfony\Component\Translation\Exception\InvalidResourceException;
@@ -47,26 +48,17 @@ class CrowdinProviderTest extends ProviderTestCase
     public static function toStringProvider(): iterable
     {
         yield [
-            self::createProvider((new MockHttpClient())->withOptions([
-                'base_uri' => 'https://api.crowdin.com/api/v2/',
-                'auth_bearer' => 'API_TOKEN',
-            ]), new ArrayLoader(), new NullLogger(), 'en', 'api.crowdin.com', '1'),
+            self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient(), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), new ArrayLoader(), new NullLogger(), 'en', 'api.crowdin.com', '1'),
             'crowdin://api.crowdin.com',
         ];
 
         yield [
-            self::createProvider((new MockHttpClient())->withOptions([
-                'base_uri' => 'https://domain.api.crowdin.com/api/v2/',
-                'auth_bearer' => 'API_TOKEN',
-            ]), new ArrayLoader(), new NullLogger(), 'en', 'domain.api.crowdin.com', '1'),
+            self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient(), 'https://domain.api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), new ArrayLoader(), new NullLogger(), 'en', 'domain.api.crowdin.com', '1'),
             'crowdin://domain.api.crowdin.com',
         ];
 
         yield [
-            self::createProvider((new MockHttpClient())->withOptions([
-                'base_uri' => 'https://api.crowdin.com:99/api/v2/',
-                'auth_bearer' => 'API_TOKEN',
-            ]), new ArrayLoader(), new NullLogger(), 'en', 'api.crowdin.com:99', '1'),
+            self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient(), 'https://api.crowdin.com:99/api/v2/', ['auth_bearer' => 'API_TOKEN']), new ArrayLoader(), new NullLogger(), 'en', 'api.crowdin.com:99', '1'),
             'crowdin://api.crowdin.com:99',
         ];
     }
@@ -169,10 +161,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'validators' => ['post.num_comments' => '{count, plural, one {# comment} other {# comments}}'],
         ]));
 
-        $provider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $provider->write($translatorBag);
     }
@@ -241,10 +230,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'validators' => ['post.num_comments' => '{count, plural, one {# comment} other {# comments}}'],
         ]));
 
-        $provider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $this->expectException(ProviderException::class);
         $this->expectExceptionMessage('Unable to create a File in Crowdin for domain "messages".');
@@ -357,10 +343,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'validators' => ['post.num_comments' => '{count, plural, one {# comment} other {# comments}}'],
         ]));
 
-        $provider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $this->expectException(ProviderException::class);
         $this->expectExceptionMessage('Unable to update file in Crowdin for file ID "12" and domain "messages".');
@@ -504,10 +487,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'messages' => ['a' => 'trans_fr_a'],
         ]));
 
-        $provider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $this->expectException(ProviderException::class);
         $this->expectExceptionMessage('Unable to upload translations to Crowdin.');
@@ -674,10 +654,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'messages' => ['a' => 'trans_fr_a'],
         ]));
 
-        $provider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $logger, $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $logger, $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $provider->write($translatorBag);
     }
@@ -785,12 +762,42 @@ class CrowdinProviderTest extends ProviderTestCase
             'messages' => ['a' => 'trans_en_a', 'b' => 'trans_en_b'],
         ]));
 
-        $provider = self::createProvider($httpClient = (new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider($httpClient = ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $provider->write($translatorBag);
+    }
+
+    public function testWriteUpdateFileKeepsNumericKeys()
+    {
+        $dumper = new XliffFileDumper();
+        $remoteCatalogue = new MessageCatalogue('en', ['messages' => ['a' => 'trans_en_a', '404' => 'trans_en_404']]);
+        $localCatalogue = new MessageCatalogue('en', ['messages' => ['404' => 'trans_en_404', '500' => 'trans_en_500']]);
+        $updatedContent = null;
+
+        $client = new MockHttpClient([
+            new JsonMockResponse(['data' => [['data' => ['id' => 12, 'name' => 'messages.xlf']]]]),
+            new JsonMockResponse(['data' => ['sourceLanguageId' => 'en', 'targetLanguageIds' => [], 'languageMapping' => []]]),
+            new JsonMockResponse(['data' => ['url' => 'https://file.url']]),
+            new MockResponse($dumper->formatCatalogue($remoteCatalogue, 'messages', ['default_locale' => 'en'])),
+            static function (string $method, string $url, array $options) use (&$updatedContent): ResponseInterface {
+                $updatedContent = $options['body'];
+
+                return new JsonMockResponse(['data' => ['id' => 19]], ['http_code' => 201]);
+            },
+            new JsonMockResponse(['data' => ['id' => 12, 'name' => 'messages.xlf']]),
+        ], 'https://api.crowdin.com/api/v2/projects/1/');
+
+        $translatorBag = new TranslatorBag();
+        $translatorBag->addCatalogue($localCatalogue);
+
+        $provider = self::createProvider($client, new XliffFileLoader(), new NullLogger(), 'en', 'api.crowdin.com/api/v2/projects/1/');
+        $provider->write($translatorBag);
+
+        $this->assertSame(6, $client->getRequestsCount());
+        $this->assertSame(
+            ['a' => 'trans_en_a', 404 => 'trans_en_404', 500 => 'trans_en_500'],
+            (new XliffFileLoader())->load($updatedContent, 'en')->all('messages')
+        );
     }
 
     #[DataProvider('getResponsesForProcessAddFileAndUploadTranslations')]
@@ -910,14 +917,11 @@ class CrowdinProviderTest extends ProviderTestCase
             },
         ];
 
-        $provider = self::createProvider($httpClient = (new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider($httpClient = ScopingHttpClient::forBaseUri($mockClient = new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $provider->write($translatorBag);
 
-        $this->assertSame(\count($responses), $httpClient->getRequestsCount());
+        $this->assertSame(\count($responses), $mockClient->getRequestsCount());
     }
 
     public static function getResponsesForProcessAddFileAndUploadTranslations(): \Generator
@@ -1135,10 +1139,7 @@ class CrowdinProviderTest extends ProviderTestCase
             },
         ];
 
-        $httpClient = (new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]);
+        $httpClient = ScopingHttpClient::forBaseUri($mockClient = new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']);
 
         $provider = self::createProvider(
             $httpClient,
@@ -1151,7 +1152,7 @@ class CrowdinProviderTest extends ProviderTestCase
 
         $provider->write($translatorBag);
 
-        $this->assertSame(\count($responses), $httpClient->getRequestsCount());
+        $this->assertSame(\count($responses), $mockClient->getRequestsCount());
     }
 
     public function testWriteAddsTheLocalesMissingFromTheProject()
@@ -1232,16 +1233,13 @@ class CrowdinProviderTest extends ProviderTestCase
             },
         ];
 
-        $httpClient = (new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]);
+        $httpClient = ScopingHttpClient::forBaseUri($mockClient = new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']);
 
         $provider = self::createProvider($httpClient, new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $provider->write($translatorBag);
 
-        $this->assertSame(\count($responses), $httpClient->getRequestsCount());
+        $this->assertSame(\count($responses), $mockClient->getRequestsCount());
     }
 
     public function testWriteAddsTheSupportedLocalesEvenWhenAnotherOneIsUnsupported()
@@ -1326,16 +1324,13 @@ class CrowdinProviderTest extends ProviderTestCase
             ->method('warning')
             ->with('Ignored "xx_XX" locale because it is not configured or mapped in the project.');
 
-        $httpClient = (new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]);
+        $httpClient = ScopingHttpClient::forBaseUri($mockClient = new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']);
 
         $provider = self::createProvider($httpClient, new XliffFileLoader(), $logger, $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $provider->write($translatorBag);
 
-        $this->assertSame(\count($responses), $httpClient->getRequestsCount());
+        $this->assertSame(\count($responses), $mockClient->getRequestsCount());
     }
 
     public function testWriteDoesNotPatchTheProjectWhenTheMissingLocalesResolveToOneOfItsLanguages()
@@ -1403,16 +1398,13 @@ class CrowdinProviderTest extends ProviderTestCase
             },
         ];
 
-        $httpClient = (new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]);
+        $httpClient = ScopingHttpClient::forBaseUri($mockClient = new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']);
 
         $provider = self::createProvider($httpClient, new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $provider->write($translatorBag);
 
-        $this->assertSame(\count($responses), $httpClient->getRequestsCount());
+        $this->assertSame(\count($responses), $mockClient->getRequestsCount());
     }
 
     public function testWriteLogsWhenTheMissingLocalesCannotBeAdded()
@@ -1475,17 +1467,14 @@ class CrowdinProviderTest extends ProviderTestCase
             ->method('warning')
             ->with('Ignored "de" locale because it is not configured or mapped in the project.');
 
-        $httpClient = (new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]);
+        $httpClient = ScopingHttpClient::forBaseUri($mockClient = new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']);
 
         $provider = self::createProvider($httpClient, new XliffFileLoader(), $logger, $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         // the source file is still written, the locale is only skipped
         $provider->write($translatorBag);
 
-        $this->assertSame(\count($responses), $httpClient->getRequestsCount());
+        $this->assertSame(\count($responses), $mockClient->getRequestsCount());
     }
 
     public function testWriteThrowsWhenTheProjectCannotBePatched()
@@ -1507,10 +1496,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'addLanguage' => static fn (): ResponseInterface => new JsonMockResponse(['error' => ['message' => 'Internal Server Error']], ['http_code' => 500]),
         ];
 
-        $httpClient = (new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]);
+        $httpClient = ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']);
 
         $provider = self::createProvider($httpClient, new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
@@ -1538,10 +1524,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'listLanguages' => static fn (): ResponseInterface => new JsonMockResponse(['error' => ['message' => 'Internal Server Error']], ['http_code' => 500]),
         ];
 
-        $httpClient = (new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]);
+        $httpClient = ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']);
 
         $provider = self::createProvider($httpClient, new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
@@ -1598,10 +1581,7 @@ class CrowdinProviderTest extends ProviderTestCase
             ->method('load')
             ->willReturn($expectedTranslatorBag->getCatalogue($locale));
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $translatorBag = $crowdinProvider->read([$domain], [$locale]);
 
@@ -1717,10 +1697,7 @@ class CrowdinProviderTest extends ProviderTestCase
             ->method('load')
             ->willReturn($expectedTranslatorBag->getCatalogue($locale));
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $translatorBag = $crowdinProvider->read([$domain], [$locale]);
 
@@ -1809,10 +1786,7 @@ class CrowdinProviderTest extends ProviderTestCase
                 XLIFF),
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $translatorBag = $crowdinProvider->read([], ['en']);
 
@@ -1835,10 +1809,7 @@ class CrowdinProviderTest extends ProviderTestCase
             ]]),
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $this->assertSame([], $crowdinProvider->read(['unknown'], ['en'])->getCatalogues());
     }
@@ -1877,10 +1848,7 @@ class CrowdinProviderTest extends ProviderTestCase
                 XLIFF),
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $translatorBag = $crowdinProvider->read(['messages'], []);
 
@@ -1915,10 +1883,7 @@ class CrowdinProviderTest extends ProviderTestCase
                 XLIFF),
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $translatorBag = $crowdinProvider->read(['messages'], ['fr']);
 
@@ -1958,10 +1923,7 @@ class CrowdinProviderTest extends ProviderTestCase
                 XLIFF),
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $translatorBag = $crowdinProvider->read(['messages'], [$locale]);
 
@@ -2003,10 +1965,7 @@ class CrowdinProviderTest extends ProviderTestCase
                 XLIFF),
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $translatorBag = $crowdinProvider->read(['messages'], []);
 
@@ -2046,10 +2005,7 @@ class CrowdinProviderTest extends ProviderTestCase
         ];
 
         // the project source language is not the application default locale
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), 'en_US', 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), 'en_US', 'api.crowdin.com', '1');
 
         $translatorBag = $crowdinProvider->read(['messages'], []);
 
@@ -2091,10 +2047,7 @@ class CrowdinProviderTest extends ProviderTestCase
             },
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $this->expectException(ProviderException::class);
         $this->expectExceptionMessage('Unable to export file.');
@@ -2142,10 +2095,7 @@ class CrowdinProviderTest extends ProviderTestCase
             },
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $this->expectException(ProviderException::class);
         $this->expectExceptionMessage('Unable to download file content.');
@@ -2165,10 +2115,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'downloadFile' => new MockResponse($file),
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/projects/1/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com/api/v2');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/projects/1/', ['auth_bearer' => 'API_TOKEN']), new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com/api/v2');
 
         $this->expectException(InvalidResourceException::class);
         $this->expectExceptionMessage('Crowdin did not return XLIFF content for locale "fr" and domain "messages".');
@@ -2192,10 +2139,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'downloadFile' => new MockResponse($file),
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/projects/1/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com/api/v2');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/projects/1/', ['auth_bearer' => 'API_TOKEN']), new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com/api/v2');
 
         $translatorBag = new TranslatorBag();
         $translatorBag->addCatalogue(new MessageCatalogue('en', ['messages' => ['b' => 'remote']]));
@@ -2221,10 +2165,7 @@ class CrowdinProviderTest extends ProviderTestCase
             'downloadFile' => new MockResponse($file),
         ];
 
-        $crowdinProvider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/projects/1/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com/api/v2');
+        $crowdinProvider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/projects/1/', ['auth_bearer' => 'API_TOKEN']), new XliffFileLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com/api/v2');
 
         $translatorBag = new TranslatorBag();
         $translatorBag->addCatalogue(new MessageCatalogue('en', ['messages' => ['b' => 'remote']]));
@@ -2237,6 +2178,53 @@ class CrowdinProviderTest extends ProviderTestCase
         } finally {
             unlink($file);
         }
+    }
+
+    public function testDeleteFindsDomainsOnLaterPages()
+    {
+        $downloaded = null;
+        $responses = [
+            new JsonMockResponse(['data' => [['data' => ['id' => 1, 'name' => 'admin.xlf']]], 'pagination' => ['offset' => 0, 'limit' => 1]]),
+            function (string $method, string $url, array $options): ResponseInterface {
+                $this->assertSame(1, $options['query']['offset']);
+
+                return new JsonMockResponse(['data' => [['data' => ['id' => 2, 'name' => 'messages.xlf']]], 'pagination' => ['offset' => 1, 'limit' => 500]]);
+            },
+            static function (string $method, string $url) use (&$downloaded): ResponseInterface {
+                $downloaded = $url;
+
+                return new MockResponse('', ['http_code' => 500]);
+            },
+        ];
+        $provider = self::createProvider((new MockHttpClient($responses))->withOptions(['base_uri' => 'https://api.crowdin.com/api/v2/']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $bag = new TranslatorBag();
+        $bag->addCatalogue(new MessageCatalogue('en', ['messages' => ['obsolete' => 'Old']]));
+
+        try {
+            $provider->delete($bag);
+        } catch (\Exception) {
+        }
+
+        $this->assertSame('https://api.crowdin.com/api/v2/projects/1/files/2/download', $downloaded);
+    }
+
+    public function testRateLimitedFileCreationFails()
+    {
+        $this->xliffFileDumper = new XliffFileDumper();
+        $provider = self::createProvider(new MockHttpClient([
+            new JsonMockResponse(['data' => []]),
+            new JsonMockResponse(['data' => ['sourceLanguageId' => 'en', 'targetLanguageIds' => [], 'languageMapping' => []]]),
+            new JsonMockResponse(['data' => ['id' => 19]], ['http_code' => 201]),
+            new MockResponse('', ['http_code' => 429]),
+        ], 'https://api.crowdin.com/api/v2/'), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+
+        $translatorBag = new TranslatorBag();
+        $translatorBag->addCatalogue(new MessageCatalogue('en', ['messages' => ['title' => 'Title']]));
+
+        $this->expectException(ProviderException::class);
+        $this->expectExceptionMessage('Unable to create a File in Crowdin for domain "messages".');
+
+        $provider->write($translatorBag);
     }
 
     public function testDelete()
@@ -2255,7 +2243,7 @@ class CrowdinProviderTest extends ProviderTestCase
                   </trans-unit>
                   <trans-unit id="%2$s" resname="b">
                     <source>b</source>
-                    <target>trans_en_b</target>
+                    <target>trans_en_a</target>
                   </trans-unit>
                   <trans-unit id="%3$s" resname="c">
                     <source>c</source>
@@ -2344,17 +2332,14 @@ class CrowdinProviderTest extends ProviderTestCase
                 'en',
                 [
                     'messages' => [
-                        'b' => 'trans_en_b',
+                        'b' => 'trans_en_a',
                         'c' => 'trans_en_c',
                     ],
                 ]
             )
         );
 
-        $provider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $provider->delete($deletedStrings);
     }
@@ -2479,10 +2464,7 @@ class CrowdinProviderTest extends ProviderTestCase
             )
         );
 
-        $provider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $logger, $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $logger, $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $provider->delete($deletedStrings);
     }
@@ -2599,10 +2581,7 @@ class CrowdinProviderTest extends ProviderTestCase
             )
         );
 
-        $provider = self::createProvider((new MockHttpClient($responses))->withOptions([
-            'base_uri' => 'https://api.crowdin.com/api/v2/',
-            'auth_bearer' => 'API_TOKEN',
-        ]), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
+        $provider = self::createProvider(ScopingHttpClient::forBaseUri(new MockHttpClient($responses), 'https://api.crowdin.com/api/v2/', ['auth_bearer' => 'API_TOKEN']), $this->getLoader(), $this->getLogger(), $this->getDefaultLocale(), 'api.crowdin.com', '1');
 
         $this->expectException(ProviderException::class);
         $this->expectExceptionMessage(

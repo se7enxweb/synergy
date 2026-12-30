@@ -14,6 +14,7 @@ namespace Symfony\Component\Messenger\Tests\Command;
 use Amp\Parallel\Worker\ContextWorkerFactory;
 use PHPUnit\Framework\Attributes\BackupGlobals;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresOperatingSystemFamily;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -463,7 +464,8 @@ class ConsumeMessagesCommandTest extends TestCase
         $this->assertSame(1, $getCalls);
     }
 
-    public function testRunWithMemoryLimit()
+    #[DataProvider('provideMemoryLimits')]
+    public function testRunWithMemoryLimit(string $memoryLimit, int $expectedBytes)
     {
         $envelope = new Envelope(new \stdClass(), [new BusNameStamp('dummy-bus')]);
 
@@ -495,14 +497,23 @@ class ConsumeMessagesCommandTest extends TestCase
         $tester = new CommandTester($application->get('messenger:consume'));
         $tester->execute([
             'receivers' => ['dummy-receiver'],
-            '--memory-limit' => '1.5M',
+            '--memory-limit' => $memoryLimit,
         ]);
 
         $this->assertSame(0, $tester->getStatusCode());
         $this->assertStringContainsString('[OK] Consuming messages from transport "dummy-receiver"', $tester->getDisplay());
-        $this->assertStringContainsString('The worker will automatically exit once it has exceeded 1.5M of memory', $tester->getDisplay());
+        $this->assertStringContainsString('The worker will automatically exit once it has exceeded '.$memoryLimit.' of memory', $tester->getDisplay());
 
-        $this->assertSame(1572864, $logger->logs[2][2]['limit']);
+        $this->assertSame($expectedBytes, $logger->logs[2][2]['limit']);
+    }
+
+    public static function provideMemoryLimits(): iterable
+    {
+        yield 'decimal below one megabyte' => ['0.5M', 524288];
+        yield 'decimal with a lowercase unit' => ['0.75m', 786432];
+        yield 'decimal above one megabyte' => ['1.5M', 1572864];
+        yield 'octal' => ['010K', 8192];
+        yield 'hexadecimal' => ['0x10K', 16384];
     }
 
     public function testRunWithAllOption()
@@ -870,6 +881,23 @@ class ConsumeMessagesCommandTest extends TestCase
         $tester->execute(['receivers' => ['dummy-receiver']]);
 
         $this->assertSame([false, 128 + \SIGINT, 3, false], $exitCodes);
+    }
+
+    #[RequiresOperatingSystemFamily('Windows')]
+    public function testSecondCtrlCForcesTheWorkerToQuitOnWindows()
+    {
+        $exitCodes = [];
+        $tester = $this->createSignalableCommandTester(static function (ConsumeMessagesCommand $command) use (&$exitCodes) {
+            $exitCodes[] = $command->getSubscribedSignals();
+            $exitCodes[] = $command->handleSignal(2);
+            $exitCodes[] = $command->handleSignal(2);
+            $exitCodes[] = $command->handleSignal(2, 3);
+            $exitCodes[] = $command->handleSignal(2, false);
+        });
+
+        $tester->execute(['receivers' => ['dummy-receiver']]);
+
+        $this->assertSame([[2], false, 130, 3, false], $exitCodes);
     }
 
     #[RequiresPhpExtension('pcntl')]

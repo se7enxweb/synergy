@@ -239,6 +239,34 @@ class RouteTest extends TestCase
         $this->assertNotSame($compiled, $route->compile(), '->compile() recompiles if the route was modified');
     }
 
+    public function testChangingPathReplacesCompiledVariables()
+    {
+        $route = new Route('/{slug}');
+        $route->compile();
+        $route->setPath('/articles/{id}');
+
+        $this->assertSame(['id'], $route->compile()->getPathVariables());
+    }
+
+    public function testChangingHostReplacesCompiledVariables()
+    {
+        $route = new Route('/');
+        $route->compile();
+        $route->setHost('{tenant}.example.com');
+
+        $this->assertSame(['tenant'], $route->compile()->getHostVariables());
+    }
+
+    public function testAddingDefaultMakesCompiledSegmentOptional()
+    {
+        $route = new Route('/articles/{page}');
+        $this->assertDoesNotMatchRegularExpression($route->compile()->getRegex(), '/articles');
+
+        $route->setDefault('page', 1);
+
+        $this->assertMatchesRegularExpression($route->compile()->getRegex(), '/articles');
+    }
+
     public function testSerialize()
     {
         $route = new Route('/prefix/{foo}', ['foo' => 'default'], ['foo' => '\d+']);
@@ -300,6 +328,9 @@ class RouteTest extends TestCase
     {
         yield [new Route('/foo/{bar?}'), '/foo/{bar}', '', ['bar' => null], []];
         yield [new Route('/foo/{bar?baz}'), '/foo/{bar}', '', ['bar' => 'baz'], []];
+        yield [new Route('/{lang<[a-z]{2}>?en}/{page<\d+>?0}'), '/{lang}/{page}', '', ['lang' => 'en', 'page' => '0'], ['lang' => '[a-z]{2}', 'page' => '\d+']];
+        yield [new Route('/{!lang?en}/{page?}'), '/{!lang}/{page}', '', ['lang' => 'en', 'page' => null], []];
+        yield [new Route('/{lang?en}/{page?1}', ['lang' => 'fr']), '/{lang}/{page}', '', ['lang' => 'fr', 'page' => '1'], []];
         yield [new Route('/foo/{bar?baz<buz>}'), '/foo/{bar}', '', ['bar' => 'baz<buz>'], []];
         yield [new Route('/foo/{!bar?baz<buz>}'), '/foo/{!bar}', '', ['bar' => 'baz<buz>'], []];
         yield [new Route('/foo/{bar?}', ['bar' => 'baz']), '/foo/{bar}', '', ['bar' => 'baz'], []];

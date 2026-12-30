@@ -15,6 +15,7 @@ use Symfony\Component\HttpFoundation\ChainRequestMatcher;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestMatcher\MethodRequestMatcher;
 use Symfony\Component\HttpFoundation\RequestMatcherInterface;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Mailer\Bridge\Mailchimp\RemoteEvent\MailchimpPayloadConverter;
 use Symfony\Component\Mailer\Exception\InvalidArgumentException;
 use Symfony\Component\RemoteEvent\Exception\ParseException;
@@ -29,6 +30,14 @@ final class MailchimpRequestParser extends AbstractRequestParser
     ) {
     }
 
+    /**
+     * Mailchimp sends the events again when the status code is not 200.
+     */
+    public function createSuccessfulResponse(?Request $request = null): Response
+    {
+        return new Response();
+    }
+
     protected function getRequestMatcher(): RequestMatcherInterface
     {
         return new ChainRequestMatcher([
@@ -36,7 +45,7 @@ final class MailchimpRequestParser extends AbstractRequestParser
         ]);
     }
 
-    protected function doParse(Request $request, #[\SensitiveParameter] string $secret): RemoteEvent|array|null
+    protected function doParse(Request $request, #[\SensitiveParameter] string $secret): RemoteEvent|array
     {
         if (!$secret) {
             throw new InvalidArgumentException('A non-empty secret is required.');
@@ -51,18 +60,41 @@ final class MailchimpRequestParser extends AbstractRequestParser
 
         // Mailchimp sends an empty array to verify the webhook URL is reachable.
         if ([] === $events = json_decode($content['mandrill_events'], true)) {
-            return null;
+            throw new RejectWebhookException(200);
         }
 
-        if (!isset($events[0]['event']) || !isset($events[0]['msg'])) {
+        if (!\is_array($events)) {
             throw new RejectWebhookException(400, 'Payload malformed.');
         }
 
-        try {
-            return array_map($this->converter->convert(...), $events);
-        } catch (ParseException $e) {
-            throw new RejectWebhookException(406, $e->getMessage(), $e);
+        $remoteEvents = [];
+        $exception = null;
+        $ignored = false;
+        foreach ($events as $event) {
+            if (!isset($event['event'], $event['msg']['_id'])) {
+                // Sync events have a "type" but no "event", and "msg" can be empty for an old open or click.
+                $ignored = $ignored || isset($event['event']) || isset($event['type']);
+
+                continue;
+            }
+
+            try {
+                $remoteEvents[] = $this->converter->convert($event);
+            } catch (ParseException $e) {
+                $exception ??= $e;
+            }
         }
+
+        if ($remoteEvents) {
+            return $remoteEvents;
+        }
+
+        if ($exception) {
+            throw new RejectWebhookException(406, $exception->getMessage(), $exception);
+        }
+
+        // Mailchimp doesn't send the next batches until this one is answered with a 200.
+        throw $ignored ? new RejectWebhookException(200) : new RejectWebhookException(400, 'Payload malformed.');
     }
 
     /**

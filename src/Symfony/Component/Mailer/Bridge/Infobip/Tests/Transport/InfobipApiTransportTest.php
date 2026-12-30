@@ -557,6 +557,22 @@ class InfobipApiTransportTest extends TestCase
         $this->assertSame('somexternalMessageId0', $sentMessage->getMessageId());
     }
 
+    public function testRejectedEmailIsNotReportedAsSent()
+    {
+        $this->response = new MockResponse('{"messages":[{"messageId":"123","status":{"groupName":"REJECTED","name":"REJECTED_SENDER"}}]}');
+
+        $this->expectException(HttpTransportException::class);
+        $this->expectExceptionMessage('REJECTED_SENDER');
+        $this->transport->send($this->basicValidEmail());
+    }
+
+    public function testPartialRejectionDoesNotTriggerFailover()
+    {
+        $this->response = new MockResponse('{"messages":[{"messageId":"123","status":{"groupName":"REJECTED"}},{"messageId":"456","status":{"groupName":"PENDING"}}]}');
+
+        $this->assertNotNull($this->transport->send($this->basicValidEmail()));
+    }
+
     public function testInfobipResponseShouldNotBeEmpty()
     {
         $this->response = new MockResponse();
@@ -638,5 +654,14 @@ class InfobipApiTransportTest extends TestCase
             ->from('foo@example.com')
             ->to('bar@example.com')
             ->text('foobar');
+    }
+
+    public function testBodiesEqualToZero()
+    {
+        $this->transport->send($this->basicValidEmail()->text('0')->html('0'));
+
+        $body = $this->response->getRequestOptions()['body'];
+        $this->assertMatchesRegularExpression('/name="text"\r\n\r\n0\r\n/', $body);
+        $this->assertMatchesRegularExpression('/name="HTML"\r\n\r\n0\r\n/', $body);
     }
 }

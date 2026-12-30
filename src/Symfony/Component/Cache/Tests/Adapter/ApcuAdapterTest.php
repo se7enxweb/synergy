@@ -54,6 +54,45 @@ class ApcuAdapterTest extends AdapterTestCase
         $this->assertFalse($item->isHit());
     }
 
+    public function testVersionChangeKeepsSiblingNamespace()
+    {
+        $namespace = str_replace('\\', '.', static::class).'.orders';
+        $sibling = new ApcuAdapter($namespace.'_archive');
+        $this->assertTrue($sibling->save($sibling->getItem('item')->set('saved')));
+
+        new ApcuAdapter($namespace, 0, 'release');
+
+        $this->assertSame('saved', $sibling->getItem('item')->get());
+    }
+
+    public function testVersionRollbackClearsNewerEntries()
+    {
+        $namespace = str_replace('\\', '.', static::class).'.rollback';
+        new ApcuAdapter($namespace, 0, 'v1');
+        $pool = new ApcuAdapter($namespace, 0, 'v2');
+        $this->assertTrue($pool->save($pool->getItem('item')->set('v2 data')));
+
+        $this->assertTrue((new ApcuAdapter($namespace, 0, 'v2'))->hasItem('item'));
+        $this->assertFalse((new ApcuAdapter($namespace, 0, 'v1'))->hasItem('item'));
+    }
+
+    public function testVersionsUsedAtTheSameTimeDoNotShareTheirEntries()
+    {
+        $namespace = str_replace('\\', '.', static::class).'.shared';
+        new ApcuAdapter($namespace, 0, 'v1');
+        new ApcuAdapter($namespace, 0, 'v2');
+
+        foreach (['v1', 'v2'] as $version) {
+            $pool = new ApcuAdapter($namespace, 0, $version);
+            $this->assertFalse($pool->getItem('item')->isHit());
+            $this->assertTrue($pool->save($pool->getItem('item')->set($version)));
+        }
+
+        foreach (['v1', 'v2'] as $version) {
+            $this->assertSame($version, (new ApcuAdapter($namespace, 0, $version))->getItem('item')->get());
+        }
+    }
+
     public function testVersion()
     {
         $namespace = str_replace('\\', '.', static::class);
@@ -131,8 +170,8 @@ class ApcuAdapterTest extends AdapterTestCase
         $marshaller = $this->createMock(MarshallerInterface::class);
         $marshaller->expects($this->once())
             ->method('marshall')
-            ->with([$namespace.':foo' => 'bar'])
-            ->willReturn([$namespace.':foo' => 'bar_serialized']);
+            ->with([$namespace.':p1:foo' => 'bar'])
+            ->willReturn([$namespace.':p1:foo' => 'bar_serialized']);
 
         $marshaller->expects($this->once())
             ->method('unmarshall')

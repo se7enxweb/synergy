@@ -32,6 +32,8 @@ return static function (ContainerConfigurator $container) {
         'facebook-page' => Bridge\FacebookPage\FacebookPageTransportFactory::class,
         'fake-chat' => Bridge\FakeChat\FakeChatTransportFactory::class,
         'firebase' => Bridge\Firebase\FirebaseTransportFactory::class,
+        'github' => Bridge\Github\GithubTransportFactory::class,
+        'gitlab' => Bridge\Gitlab\GitlabTransportFactory::class,
         'google-chat' => Bridge\GoogleChat\GoogleChatTransportFactory::class,
         'instagram' => Bridge\Instagram\InstagramTransportFactory::class,
         'jira' => Bridge\Jira\JiraTransportFactory::class,
@@ -48,6 +50,7 @@ return static function (ContainerConfigurator $container) {
         'slack' => Bridge\Slack\SlackTransportFactory::class,
         'telegram' => Bridge\Telegram\TelegramTransportFactory::class,
         'threads' => Bridge\Threads\ThreadsTransportFactory::class,
+        'trello' => Bridge\Trello\TrelloTransportFactory::class,
         'twitter' => Bridge\Twitter\TwitterTransportFactory::class,
         'whats-app' => Bridge\WhatsApp\WhatsAppTransportFactory::class,
         'zendesk' => Bridge\Zendesk\ZendeskTransportFactory::class,
@@ -72,15 +75,19 @@ return static function (ContainerConfigurator $container) {
         'esendex' => Bridge\Esendex\EsendexTransportFactory::class,
         'expo' => Bridge\Expo\ExpoTransportFactory::class,
         'fake-sms' => Bridge\FakeSms\FakeSmsTransportFactory::class,
+        'faraz-sms' => Bridge\FarazSms\FarazSmsTransportFactory::class,
         'forty-six-elks' => Bridge\FortySixElks\FortySixElksTransportFactory::class,
         'free-mobile' => Bridge\FreeMobile\FreeMobileTransportFactory::class,
         'gateway-api' => Bridge\GatewayApi\GatewayApiTransportFactory::class,
         'go-ip' => Bridge\GoIp\GoIpTransportFactory::class,
+        'go-sms' => Bridge\GoSms\GoSmsTransportFactory::class,
+        'gotify' => Bridge\Gotify\GotifyTransportFactory::class,
         'infobip' => Bridge\Infobip\InfobipTransportFactory::class,
         'iqsms' => Bridge\Iqsms\IqsmsTransportFactory::class,
         'isendpro' => Bridge\Isendpro\IsendproTransportFactory::class,
         'joli-notif' => Bridge\JoliNotif\JoliNotifTransportFactory::class,
         'kaz-info-teh' => Bridge\KazInfoTeh\KazInfoTehTransportFactory::class,
+        'kudosity' => Bridge\Kudosity\KudosityTransportFactory::class,
         'light-sms' => Bridge\LightSms\LightSmsTransportFactory::class,
         'lox24' => Bridge\Lox24\Lox24TransportFactory::class,
         'mailjet' => Bridge\Mailjet\MailjetTransportFactory::class,
@@ -134,6 +141,16 @@ return static function (ContainerConfigurator $container) {
 
     $container->services()
         ->set('notifier.transport_factory.amazon-sns', Bridge\AmazonSns\AmazonSnsTransportFactory::class)
+            ->parent('notifier.transport_factory.abstract')
+            ->tag('texter.transport_factory')
+            ->tag('chatter.transport_factory')
+
+        ->set('notifier.transport_factory.logger', Bridge\Logger\LoggerTransportFactory::class)
+            ->parent('notifier.transport_factory.abstract')
+            ->tag('texter.transport_factory')
+            ->tag('chatter.transport_factory')
+
+        ->set('notifier.transport_factory.mailer', Bridge\Mailer\MailerTransportFactory::class)
             ->parent('notifier.transport_factory.abstract')
             ->tag('texter.transport_factory')
             ->tag('chatter.transport_factory')

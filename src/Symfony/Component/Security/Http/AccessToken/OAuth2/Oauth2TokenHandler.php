@@ -214,7 +214,7 @@ final class Oauth2TokenHandler implements AccessTokenHandlerInterface, ResetInte
      * The OAuth2User built from the response is a fallback: the user provider of the firewall, when
      * there is one, loads the user instead.
      */
-    public function getUserBadgeFrom(string $accessToken): UserBadge
+    public function getUserBadgeFrom(#[\SensitiveParameter] string $accessToken): UserBadge
     {
         if ((null !== $this->signatureKeyset || null !== $this->metadata) && (!class_exists(JWSVerifier::class) || !class_exists(Checker\HeaderCheckerManager::class))) {
             throw new \LogicException('You cannot verify signed introspection responses since "web-token/jwt-library" is not installed. Try running "composer require web-token/jwt-library".');
@@ -255,7 +255,7 @@ final class Oauth2TokenHandler implements AccessTokenHandlerInterface, ResetInte
      *
      * @return array{claims: array<string, mixed>, signed: bool} The members of the introspection response, and whether they were read from a signed one
      */
-    private function introspect(string $accessToken): array
+    private function introspect(#[\SensitiveParameter] string $accessToken): array
     {
         if (null === $this->cache) {
             return $this->requestIntrospection($accessToken);
@@ -292,7 +292,7 @@ final class Oauth2TokenHandler implements AccessTokenHandlerInterface, ResetInte
      *
      * @return array{claims: array<string, mixed>, signed: bool}
      */
-    private function requestIntrospection(string $accessToken): array
+    private function requestIntrospection(#[\SensitiveParameter] string $accessToken): array
     {
         if (!$this->verifiesSignedResponses()) {
             $accept = 'application/json';

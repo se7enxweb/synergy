@@ -11,6 +11,7 @@
 
 namespace Symfony\Component\Serializer\NameConverter;
 
+use Symfony\Component\Serializer\Exception\RuntimeException;
 use Symfony\Component\Serializer\Exception\UnexpectedPropertyException;
 
 /**
@@ -32,6 +33,11 @@ class CamelCaseToSnakeCaseNameConverter implements NameConverterInterface
     private array $normalizeCache = [];
 
     /**
+     * @var array<string, string>
+     */
+    private array $denormalizeCache = [];
+
+    /**
      * @param string[]|null $attributes     The list of attributes to rename or null for all attributes
      * @param bool          $lowerCamelCase Use lowerCamelCase style
      */
@@ -51,14 +57,21 @@ class CamelCaseToSnakeCaseNameConverter implements NameConverterInterface
             return $this->normalizeCache[$propertyName];
         }
 
+        $snakeCasedName = null === $this->attributes || \in_array($propertyName, $this->attributes, true)
+            ? strtolower(preg_replace('/[A-Z]/', '_\\0', lcfirst($propertyName)))
+            : $propertyName;
+
+        // Avoid retaining arbitrarily long keys from the input: denormalizing also calls this method with the keys of the input.
+        if (256 < \strlen($propertyName)) {
+            return $snakeCasedName;
+        }
+
         if (1000 < \count($this->normalizeCache)) {
-            // stop memory leak if there are many keys: denormalizing also calls this method with the keys of the input
+            // stop memory leak if there are many keys
             $this->normalizeCache = \array_slice($this->normalizeCache, 500, null, true);
         }
 
-        return $this->normalizeCache[$propertyName] = null === $this->attributes || \in_array($propertyName, $this->attributes, true)
-            ? strtolower(preg_replace('/[A-Z]/', '_\\0', lcfirst($propertyName)))
-            : $propertyName;
+        return $this->normalizeCache[$propertyName] = $snakeCasedName;
     }
 
     /**
@@ -71,21 +84,38 @@ class CamelCaseToSnakeCaseNameConverter implements NameConverterInterface
             throw new UnexpectedPropertyException($propertyName);
         }
 
+        if (isset($this->denormalizeCache[$propertyName])) {
+            return $this->denormalizeCache[$propertyName];
+        }
+
         if (!str_contains($propertyName, '_') && !str_contains($propertyName, '.')) {
             $camelCasedName = $this->lowerCamelCase ? lcfirst($propertyName) : ucfirst($propertyName);
         } else {
             // (*SKIP) resumes after a run of separators that nothing follows, instead of scanning it again from each separator
             $camelCasedName = preg_replace_callback('/(^|_|\.)++(*SKIP)(.)/', static fn ($match) => ('.' === $match[1] ? '_' : '').strtoupper($match[2]), $propertyName);
 
+            if (null === $camelCasedName) {
+                throw new RuntimeException(preg_last_error_msg());
+            }
+
             if ($this->lowerCamelCase) {
                 $camelCasedName = lcfirst($camelCasedName);
             }
         }
 
-        if (null === $this->attributes || \in_array($camelCasedName, $this->attributes, true)) {
+        if (null !== $this->attributes && !\in_array($camelCasedName, $this->attributes, true)) {
+            $camelCasedName = $propertyName;
+        }
+
+        // Avoid retaining arbitrarily long keys from the input.
+        if (256 < \strlen($propertyName)) {
             return $camelCasedName;
         }
 
-        return $propertyName;
+        if (1000 < \count($this->denormalizeCache)) {
+            $this->denormalizeCache = \array_slice($this->denormalizeCache, 500, null, true);
+        }
+
+        return $this->denormalizeCache[$propertyName] = $camelCasedName;
     }
 }

@@ -868,6 +868,15 @@ class DumperTest extends TestCase
         $this->assertSame($data, $this->parser->parse($yml));
     }
 
+    public function testLiteralBlockWithLeadingAndInternalEmptyLines()
+    {
+        $data = ['script' => "\n\n  first\n\n0\n"];
+        $yaml = $this->dumper->dump($data, 2, 0, Yaml::DUMP_MULTI_LINE_LITERAL_BLOCK);
+
+        $this->assertSame("script: |4\n\n\n      first\n\n    0\n", $yaml);
+        $this->assertSame($data, $this->parser->parse($yaml));
+    }
+
     public function testDumpMultiLineStringAsScalarBlockWhenFirstLineHasOnlySpaces()
     {
         $data = [
@@ -1121,6 +1130,28 @@ class DumperTest extends TestCase
         $this->assertSame('{ foo: ~ }', $this->dumper->dump(['foo' => null], 0, 0, Yaml::DUMP_NULL_AS_TILDE));
     }
 
+    public function testForceQuotesOnValuesPreservesBlockMappingKeys()
+    {
+        $data = [
+            'title' => 'demo',
+            'tagged' => new TaggedValue('foo', 'bar'),
+            'notes' => "one\ntwo",
+            'foo: bar' => 'baz',
+        ];
+
+        $expected = <<<'YAML'
+            title: "demo"
+            tagged: !foo "bar"
+            notes: |-
+                one
+                two
+            'foo: bar': "baz"
+
+            YAML;
+
+        $this->assertSame($expected, $this->dumper->dump($data, 2, 0, Yaml::DUMP_FORCE_DOUBLE_QUOTES_ON_VALUES | Yaml::DUMP_MULTI_LINE_LITERAL_BLOCK));
+    }
+
     #[DataProvider('getForceQuotesOnValuesData')]
     public function testCanForceQuotesOnValues(array $input, string $expected)
     {
@@ -1208,6 +1239,27 @@ class DumperTest extends TestCase
 
     public static function getNumericKeyData()
     {
+        yield 'Sparse integer keys' => [
+            [0 => 'foo', 2 => 'bar'],
+            false,
+            Yaml::DUMP_NUMERIC_KEY_AS_STRING,
+            "'0': foo\n'2': bar\n",
+        ];
+
+        yield 'Negative integer key' => [
+            [-1 => 'foo'],
+            true,
+            Yaml::DUMP_NUMERIC_KEY_AS_STRING,
+            "{ '-1': foo }",
+        ];
+
+        yield 'Mixed keys' => [
+            ['name' => 'foo', 0 => 'bar'],
+            true,
+            Yaml::DUMP_NUMERIC_KEY_AS_STRING,
+            "{ name: foo, '0': bar }",
+        ];
+
         yield 'Int key with flag inline' => [
             [200 => 'foo'],
             true,

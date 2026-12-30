@@ -17,10 +17,11 @@ use Symfony\Component\Messenger\Exception\MessageDecodingFailedException;
 use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Component\Messenger\Transport\Receiver\KeepaliveReceiverInterface;
 use Symfony\Component\Messenger\Transport\Receiver\ListableReceiverInterface;
-use Symfony\Component\Messenger\Transport\Receiver\MessageCountAwareInterface;
+use Symfony\Component\Messenger\Transport\Receiver\QueueStatsAwareInterface;
+use Symfony\Component\Messenger\Transport\Receiver\ReleasableReceiverInterface;
 use Symfony\Component\Messenger\Transport\Serialization\SerializerInterface;
 
-final class AmpSqlReceiver implements ListableReceiverInterface, MessageCountAwareInterface, KeepaliveReceiverInterface
+final class AmpSqlReceiver implements ListableReceiverInterface, QueueStatsAwareInterface, KeepaliveReceiverInterface, ReleasableReceiverInterface
 {
     public function __construct(
         private Connection $connection,
@@ -50,6 +51,16 @@ final class AmpSqlReceiver implements ListableReceiverInterface, MessageCountAwa
     public function keepalive(Envelope $envelope, ?int $seconds = null): void
     {
         $this->connection->keepalive($this->findReceivedStampId($envelope), $seconds);
+    }
+
+    public function release(Envelope $envelope): void
+    {
+        $this->connection->release($this->findReceivedStampId($envelope));
+    }
+
+    public function getQueueStats(): array
+    {
+        return $this->connection->getQueueStats();
     }
 
     public function getMessageCount(): int

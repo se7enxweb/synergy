@@ -79,7 +79,7 @@ final class SweegoApiTransport extends AbstractApiTransport
      */
     private function formatAddresses(array $addresses): array
     {
-        return array_map(fn (Address $address) => $this->formatAddress($address), $addresses);
+        return \array_map(fn (Address $address) => $this->formatAddress($address), $addresses);
     }
 
     private function getPayload(Email $email, Envelope $envelope): array
@@ -106,11 +106,11 @@ final class SweegoApiTransport extends AbstractApiTransport
             $payload['reply-to'] = $this->formatAddress($replyTo[0]);
         }
 
-        if ($email->getTextBody()) {
+        if ('' !== ($email->getTextBody() ?? '')) {
             $payload['message-txt'] = $email->getTextBody();
         }
 
-        if ($email->getHtmlBody()) {
+        if ('' !== ($email->getHtmlBody() ?? '')) {
             $payload['message-html'] = $email->getHtmlBody();
         }
 
@@ -172,7 +172,7 @@ final class SweegoApiTransport extends AbstractApiTransport
     {
         $formattedAddress = ['email' => $address->getEncodedAddress()];
 
-        if ($address->getName()) {
+        if ('' !== $address->getName()) {
             $formattedAddress['name'] = $address->getName();
         }
 

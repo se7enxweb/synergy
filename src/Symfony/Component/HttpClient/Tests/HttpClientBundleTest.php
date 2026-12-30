@@ -14,6 +14,8 @@ namespace Symfony\Component\HttpClient\Tests;
 require_once __DIR__.'/Fixtures/gc-function-mock.php';
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -161,6 +163,14 @@ class HttpClientBundleTest extends TestCase
         $this->assertTrue($container->hasDefinition('data_collector.http_client'));
     }
 
+    public function testTheTagAwareCacheIsReset()
+    {
+        $container = $this->createContainer();
+        new HttpClientBundle()->getContainerExtension()->load([[]], $container);
+
+        $this->assertSame([['method' => 'reset', 'on_shutdown' => 'flag']], $container->getDefinition('cache.http_client')->getTag('kernel.reset'));
+    }
+
     private function createContainer(): ContainerBuilder
     {
         return new ContainerBuilder(new ParameterBag(['kernel.debug' => false]));
@@ -203,6 +213,17 @@ class HttpClientBundleTest extends TestCase
         $this->assertSame('bar', $arguments[3]['headers']['X-Foo'] ?? null);
 
         $this->assertSame([['X-Custom-Secret', 'sig'], ['code']], $container->getDefinition('http_client.recorder.redactor')->getArguments());
+    }
+
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
+    #[TestWith(['Authorization'])]
+    #[TestWith(['cookie'])]
+    public function testCredentialHeadersInDefaultOptionsAreDeprecated(string $header)
+    {
+        $this->expectUserDeprecationMessage(\sprintf('Since symfony/http-client 8.3: Setting the "%s" header in "framework.http_client.default_options" is deprecated, as it is sent to every host. Define a scoped client with a "base_uri" or a "scope" option instead.', $header));
+
+        $this->loadExtension(['default_options' => ['headers' => [$header => 'foo', 'X-Foo' => 'bar']]]);
     }
 
     public function testTheRecorderRedactorCanBeReplaced()
@@ -276,6 +297,23 @@ class HttpClientBundleTest extends TestCase
         yield 'enabled' => [['enabled' => true], true];
         yield 'false' => [false, false];
         yield 'disabled' => [['enabled' => false, 'redact' => ['pin']], false];
+    }
+
+    public function testRetryBudgetIsIndependentOfRequestThrottling()
+    {
+        $container = $this->loadExtension([
+            'default_options' => [
+                'rate_limiter' => 'requests',
+                'retry_failed' => ['rate_limiter' => 'retries'],
+            ],
+            'scoped_clients' => ['scoped_client' => ['base_uri' => 'https://example.com/']],
+        ]);
+
+        foreach (['http_client', 'scoped_client'] as $name) {
+            $budget = $container->getDefinition($name.'.retryable')->getArgument(4);
+            $this->assertSame('limiter.retries', (string) $container->getDefinition((string) $budget)->getFactory()[0]);
+            $this->assertSame('limiter.requests', (string) $container->getDefinition($name.'.throttling.limiter')->getFactory()[0]);
+        }
     }
 
     private function loadExtension(array $config, array $frameworkConfigs = []): ContainerBuilder

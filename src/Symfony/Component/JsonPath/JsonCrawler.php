@@ -303,8 +303,23 @@ final class JsonCrawler implements JsonCrawlerInterface
     {
         $current = [$data];
 
-        foreach ($tokens as $token) {
+        for ($i = 0, $n = \count($tokens); $i < $n; ++$i) {
+            $token = $tokens[$i];
             $next = [];
+
+            if (TokenType::Recursive === $token->type && TokenType::Name === ($tokens[$i + 1]->type ?? null) && '*' !== $tokens[$i + 1]->value) {
+                // Select the member during descent instead of materializing every container.
+                $name = $tokens[++$i]->value;
+                // Charge one visit per container plus the name selector's cost, even on a miss.
+                $cost = 1 + intdiv(\strlen($name), self::QUERY_BYTES_PER_NODE);
+                foreach ($current as $value) {
+                    $this->evaluateRecursive($value, $next, $name, $cost);
+                }
+
+                $current = $next;
+
+                continue;
+            }
 
             foreach ($current as $value) {
                 array_push($next, ...$this->evaluateToken($token, $value));
@@ -937,18 +952,26 @@ final class JsonCrawler implements JsonCrawlerInterface
         };
     }
 
-    private function evaluateRecursive(mixed $value, array &$result = []): array
+    private function evaluateRecursive(mixed $value, array &$result = [], ?string $name = null, int $cost = 0): array
     {
         if (!$this->isArrayOrObject($value)) {
             return $result;
         }
 
-        $result[] = $value;
-        $this->chargeNodeBudget(\count((array) $value));
+        $this->chargeNodeBudget(\count((array) $value) + $cost);
+        if (null === $name) {
+            $result[] = $value;
+        } elseif ($value instanceof \stdClass && property_exists($value, $name)) {
+            $result[] = $value->$name;
+            $this->chargeNodeBudget(1);
+        } elseif (\is_array($value) && \array_key_exists($name, $value)) {
+            $result[] = $value[$name];
+            $this->chargeNodeBudget(1);
+        }
 
         foreach ($value as $item) {
-            if ($this->isArrayOrObject($item)) {
-                $this->evaluateRecursive($item, $result);
+            if (\is_array($item) || $item instanceof \stdClass) {
+                $this->evaluateRecursive($item, $result, $name, $cost);
             }
         }
 
@@ -1062,10 +1085,11 @@ final class JsonCrawler implements JsonCrawlerInterface
 
     /**
      * A singular query is made of a leading "@" or "$" followed by name and index selectors only.
+     * As the operand of a comparison, it cannot have blank space inside its brackets.
      *
      * @see https://www.rfc-editor.org/rfc/rfc9535.html#name-comparisons
      */
-    private function isSingularQuery(string $expr): bool
+    private function isSingularQuery(string $expr, bool $isOperand = false): bool
     {
         $expr = trim($expr);
         $length = \strlen($expr);
@@ -1126,12 +1150,13 @@ final class JsonCrawler implements JsonCrawlerInterface
                 return false;
             }
 
-            $selector = trim(substr($expr, $start, $i - $start));
+            $selector = substr($expr, $start, $i - $start);
+            $isOperand || $selector = trim($selector);
             ++$i;
 
-            if (!preg_match('/^-?+\d++$/', $selector)
-                && !preg_match('/^\'(?:[^\'\\\\]|\\\\.)*+\'$/s', $selector)
-                && !preg_match('/^"(?:[^"\\\\]|\\\\.)*+"$/s', $selector)
+            if (!preg_match('/^-?+\d++$/D', $selector)
+                && !preg_match('/^\'(?:[^\'\\\\]|\\\\.)*+\'$/sD', $selector)
+                && !preg_match('/^"(?:[^"\\\\]|\\\\.)*+"$/sD', $selector)
             ) {
                 return false;
             }
@@ -1245,7 +1270,7 @@ final class JsonCrawler implements JsonCrawlerInterface
                 }
 
                 foreach ([$left, $right] as $operand) {
-                    if ((str_starts_with($operand, '@') || str_starts_with($operand, '$')) && !$this->isSingularQuery($operand)) {
+                    if ((str_starts_with($operand, '@') || str_starts_with($operand, '$')) && !$this->isSingularQuery($operand, true)) {
                         throw new JsonCrawlerException($operand, 'non-singular query is not comparable');
                     }
 
@@ -1456,6 +1481,9 @@ final class JsonCrawler implements JsonCrawlerInterface
                 case ']': $inCharClass = false;
                     break;
                 case '.': $inCharClass || $char = '[^\r\n]';
+                    break;
+                case '^':
+                case '$': $inCharClass || $char = '\\'.$char; // I-Regexp has no anchors
                     break;
                 case '/': $char = '\/';
                     break;

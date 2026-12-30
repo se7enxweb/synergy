@@ -12,6 +12,7 @@
 namespace Symfony\Component\Tui\Widget;
 
 use Symfony\Component\Tui\Event\AbstractEvent;
+use Symfony\Component\Tui\Exception\InvalidArgumentException;
 use Symfony\Component\Tui\Exception\RenderException;
 use Symfony\Component\Tui\Render\LineBufferInterface;
 use Symfony\Component\Tui\Render\RenderContext;
@@ -30,6 +31,8 @@ use Symfony\Component\Tui\Tui;
 abstract class AbstractWidget
 {
     private int $renderRevision = 0;
+    private bool $final = false;
+    private bool $transient = false;
     private ?string $id = null;
     private ?string $label = null;
     private ?AbstractWidget $parent = null;
@@ -39,6 +42,9 @@ abstract class AbstractWidget
 
     /** @var string[] */
     private array $styleClasses = [];
+
+    /** @var array<string, true> */
+    private array $states = [];
 
     /** @var array<class-string<AbstractEvent>, list<callable>> */
     private array $listeners = [];
@@ -51,6 +57,70 @@ abstract class AbstractWidget
     private int $renderCacheRevision = -1;
     private int $renderCacheColumns = -1;
     private int $renderCacheRows = -1;
+
+    /**
+     * Commit this widget and all rendered rows above it to terminal scrollback.
+     *
+     * Takes effect only when the application constructs Tui with committedRegions: true.
+     * Virtual terminals always use the legacy renderer.
+     *
+     * Rows above a finalized widget must not change afterwards: an application that changes or removes
+     * them must request a full render with Tui::requestRender(true) before rendering again, which replays
+     * the frame once.
+     *
+     * Flags are honored on widgets placed by ContainerWidget layout. Descendants
+     * rendered through WidgetContext::renderWidget() or renderWidgetAt() by a composite are ignored;
+     * flag the composite itself. Any overridden postRender() suppresses descendant
+     * region flags; flags on the post-processed widget itself still work.
+     *
+     * @return $this
+     */
+    final public function finalize(bool $final = true): static
+    {
+        if ($this->final !== $final) {
+            $this->final = $final;
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    final public function isFinal(): bool
+    {
+        return $this->final;
+    }
+
+    /**
+     * Let these live rows cover committed rows instead of pushing them into scrollback.
+     *
+     * Takes effect only when the application constructs Tui with committedRegions: true.
+     * Virtual terminals always use the legacy renderer.
+     *
+     * Only removable layout rows count as transient; committed rows keep their child's outer gap lasting.
+     * Horizontal containers and vertically expanded children contribute lasting rows unless that
+     * container or child itself is transient. Direct children of the expanded root are not suppressed.
+     *
+     * Flags are honored on widgets placed by ContainerWidget layout. Descendants
+     * rendered through WidgetContext::renderWidget() or renderWidgetAt() by a composite are ignored;
+     * flag the composite itself. Any overridden postRender() suppresses descendant
+     * region flags; flags on the post-processed widget itself still work.
+     *
+     * @return $this
+     */
+    final public function transient(bool $transient = true): static
+    {
+        if ($this->transient !== $transient) {
+            $this->transient = $transient;
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    final public function isTransient(): bool
+    {
+        return $this->transient;
+    }
 
     /**
      * @return $this
@@ -171,6 +241,51 @@ abstract class AbstractWidget
     }
 
     /**
+     * Set or remove a custom state, matched by state selectors.
+     *
+     * A widget with the "error" state matches ":state(error)", ".field:state(error)"
+     * and InputWidget::class.":state(error)". When several states match, the rules
+     * of the last one set win.
+     *
+     * @param string $state A letter followed by letters, digits, "-" or "_"
+     *
+     * @return $this
+     *
+     * @throws InvalidArgumentException When the state is not valid
+     */
+    final public function setState(string $state, bool $active = true): static
+    {
+        if (!preg_match('/^[a-z][a-z0-9_-]*$/iD', $state)) {
+            throw new InvalidArgumentException(\sprintf('The state "%s" is not valid: it must be a letter followed by letters, digits, "-" or "_".', $state));
+        }
+
+        if ($active === isset($this->states[$state])) {
+            return $this;
+        }
+
+        if ($active) {
+            $this->states[$state] = true;
+        } else {
+            unset($this->states[$state]);
+        }
+
+        $this->invalidate();
+
+        return $this;
+    }
+
+    /**
+     * Check if the widget has a custom state.
+     */
+    final public function hasState(string $state): bool
+    {
+        return isset($this->states[$state]);
+    }
+
+    /**
+     * Get the active states as written in selectors: the built-in ones, then
+     * the custom ones, e.g. ["focus", "state(error)"].
+     *
      * @return string[]
      */
     final public function getStateFlags(): array
@@ -183,6 +298,10 @@ abstract class AbstractWidget
 
         if ($this instanceof FocusableInterface && $this->isFocused()) {
             $flags[] = 'focus';
+        }
+
+        foreach ($this->states as $state => $_) {
+            $flags[] = 'state('.$state.')';
         }
 
         return $flags;
@@ -210,6 +329,11 @@ abstract class AbstractWidget
     {
         $this->parent = $parent;
         $this->context = $context;
+
+        if ($this instanceof ParentInterface) {
+            // detach() unlinked the descendants from their parents, so their changes since then did not invalidate this widget
+            ++$this->renderRevision;
+        }
 
         if ($this instanceof FocusableInterface) {
             $context->getFocusManager()->add($this);

@@ -15,13 +15,14 @@ use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Transport\CloseableTransportInterface;
 use Symfony\Component\Messenger\Transport\Receiver\KeepaliveReceiverInterface;
 use Symfony\Component\Messenger\Transport\Receiver\ListableReceiverInterface;
-use Symfony\Component\Messenger\Transport\Receiver\MessageCountAwareInterface;
+use Symfony\Component\Messenger\Transport\Receiver\QueueStatsAwareInterface;
+use Symfony\Component\Messenger\Transport\Receiver\ReleasableReceiverInterface;
 use Symfony\Component\Messenger\Transport\Sender\BatchSenderInterface;
 use Symfony\Component\Messenger\Transport\Serialization\SerializerInterface;
 use Symfony\Component\Messenger\Transport\SetupableTransportInterface;
 use Symfony\Component\Messenger\Transport\TransportInterface;
 
-final class AmpSqlTransport implements TransportInterface, BatchSenderInterface, KeepaliveReceiverInterface, SetupableTransportInterface, CloseableTransportInterface, MessageCountAwareInterface, ListableReceiverInterface
+final class AmpSqlTransport implements TransportInterface, BatchSenderInterface, KeepaliveReceiverInterface, SetupableTransportInterface, CloseableTransportInterface, QueueStatsAwareInterface, ListableReceiverInterface, ReleasableReceiverInterface
 {
     private AmpSqlReceiver $receiver;
     private AmpSqlSender $sender;
@@ -52,6 +53,11 @@ final class AmpSqlTransport implements TransportInterface, BatchSenderInterface,
         $this->getReceiver()->keepalive($envelope, $seconds);
     }
 
+    public function release(Envelope $envelope): void
+    {
+        $this->getReceiver()->release($envelope);
+    }
+
     public function send(Envelope $envelope): Envelope
     {
         return $this->getSender()->send($envelope);
@@ -65,6 +71,11 @@ final class AmpSqlTransport implements TransportInterface, BatchSenderInterface,
     public function setup(): void
     {
         $this->connection->setup();
+    }
+
+    public function getQueueStats(): array
+    {
+        return $this->getReceiver()->getQueueStats();
     }
 
     public function getMessageCount(): int

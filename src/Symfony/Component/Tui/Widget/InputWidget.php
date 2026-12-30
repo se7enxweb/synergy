@@ -38,6 +38,12 @@ class InputWidget extends AbstractWidget implements FocusableInterface
     private Line $line;
     private string $prompt = '> ';
     private bool $submitted = false;
+    private string $placeholder = '';
+    private bool $readOnly = false;
+    private bool $masked = false;
+    private ?int $maxLength = null;
+    /** @var list<string> */
+    private array $suggestions = [];
 
     public function __construct(
         ?Keybindings $keybindings = null,
@@ -110,6 +116,139 @@ class InputWidget extends AbstractWidget implements FocusableInterface
         return $this;
     }
 
+    public function getPrompt(): string
+    {
+        return $this->prompt;
+    }
+
+    /**
+     * Sets the hint drawn while the value is empty, styled by the "placeholder" element.
+     *
+     * @return $this
+     */
+    public function setPlaceholder(string $placeholder): static
+    {
+        $placeholder = StringUtils::singleLine($placeholder);
+        if ($this->placeholder !== $placeholder) {
+            $this->placeholder = $placeholder;
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    public function getPlaceholder(): string
+    {
+        return $this->placeholder;
+    }
+
+    /**
+     * A read-only input keeps the focus and its cursor, and ignores edits and pastes.
+     *
+     * @return $this
+     */
+    public function setReadOnly(bool $readOnly = true): static
+    {
+        if ($this->readOnly !== $readOnly) {
+            $this->readOnly = $readOnly;
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    public function isReadOnly(): bool
+    {
+        return $this->readOnly;
+    }
+
+    /**
+     * Limits the number of characters (grapheme clusters) that typing and pasting can bring the value to.
+     *
+     * A value given to setValue() is not limited.
+     *
+     * @param int|null $maxLength null for no limit
+     *
+     * @return $this
+     */
+    public function setMaxLength(?int $maxLength): static
+    {
+        $maxLength = null !== $maxLength ? max(0, $maxLength) : null;
+        if ($this->maxLength !== $maxLength) {
+            $this->maxLength = $maxLength;
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    public function getMaxLength(): ?int
+    {
+        return $this->maxLength;
+    }
+
+    /**
+     * A masked input draws a bullet for each character of its value, like a password prompt.
+     *
+     * Word movements and deletions go to the start or the end of the value, as stopping at its words would reveal them.
+     * getValue() and the events still give the value itself.
+     *
+     * @return $this
+     */
+    public function setMasked(bool $masked = true): static
+    {
+        if ($this->masked !== $masked) {
+            $this->masked = $masked;
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    public function isMasked(): bool
+    {
+        return $this->masked;
+    }
+
+    /**
+     * Sets the values to suggest while the user types.
+     *
+     * The rest of the first suggestion that starts with the value, ignoring case, is drawn after the cursor, styled by
+     * the "suggestion" element. Tab, or Right at the end of the value, replaces the value with that suggestion.
+     *
+     * Suggestions longer than the maximum length are skipped; a masked or read-only input suggests nothing.
+     *
+     * @param list<string> $suggestions
+     *
+     * @return $this
+     */
+    public function setSuggestions(array $suggestions): static
+    {
+        $suggestions = array_map(StringUtils::singleLine(...), array_values($suggestions));
+        if ($this->suggestions !== $suggestions) {
+            $this->suggestions = $suggestions;
+            $this->invalidate();
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getSuggestions(): array
+    {
+        return $this->suggestions;
+    }
+
+    /**
+     * Returns what the current suggestion adds to the value, or null when there is none.
+     */
+    public function getCompletion(): ?string
+    {
+        return null !== ($suggestion = $this->findSuggestion()) ? mb_substr($suggestion, mb_strlen($this->line->getText())) : null;
+    }
+
     /**
      * @return $this
      */
@@ -149,7 +288,7 @@ class InputWidget extends AbstractWidget implements FocusableInterface
 
         try {
             // Handle bracketed paste mode
-            if (null !== $pastedText = $this->processBracketedPaste($data)) {
+            if (null !== ($pastedText = $this->processBracketedPaste($data)) && !$this->readOnly) {
                 $this->handlePaste($pastedText);
             }
 
@@ -179,7 +318,7 @@ class InputWidget extends AbstractWidget implements FocusableInterface
 
             // Deletion (line-level, then word-level, then char-level)
             if ($kb->matches($data, 'delete_to_line_start')) {
-                if ('' !== $this->line->deleteToStart()) {
+                if (!$this->readOnly && '' !== $this->line->deleteToStart()) {
                     $this->notifyChange();
                 }
 
@@ -187,7 +326,7 @@ class InputWidget extends AbstractWidget implements FocusableInterface
             }
 
             if ($kb->matches($data, 'delete_to_line_end')) {
-                if ('' !== $this->line->deleteToEnd()) {
+                if (!$this->readOnly && '' !== $this->line->deleteToEnd()) {
                     $this->notifyChange();
                 }
 
@@ -195,7 +334,7 @@ class InputWidget extends AbstractWidget implements FocusableInterface
             }
 
             if ($kb->matches($data, 'delete_word_backward')) {
-                if ('' !== $this->line->deleteWordBackward()) {
+                if (!$this->readOnly && '' !== ($this->masked ? $this->line->deleteToStart() : $this->line->deleteWordBackward())) {
                     $this->notifyChange();
                 }
 
@@ -203,7 +342,7 @@ class InputWidget extends AbstractWidget implements FocusableInterface
             }
 
             if ($kb->matches($data, 'delete_char_backward')) {
-                if ($this->line->deleteCharBackward()) {
+                if (!$this->readOnly && $this->line->deleteCharBackward()) {
                     $this->notifyChange();
                 }
 
@@ -211,9 +350,17 @@ class InputWidget extends AbstractWidget implements FocusableInterface
             }
 
             if ($kb->matches($data, 'delete_char_forward')) {
-                if ($this->line->deleteCharForward()) {
+                if (!$this->readOnly && $this->line->deleteCharForward()) {
                     $this->notifyChange();
                 }
+
+                return;
+            }
+
+            // Suggestion
+            if (($kb->matches($data, 'accept_suggestion') || $kb->matches($data, 'cursor_right')) && $this->line->getCursor() === \strlen($beforeValue) && null !== $suggestion = $this->findSuggestion()) {
+                $this->setValue($suggestion);
+                $this->notifyChange();
 
                 return;
             }
@@ -244,21 +391,21 @@ class InputWidget extends AbstractWidget implements FocusableInterface
             }
 
             if ($kb->matches($data, 'cursor_word_left')) {
-                $this->line->moveWordBackward();
+                $this->masked ? $this->line->moveCursorToStart() : $this->line->moveWordBackward();
 
                 return;
             }
 
             if ($kb->matches($data, 'cursor_word_right')) {
-                $this->line->moveWordForward();
+                $this->masked ? $this->line->moveCursorToEnd() : $this->line->moveWordForward();
 
                 return;
             }
 
             // Regular character input
             $data = $kb->getParser()->decodePrintable($data) ?? $data;
-            if (!StringUtils::hasControlChars($data)) {
-                $data = StringUtils::sanitizeUtf8($data);
+            if (!$this->readOnly && !StringUtils::hasControlChars($data)) {
+                $data = $this->fit(StringUtils::sanitizeUtf8($data));
                 if ('' === $data) {
                     return;
                 }
@@ -289,10 +436,20 @@ class InputWidget extends AbstractWidget implements FocusableInterface
         $value = $this->line->getText();
         $cursor = $this->line->getCursor();
         $cursorStyle = $this->resolveElement('cursor');
-        $marker = $this->focused ? AnsiUtils::cursorMarker($cursorStyle->getCursorShape() ?? CursorShape::Block) : '';
+        $marker = $this->focused ? AnsiUtils::cursorMarker($cursorStyle->getCursorShape() ?? CursorShape::Block, $cursorStyle->getColor()) : '';
+
+        if ('' === $value && '' !== $this->placeholder) {
+            // The cursor is on the first character of the placeholder
+            $placeholder = AnsiUtils::truncateToWidth($this->placeholder, $availableColumns, '');
+
+            return [$prompt.$marker.$this->applyElement('placeholder', $placeholder).str_repeat(' ', $availableColumns - AnsiUtils::visibleWidth($placeholder))];
+        }
+
+        // A suggestion can only be taken with the focus and the cursor at the end
+        $completion = $this->focused && $cursor === \strlen($value) ? $this->getCompletion() : null;
 
         // Each printable ASCII byte occupies exactly one column.
-        if (!preg_match('/[^\x20-\x7E]/', $value)) {
+        if (!$this->masked && null === $completion && !preg_match('/[^\x20-\x7E]/', $value)) {
             $length = \strlen($value);
             $atEnd = $cursor === $length;
             $scrollColumns = $availableColumns - (int) $atEnd;
@@ -322,6 +479,12 @@ class InputWidget extends AbstractWidget implements FocusableInterface
                 break;
             }
             $bytePos += \strlen($g);
+        }
+
+        if ($this->masked) {
+            $graphemes = array_fill(0, \count($graphemes), '•');
+            $value = implode('', $graphemes);
+            $bytePos = $cursorGraphemeIndex * \strlen('•');
         }
 
         $totalWidth = AnsiUtils::visibleWidth($value);
@@ -359,7 +522,12 @@ class InputWidget extends AbstractWidget implements FocusableInterface
         $atCursor = $visibleGraphemes[$cursorVisibleIndex] ?? ' ';
         $afterCursor = implode('', \array_slice($visibleGraphemes, $cursorVisibleIndex + 1));
 
-        $textWithCursor = $beforeCursor.$marker.$atCursor.$afterCursor;
+        if (null !== $completion) {
+            $completion = AnsiUtils::truncateToWidth($completion, $availableColumns - AnsiUtils::visibleWidth($beforeCursor), '');
+            $textWithCursor = $beforeCursor.$marker.$this->applyElement('suggestion', $completion);
+        } else {
+            $textWithCursor = $beforeCursor.$marker.$atCursor.$afterCursor;
+        }
 
         // Pad to width
         $visualLength = AnsiUtils::visibleWidth($textWithCursor);
@@ -387,6 +555,7 @@ class InputWidget extends AbstractWidget implements FocusableInterface
             'delete_word_backward' => ['ctrl+w', 'alt+backspace'],
             'delete_to_line_start' => ['ctrl+u'],
             'delete_to_line_end' => ['ctrl+k'],
+            'accept_suggestion' => [Key::TAB],
             'submit' => [Key::ENTER],
             'select_cancel' => [Key::ESCAPE, 'ctrl+c'],
         ];
@@ -472,7 +641,7 @@ class InputWidget extends AbstractWidget implements FocusableInterface
         $cleanText = StringUtils::decodeCtrlLetterKeys(StringUtils::sanitizeUtf8($text));
         // Clean pasted text - remove newlines
         $cleanText = str_replace(["\r\n", "\r", "\n"], '', $cleanText);
-        $cleanText = StringUtils::stripControlBytes($cleanText);
+        $cleanText = $this->fit(StringUtils::stripControlBytes($cleanText));
 
         if ('' === $cleanText) {
             return;
@@ -480,6 +649,53 @@ class InputWidget extends AbstractWidget implements FocusableInterface
 
         $this->line->insert($cleanText);
         $this->notifyChange();
+    }
+
+    /**
+     * Returns the first suggestion that extends the value, ignoring case.
+     */
+    private function findSuggestion(): ?string
+    {
+        $value = $this->line->getText();
+        if (!$this->suggestions || '' === $value || $this->masked || $this->readOnly) {
+            return null;
+        }
+
+        $prefix = mb_convert_case($value, \MB_CASE_FOLD_SIMPLE);
+        $prefixLength = mb_strlen($value);
+        $length = (int) grapheme_strlen($value);
+
+        foreach ($this->suggestions as $suggestion) {
+            if (!str_starts_with(mb_convert_case($suggestion, \MB_CASE_FOLD_SIMPLE), $prefix) || $prefixLength === mb_strlen($suggestion)) {
+                continue;
+            }
+
+            // An accent that combines with the last character makes it another one
+            if (mb_substr($suggestion, $prefixLength) !== grapheme_substr($suggestion, $length)) {
+                continue;
+            }
+
+            if (null === $this->maxLength || grapheme_strlen($suggestion) <= $this->maxLength) {
+                return $suggestion;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Cuts a text to insert at the cursor to what the maximum length leaves room for.
+     */
+    private function fit(string $text): string
+    {
+        if (null === $this->maxLength) {
+            return $text;
+        }
+
+        $value = $this->line->getText();
+        $cursor = $this->line->getCursor();
+
+        return StringUtils::cutToLength($text, substr($value, 0, $cursor), substr($value, $cursor), $this->maxLength);
     }
 
     private function notifyChange(): void

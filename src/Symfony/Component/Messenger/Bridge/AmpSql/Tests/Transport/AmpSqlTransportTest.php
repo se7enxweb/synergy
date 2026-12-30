@@ -17,16 +17,22 @@ use Fabpot\Amp\Sqlite\SqliteConnectionPool;
 use Fabpot\Amp\Sqlite\SqliteConnector;
 use Fabpot\Amp\Sqlite\SqliteTransactionMode;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Messenger\Bridge\AmpSql\Tests\Fixtures\DummyMessage;
 use Symfony\Component\Messenger\Bridge\AmpSql\Transport\AmpSqlTransport;
 use Symfony\Component\Messenger\Bridge\AmpSql\Transport\Backend\SqliteBackend;
 use Symfony\Component\Messenger\Bridge\AmpSql\Transport\Connection;
 use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\EventListener\StopWorkerOnMessageLimitListener;
+use Symfony\Component\Messenger\Exception\TransportException;
+use Symfony\Component\Messenger\MessageBus;
 use Symfony\Component\Messenger\Stamp\DelayStamp;
 use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Component\Messenger\Transport\Serialization\PhpSerializer;
 use Symfony\Component\Messenger\Transport\Serialization\SerializerInterface;
+use Symfony\Component\Messenger\Worker;
 
 use function Amp\async;
 use function Amp\delay;
@@ -117,6 +123,28 @@ final class AmpSqlTransportTest extends TestCase
         }
     }
 
+    public function testQueueStatsExcludeMessagesBeingHandled()
+    {
+        $transport = $this->createTransport();
+
+        try {
+            self::assertSame(['count' => 0, 'delayed' => 0, 'oldest_ready_age' => null], $transport->getQueueStats());
+            $transport->send(new Envelope(new DummyMessage('later'), [new DelayStamp(60_000)]));
+            $transport->send(new Envelope(new DummyMessage('now')));
+
+            $stats = $transport->getQueueStats();
+            self::assertSame(1, $stats['count']);
+            self::assertSame(1, $stats['delayed']);
+            self::assertIsInt($stats['oldest_ready_age']);
+            self::assertGreaterThanOrEqual(0, $stats['oldest_ready_age']);
+
+            self::assertCount(1, iterator_to_array($transport->get()));
+            self::assertSame(['count' => 0, 'delayed' => 1, 'oldest_ready_age' => null], $transport->getQueueStats());
+        } finally {
+            $transport->close();
+        }
+    }
+
     public function testDelayedDelivery()
     {
         $transport = $this->createTransport();
@@ -172,6 +200,47 @@ final class AmpSqlTransportTest extends TestCase
             self::assertSame([], iterator_to_array($transport->get()));
             $transport->ack($received);
         } finally {
+            $transport->close();
+        }
+    }
+
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    public function testKeepaliveFromASignalHandler()
+    {
+        $transport = $this->createTransport(['redeliver_timeout' => 4]);
+        $asyncSignals = pcntl_async_signals(true);
+        $previousHandler = pcntl_signal_get_handler(\SIGUSR1);
+        $errors = [];
+
+        try {
+            $transport->send(new Envelope(new DummyMessage('kept-alive')));
+            $received = iterator_to_array($transport->get())[0];
+            pcntl_signal(\SIGUSR1, static function () use ($transport, $received, &$errors) {
+                try {
+                    $transport->keepalive($received, 4);
+                } catch (TransportException $e) {
+                    $errors[] = $e->getMessage();
+                }
+            });
+
+            delay(2.0);
+            posix_kill(getmypid(), \SIGUSR1);
+            delay(2.5);
+
+            self::assertSame([], $errors);
+            self::assertSame([], iterator_to_array($transport->get()));
+
+            // nothing runs the event loop between these requests
+            posix_kill(getmypid(), \SIGUSR1);
+            posix_kill(getmypid(), \SIGUSR1);
+
+            self::assertSame(['Could not keep the AMPHP SQL message alive: the event loop is blocked.'], $errors);
+            $transport->ack($received);
+            self::assertNull($transport->find($received->last(TransportMessageIdStamp::class)->getId()));
+        } finally {
+            pcntl_signal(\SIGUSR1, $previousHandler);
+            pcntl_async_signals($asyncSignals);
             $transport->close();
         }
     }
@@ -465,6 +534,167 @@ final class AmpSqlTransportTest extends TestCase
             self::assertSame(array_map(strval(...), [...range(101, 150), ...range(4, 100), 3, 2, 1]), array_map(static fn (Envelope $envelope) => self::messageValue($envelope), $messages));
         } finally {
             $transport->close();
+        }
+    }
+
+    public function testReleaseMakesTheMessagesAvailableAgain()
+    {
+        $transport = $this->createTransport();
+        $other = $this->createTransport();
+
+        try {
+            foreach (['first', 'second', 'third'] as $value) {
+                $transport->send(new Envelope(new DummyMessage($value)));
+            }
+            $received = iterator_to_array($transport->get(3));
+
+            $transport->release($received[1]);
+            $transport->release($received[2]);
+
+            self::assertSame(['second', 'third'], array_map(self::messageValue(...), iterator_to_array($other->get(3))));
+        } finally {
+            $transport->close();
+            $other->close();
+        }
+    }
+
+    public function testReleaseAfterAKeepalive()
+    {
+        $transport = $this->createTransport();
+        $other = $this->createTransport();
+
+        try {
+            $transport->send(new Envelope(new DummyMessage('kept-alive')));
+            $received = iterator_to_array($transport->get())[0];
+            delay(0.01);
+            $transport->keepalive($received);
+
+            $transport->release($received);
+
+            self::assertSame(['kept-alive'], array_map(self::messageValue(...), iterator_to_array($other->get())));
+        } finally {
+            $transport->close();
+            $other->close();
+        }
+    }
+
+    public function testLateKeepaliveAndReleasePreserveAnotherConsumersClaim()
+    {
+        $transport = $this->createTransport();
+        $other = $this->createTransport(['redeliver_timeout' => 0]);
+        $third = $this->createTransport();
+
+        try {
+            $transport->send(new Envelope(new DummyMessage('redelivered')));
+            $received = iterator_to_array($transport->get())[0];
+            delay(0.01);
+            $receivedByOther = iterator_to_array($other->get())[0];
+
+            $transport->keepalive($received);
+            $transport->release($received);
+
+            self::assertSame([], iterator_to_array($third->get()));
+
+            $other->keepalive($receivedByOther);
+            $other->release($receivedByOther);
+
+            self::assertSame(['redelivered'], array_map(self::messageValue(...), iterator_to_array($third->get())));
+        } finally {
+            $transport->close();
+            $other->close();
+            $third->close();
+        }
+    }
+
+    public function testReleasingTwiceDoesNotReleaseTheNextDelivery()
+    {
+        $transport = $this->createTransport();
+        $other = $this->createTransport();
+        $third = $this->createTransport();
+
+        try {
+            $transport->send(new Envelope(new DummyMessage('once')));
+            $received = iterator_to_array($transport->get())[0];
+            $transport->release($received);
+            self::assertCount(1, iterator_to_array($other->get()));
+
+            $transport->release($received);
+
+            self::assertSame([], iterator_to_array($third->get()));
+        } finally {
+            $transport->close();
+            $other->close();
+            $third->close();
+        }
+    }
+
+    public function testReleaseIgnoresAMessageTheConnectionDidNotReceive()
+    {
+        $transport = $this->createTransport();
+        $other = $this->createTransport();
+
+        try {
+            $transport->send(new Envelope(new DummyMessage('received by other')));
+            $receivedByOther = iterator_to_array($other->get())[0];
+
+            $transport->release($receivedByOther);
+
+            self::assertSame([], iterator_to_array($transport->get()));
+        } finally {
+            $transport->close();
+            $other->close();
+        }
+    }
+
+    public function testKeepaliveRenewsAMessageTheConnectionDidNotReceive()
+    {
+        $transport = $this->createTransport();
+        $other = $this->createTransport();
+
+        try {
+            $id = $transport->send(new Envelope(new DummyMessage('kept-alive')))->last(TransportMessageIdStamp::class)?->getId();
+            $receivedByOther = iterator_to_array($other->get())[0];
+            $deliveredAt = $this->getDeliveredAt($id);
+            delay(0.01);
+
+            $transport->keepalive($receivedByOther);
+
+            self::assertGreaterThan($deliveredAt, $this->getDeliveredAt($id));
+        } finally {
+            $transport->close();
+            $other->close();
+        }
+    }
+
+    public function testAWorkerStoppingMidBatchLeavesTheRestAvailable()
+    {
+        $transport = $this->createTransport();
+        $other = $this->createTransport();
+
+        try {
+            foreach (['first', 'second', 'third'] as $value) {
+                $transport->send(new Envelope(new DummyMessage($value)));
+            }
+            $dispatcher = new EventDispatcher();
+            $dispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(1));
+
+            (new Worker(['async' => $transport], new MessageBus(), $dispatcher))->run(['sleep' => 0, 'fetch_size' => 3]);
+
+            self::assertSame(['second', 'third'], array_map(self::messageValue(...), iterator_to_array($other->get(3))));
+        } finally {
+            $transport->close();
+            $other->close();
+        }
+    }
+
+    private function getDeliveredAt(int|string|null $id): int|string
+    {
+        $connection = (new SqliteConnector(new ProcessContextFactory(null, [], null, 30)))->connect(new SqliteConfig($this->databasePath));
+
+        try {
+            return $connection->execute('SELECT delivered_at FROM messenger_amp_messages WHERE id = ?', [$id])->fetchRow()['delivered_at'];
+        } finally {
+            $connection->close();
         }
     }
 

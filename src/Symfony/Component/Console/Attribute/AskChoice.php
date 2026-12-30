@@ -11,11 +11,14 @@
 
 namespace Symfony\Component\Console\Attribute;
 
+use Symfony\Component\Console\ArgumentResolver\ValueResolver\DateTimeValueResolver;
+use Symfony\Component\Console\ArgumentResolver\ValueResolver\UidValueResolver;
 use Symfony\Component\Console\Attribute\Reflection\ReflectionMember;
 use Symfony\Component\Console\Exception\LogicException;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Question\ChoiceQuestion;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Symfony\Component\Uid\AbstractUid;
 
 #[\Attribute(\Attribute::TARGET_PARAMETER | \Attribute::TARGET_PROPERTY)]
 class AskChoice implements InteractiveAttributeInterface
@@ -33,6 +36,7 @@ class AskChoice implements InteractiveAttributeInterface
      * @param callable|null                                              $validator    The validator for the answer
      * @param int|null                                                   $maxAttempts  The maximum number of attempts allowed to answer the question.
      *                                                                                 Null means an unlimited number of attempts
+     * @param bool|null                                                  $returnKeys   Whether to return keys instead of values (by default, only if any key is a string)
      */
     public function __construct(
         public string $question,
@@ -42,6 +46,7 @@ class AskChoice implements InteractiveAttributeInterface
         public string $prompt = ' > ',
         ?callable $validator = null,
         public ?int $maxAttempts = null,
+        public ?bool $returnKeys = null,
     ) {
         $this->validator = $validator ? $validator(...) : null;
         $this->choices = \is_callable($choices) ? $choices(...) : $choices;
@@ -71,6 +76,10 @@ class AskChoice implements InteractiveAttributeInterface
             throw new LogicException(\sprintf('The #[AskChoice] attribute for the %s "$%s" of "%s" requires either explicit choices or a BackedEnum type.', $reflection->getMemberName(), $name, $reflection->getSourceName()));
         }
 
+        if (true === $self->returnKeys && !$self->choices) {
+            throw new LogicException(\sprintf('The "returnKeys" option of the #[AskChoice] attribute for the %s "$%s" of "%s" requires explicit choices.', $reflection->getMemberName(), $name, $reflection->getSourceName()));
+        }
+
         $self->closure = function (SymfonyStyle $io, InputInterface $input) use ($self, $reflection, $name, $type, $isBackedEnum) {
             if ($reflection->isProperty() && isset($this->{$reflection->getName()})) {
                 return;
@@ -95,6 +104,10 @@ class AskChoice implements InteractiveAttributeInterface
             $question->setPrompt($self->prompt);
             $question->setMaxAttempts($self->maxAttempts);
 
+            if (null !== $self->returnKeys) {
+                $question->setReturnKeys($self->returnKeys);
+            }
+
             if ($self->validator) {
                 $question->setValidator($self->validator);
             }
@@ -114,6 +127,19 @@ class AskChoice implements InteractiveAttributeInterface
                 } else {
                     $value = $enumClass::from($value);
                 }
+            }
+
+            $resolver = match (true) {
+                !$reflection->isProperty() => null,
+                is_subclass_of($type->getName(), AbstractUid::class) => new UidValueResolver(),
+                is_a($type->getName(), \DateTimeInterface::class, true) => new DateTimeValueResolver(),
+                default => null,
+            };
+
+            if ($resolver) {
+                $copy = clone $input;
+                $copy->setArgument($name, $value);
+                $value = [...$resolver->resolve($reflection->getName(), $copy, $reflection)][0];
             }
 
             if ($reflection->isProperty()) {

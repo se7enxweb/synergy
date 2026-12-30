@@ -12,6 +12,8 @@
 namespace Symfony\Component\HttpClient\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\Exception\InvalidArgumentException;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -138,6 +140,34 @@ class ScopingHttpClientTest extends TestCase
 
         $response = $client->request('GET', 'http://c.example.com/bar');
         $this->assertNotContains('X-Scoped: yes', $response->getRequestOptions()['headers'], 'an unlisted host is out of scope');
+    }
+
+    public function testForBaseUrisAppliesAllOptionsWhicheverUriIsUsed()
+    {
+        $requests = [];
+        $client = new RetryableHttpClient(
+            ScopingHttpClient::forBaseUris(
+                new MockHttpClient(static function (string $method, string $url, array $options) use (&$requests) {
+                    $requests[] = [$url, $options['normalized_headers']['authorization'] ?? null];
+
+                    return new MockResponse('', ['http_code' => 1 === \count($requests) % 2 ? 503 : 200]);
+                }),
+                ['https://a.example.com/v1/', 'https://b.example.com/v1/'],
+                ['query' => ['key' => 'secret'], 'auth_bearer' => 'token'],
+            ),
+            new GenericRetryStrategy(GenericRetryStrategy::DEFAULT_RETRY_STATUS_CODES, 0),
+        );
+        $client = $client->withOptions(['base_uri' => ['https://a.example.com/v1/', 'https://b.example.com/v1/']]);
+
+        $client->request('GET', 'users')->getStatusCode();
+        $client->request('GET', '/v2/users?page=2')->getStatusCode();
+
+        $this->assertSame([
+            ['https://a.example.com/v1/users?key=secret', ['Authorization: Bearer token']],
+            ['https://b.example.com/v1/users?key=secret', ['Authorization: Bearer token']],
+            ['https://a.example.com/v2/users?page=2&key=secret', ['Authorization: Bearer token']],
+            ['https://b.example.com/v2/users?page=2&key=secret', ['Authorization: Bearer token']],
+        ], $requests);
     }
 
     public function testForBaseUrisRejectsAnEmptyList()
@@ -385,6 +415,46 @@ class ScopingHttpClientTest extends TestCase
         $response = $client->withOptions(['base_uri' => 'https://other.example/'])->withOptions(['base_uri' => null])->request('GET', 'foo');
         $this->assertSame('https://safe.example/foo', $response->getInfo('url'));
         $this->assertContains('Authorization: Bearer scope-secret', $response->getRequestOptions()['headers']);
+    }
+
+    public function testWithOptionsCredentialsSentToTheOriginOfTheBaseUri()
+    {
+        $client = ScopingHttpClient::forBaseUri(new MockHttpClient(), 'https://safe.example/api/');
+
+        $this->assertContains('Authorization: Bearer user-token', $client->withOptions(['auth_bearer' => 'user-token'])->request('GET', 'https://safe.example/foo')->getRequestOptions()['headers']);
+        $this->assertContains('Cookie: a=b', $client->withOptions(['headers' => ['Cookie' => 'a=b']])->request('GET', 'foo')->getRequestOptions()['headers']);
+        $this->assertContains('Authorization: Bearer user-token', $client->withOptions(['base_uri' => 'https://other.example/', 'auth_bearer' => 'user-token'])->request('GET', 'https://other.example/foo')->getRequestOptions()['headers']);
+    }
+
+    public function testWithOptionsCredentialsReplacedByTheRequest()
+    {
+        $client = ScopingHttpClient::forBaseUri(new MockHttpClient(), 'https://safe.example/api/')->withOptions(['auth_bearer' => 'user-token']);
+
+        $this->assertContains('Authorization: Bearer request-token', $client->request('GET', 'https://other.example/foo', ['auth_bearer' => 'request-token'])->getRequestOptions()['headers']);
+        $this->assertContains('Authorization: Custom request-token', $client->request('GET', 'https://other.example/foo', ['headers' => ['Authorization' => 'Custom request-token']])->getRequestOptions()['headers']);
+        $this->assertNotContains('Authorization: Bearer user-token', $client->request('GET', 'https://other.example/foo', ['auth_bearer' => null])->getRequestOptions()['headers']);
+    }
+
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
+    public function testWithOptionsCredentialsSentToAnotherOrigin()
+    {
+        $client = ScopingHttpClient::forBaseUri(new MockHttpClient(), 'https://safe.example/api/')->withOptions(['auth_bearer' => 'user-token']);
+
+        $this->expectUserDeprecationMessage('Since symfony/http-client 8.3: Sending credentials from the default options ("auth_bearer") to "https://other.example" is deprecated, as it\'s not the origin of the default "base_uri" option ("https://safe.example"). They won\'t be sent in 9.0: set "base_uri" to the origin they belong to (absolute URLs keep working), pass them as options of the request, or use "Symfony\Component\HttpClient\ScopingHttpClient::forBaseUris()".');
+
+        $this->assertContains('Authorization: Bearer user-token', $client->request('GET', 'https://other.example/foo')->getRequestOptions()['headers']);
+    }
+
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
+    public function testWithOptionsCredentialsSentWithoutBaseUri()
+    {
+        $client = (new ScopingHttpClient(new MockHttpClient(), ['https://safe\.example/' => ['headers' => ['X-Scope' => 'scope']]]))->withOptions(['headers' => ['Cookie' => 'a=b']]);
+
+        $this->expectUserDeprecationMessage('Since symfony/http-client 8.3: Sending credentials from the default options ("Cookie" header) to "https://safe.example" without a default "base_uri" option is deprecated. They won\'t be sent in 9.0: set "base_uri" to the origin they belong to (absolute URLs keep working), pass them as options of the request, or use "Symfony\Component\HttpClient\ScopingHttpClient::forBaseUris()".');
+
+        $this->assertContains('Cookie: a=b', $client->request('GET', 'https://safe.example/foo')->getRequestOptions()['headers']);
     }
 
     public function testWithOptionsQueryTakesPrecedenceOverTheDefaultScope()

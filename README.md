@@ -7,7 +7,9 @@
 Symfony framework forward line by line, with security fixes and support for current PHP versions, so that
 applications built on Symfony keep running on supported, patched code.
 
-This is the **8.3** branch: Synergy 8.3, the Symfony 8.3 API.
+This is the **8.3** branch: Synergy 8.3, the Symfony 8.3 API. Symfony 8.3 is in development and its release is planned
+for May 2027, so Synergy 8.3 has no release yet and its API can still change. Use it to test an application against
+the next version; for production use the [8.2 line](https://github.com/se7enxweb/synergy/tree/8.2).
 
 A drop-in for symfony/symfony
 -----------------------------
@@ -22,8 +24,17 @@ Installation
 ------------
 
 ```bash
-composer require se7enxweb/synergy:"8.3.*"
+composer require se7enxweb/synergy:"8.3.x-dev"
 ```
+
+This installs the current state of the 8.3 branch. Naming the development version in the `composer.json` of the
+project is enough: `minimum-stability` can stay `stable`. `composer.lock` records the exact commit. Once 8.3 is
+released, change the constraint to `"8.3.*"`. What changes for applications is listed in
+[UPGRADE-8.3.md](UPGRADE-8.3.md).
+
+When you update an application that already runs on 8.2 or on an earlier state of 8.3: existing remember-me cookies and
+login links stay valid, except login links with extra parameters, which must be requested again. Update all servers of a
+cluster in one go: a server that is not updated yet does not accept cookies made by an updated one.
 
 If your project requires `symfony/symfony`, replace that line with `se7enxweb/synergy`. Projects that still require
 `se7enxweb/symfony` keep installing and updating: every version published under that name stays available, and
@@ -31,12 +42,12 @@ Synergy replaces it.
 
 Requirements: PHP >=8.4.1; CI tests PHP 8.4, 8.5 and 8.6.
 
-Maintained lines
-----------------
+Lines with regular releases
+---------------------------
 
 | Line | Branch | PHP | Status |
 | ---- | ------ | --- | ------ |
-| Synergy 8.3 | `8.3` | 8.4 to 8.6 | maintained, follows Symfony 8.3 |
+| Synergy 8.3 | `8.3` | 8.4 to 8.6 | in development, follows Symfony 8.3; no release yet, install it as `8.3.x-dev` |
 | Synergy 8.2 | `8.2` | 8.4 to 8.6 | maintained, follows Symfony 8.2 |
 | Synergy 8.1 | `8.1` | 8.4 to 8.6 | maintained, follows Symfony 8.1 |
 | Synergy 8.0 | `8.0` | 8.4 to 8.6 | maintained, follows Symfony 8.0 |
@@ -45,8 +56,8 @@ Maintained lines
 | Synergy 5.4 LTS | `5.4` | 7.2.5 to 8.5 | maintained by 7x, security fixes backported |
 | Synergy 3.4 LTS | `3.4` | 5.5.9 and newer (CI: 8.0 to 8.4) | maintained by 7x, security fixes backported; under Exponential 6 and the Exponential Platform 2.5 |
 
-The other branches of this repository (2.0 to 2.8, 3.0 to 3.3, 4.x, 5.0 to 5.3, 6.0 to 6.3, 7.0 to 7.3) are
-archived: they are kept for history and receive no changes.
+The other branches of this repository (2.0 to 2.8, 3.0 to 3.3, 4.x, 5.0 to 5.3, 6.0 to 6.3, 7.0 to 7.3) hold the
+earlier lines of the framework.
 
 Security
 --------

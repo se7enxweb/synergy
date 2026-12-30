@@ -19,6 +19,7 @@ use Symfony\Component\HttpClient\Response\AsyncContext;
 use Symfony\Component\HttpClient\Response\AsyncResponse;
 use Symfony\Component\HttpClient\Retry\GenericRetryStrategy;
 use Symfony\Component\HttpClient\Retry\RetryStrategyInterface;
+use Symfony\Component\RateLimiter\LimiterInterface;
 use Symfony\Contracts\HttpClient\ChunkInterface;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -37,15 +38,18 @@ class RetryableHttpClient implements HttpClientInterface, ResetInterface
 
     private RetryStrategyInterface $strategy;
     private array $baseUris = [];
+    private array $defaultBody = [];
 
     /**
-     * @param int $maxRetries The maximum number of times to retry
+     * @param int                   $maxRetries  The maximum number of retries per request
+     * @param LimiterInterface|null $retryBudget A shared limiter consumed once per retry, including retries against another base URI
      */
     public function __construct(
         HttpClientInterface $client,
         ?RetryStrategyInterface $strategy = null,
         private int $maxRetries = 3,
         private ?LoggerInterface $logger = null,
+        private ?LimiterInterface $retryBudget = null,
     ) {
         $this->client = $client;
         $this->strategy = $strategy ?? new GenericRetryStrategy();
@@ -62,6 +66,10 @@ class RetryableHttpClient implements HttpClientInterface, ResetInterface
             } else {
                 $clone->baseUris = [];
             }
+        }
+
+        if (\array_key_exists('body', $options)) {
+            $clone->defaultBody = ['body' => $options['body']];
         }
 
         $clone->maxRetries = (int) ($options['max_retries'] ?? $this->maxRetries);
@@ -85,6 +93,7 @@ class RetryableHttpClient implements HttpClientInterface, ResetInterface
             return new AsyncResponse($this->client, $method, $url, $options);
         }
 
+        $options += $this->defaultBody;
         $rewindBody = self::createBodyRewinder($options);
 
         return new AsyncResponse($this->client, $method, $url, $options, function (ChunkInterface $chunk, AsyncContext $context) use ($method, $url, $options, $maxRetries, &$baseUris, $rewindBody) {
@@ -158,7 +167,12 @@ class RetryableHttpClient implements HttpClientInterface, ResetInterface
                 }
             }
 
-            if (!$rewindBody()) {
+            $replayable = $rewindBody();
+            if (!$replayable || false === $this->retryBudget?->consume()->isAccepted()) {
+                $reason = $replayable ? 'budget_exhausted' : 'body_not_replayable';
+                $context->setInfo('retry_skipped_reason', $reason);
+                $this->logger?->info('Skipping retry: {reason}.', ['reason' => $reason]);
+
                 yield from $this->passthru($context, $firstChunk, $content, $chunk);
 
                 return;
@@ -214,7 +228,7 @@ class RetryableHttpClient implements HttpClientInterface, ResetInterface
         $body = $options['body'] ?? '';
         $read = false;
 
-        if ($body instanceof \Generator) {
+        if ($body instanceof \Iterator && self::isOneShotIterator($body)) {
             $options['body'] = static function () use ($body, &$read) {
                 $read = true;
 
@@ -288,5 +302,28 @@ class RetryableHttpClient implements HttpClientInterface, ResetInterface
         }
 
         return $options;
+    }
+
+    private static function isOneShotIterator(\Iterator $body): bool
+    {
+        if ($body instanceof \AppendIterator) {
+            foreach ($body->getArrayIterator() as $part) {
+                if (self::isOneShotIterator($part)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if ($body instanceof \NoRewindIterator || $body instanceof \Generator || $body instanceof \SplHeap || $body instanceof \SplPriorityQueue) {
+            return true;
+        }
+
+        if ($body instanceof \IteratorIterator) {
+            return null !== ($inner = $body->getInnerIterator()) && self::isOneShotIterator($inner);
+        }
+
+        return $body instanceof \SplDoublyLinkedList && ($body->getIteratorMode() & \SplDoublyLinkedList::IT_MODE_DELETE);
     }
 }

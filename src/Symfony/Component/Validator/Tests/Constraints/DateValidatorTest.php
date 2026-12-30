@@ -69,6 +69,9 @@ class DateValidatorTest extends ConstraintValidatorTestCase
             ['2010-01-01'],
             ['1955-12-12'],
             ['2030-05-31'],
+            ['2000-02-29'],
+            ['2024-02-29'],
+            ['2024-04-30'],
         ];
     }
 
@@ -101,11 +104,16 @@ class DateValidatorTest extends ConstraintValidatorTestCase
     {
         return [
             ['foobar', Date::INVALID_FORMAT_ERROR],
+            ['024-02-01', Date::INVALID_FORMAT_ERROR],
+            ['2024-2-01', Date::INVALID_FORMAT_ERROR],
+            ['2024-02-1', Date::INVALID_FORMAT_ERROR],
             ['foobar 2010-13-01', Date::INVALID_FORMAT_ERROR],
             ['2010-13-01 foobar', Date::INVALID_FORMAT_ERROR],
             ['2010-13-01', Date::INVALID_DATE_ERROR],
             ['2010-04-32', Date::INVALID_DATE_ERROR],
             ['2010-02-29', Date::INVALID_DATE_ERROR],
+            ['1900-02-29', Date::INVALID_DATE_ERROR],
+            ['2024-04-31', Date::INVALID_DATE_ERROR],
         ];
     }
 }

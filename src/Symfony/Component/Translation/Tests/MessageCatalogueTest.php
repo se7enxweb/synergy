@@ -94,38 +94,39 @@ class MessageCatalogueTest extends TestCase
 
     public function testGetSet()
     {
-        $catalogue = new MessageCatalogue('en', ['domain1' => ['foo' => 'foo'], 'domain2' => ['bar' => 'bar'], 'domain2+intl-icu' => ['bar' => 'foo']]);
-        $catalogue->set('foo1', 'foo1', 'domain1');
+        $catalogue = new MessageCatalogue('en', ['domain1' => ['foo' => 'original'], 'domain2' => ['bar' => 'regular'], 'domain2+intl-icu' => ['bar' => 'ICU']]);
+        $catalogue->set('foo1', 'added', 'domain1');
 
-        $this->assertEquals('foo', $catalogue->get('foo', 'domain1'));
-        $this->assertEquals('foo1', $catalogue->get('foo1', 'domain1'));
-        $this->assertEquals('foo', $catalogue->get('bar', 'domain2'));
+        $this->assertSame('original', $catalogue->get('foo', 'domain1'));
+        $this->assertSame('added', $catalogue->get('foo1', 'domain1'));
+        $this->assertSame('ICU', $catalogue->get('bar', 'domain2'));
     }
 
     public function testAdd()
     {
-        $catalogue = new MessageCatalogue('en', ['domain1' => ['foo' => 'foo'], 'domain2' => ['bar' => 'bar']]);
-        $catalogue->add(['foo1' => 'foo1'], 'domain1');
+        $catalogue = new MessageCatalogue('en', ['domain1' => ['foo' => 'original'], 'domain2' => ['foo' => 'other']]);
+        $catalogue->add(['foo1' => 'added'], 'domain1');
 
-        $this->assertEquals('foo', $catalogue->get('foo', 'domain1'));
-        $this->assertEquals('foo1', $catalogue->get('foo1', 'domain1'));
+        $this->assertSame('original', $catalogue->get('foo', 'domain1'));
+        $this->assertSame('added', $catalogue->get('foo1', 'domain1'));
 
         $catalogue->add(['foo' => 'bar'], 'domain1');
-        $this->assertEquals('bar', $catalogue->get('foo', 'domain1'));
-        $this->assertEquals('foo1', $catalogue->get('foo1', 'domain1'));
+        $this->assertSame('bar', $catalogue->get('foo', 'domain1'));
+        $this->assertSame('added', $catalogue->get('foo1', 'domain1'));
+        $this->assertSame('other', $catalogue->get('foo', 'domain2'));
 
         $catalogue->add(['foo' => 'bar'], 'domain88');
-        $this->assertEquals('bar', $catalogue->get('foo', 'domain88'));
+        $this->assertSame('bar', $catalogue->get('foo', 'domain88'));
     }
 
     public function testAddIntlIcu()
     {
-        $catalogue = new MessageCatalogue('en', ['domain1+intl-icu' => ['foo' => 'foo']]);
-        $catalogue->add(['foo1' => 'foo1'], 'domain1');
+        $catalogue = new MessageCatalogue('en', ['domain1+intl-icu' => ['foo' => 'original']]);
+        $catalogue->add(['foo1' => 'added'], 'domain1');
         $catalogue->add(['foo' => 'bar'], 'domain1');
 
         $this->assertSame('bar', $catalogue->get('foo', 'domain1'));
-        $this->assertSame('foo1', $catalogue->get('foo1', 'domain1'));
+        $this->assertSame('added', $catalogue->get('foo1', 'domain1'));
     }
 
     public function testReplace()
@@ -144,18 +145,18 @@ class MessageCatalogueTest extends TestCase
         $r1 = $this->createStub(ResourceInterface::class);
         $r1->method('__toString')->willReturn('r1');
 
-        $catalogue = new MessageCatalogue('en', ['domain1' => ['foo' => 'foo']]);
+        $catalogue = new MessageCatalogue('en', ['domain1' => ['foo' => 'existing']]);
         $catalogue->addResource($r);
 
-        $catalogue1 = new MessageCatalogue('en', ['domain1' => ['foo1' => 'foo1'], 'domain2+intl-icu' => ['bar' => 'bar']]);
+        $catalogue1 = new MessageCatalogue('en', ['domain1' => ['foo1' => 'imported'], 'domain2+intl-icu' => ['bar' => 'imported ICU']]);
         $catalogue1->addResource($r1);
 
         $catalogue->addCatalogue($catalogue1);
 
-        $this->assertEquals('foo', $catalogue->get('foo', 'domain1'));
-        $this->assertEquals('foo1', $catalogue->get('foo1', 'domain1'));
-        $this->assertEquals('bar', $catalogue->get('bar', 'domain2'));
-        $this->assertEquals('bar', $catalogue->get('bar', 'domain2+intl-icu'));
+        $this->assertSame('existing', $catalogue->get('foo', 'domain1'));
+        $this->assertSame('imported', $catalogue->get('foo1', 'domain1'));
+        $this->assertSame('imported ICU', $catalogue->get('bar', 'domain2'));
+        $this->assertSame('imported ICU', $catalogue->get('bar', 'domain2+intl-icu'));
 
         $this->assertEquals([$r, $r1], $catalogue->getResources());
     }
@@ -195,20 +196,28 @@ class MessageCatalogueTest extends TestCase
         $r2 = $this->createStub(ResourceInterface::class);
         $r2->method('__toString')->willReturn('r2');
 
-        $catalogue = new MessageCatalogue('fr_FR', ['domain1' => ['foo' => 'foo'], 'domain2' => ['bar' => 'bar']]);
+        $catalogue = new MessageCatalogue('fr_FR', ['shop' => ['price' => 'Prix TTC']]);
         $catalogue->addResource($r);
 
-        $catalogue1 = new MessageCatalogue('fr', ['domain1' => ['foo' => 'bar', 'foo1' => 'foo1']]);
+        $catalogue1 = new MessageCatalogue('fr', ['shop' => ['price' => 'Prix', 'cart' => 'Panier']]);
         $catalogue1->addResource($r1);
 
-        $catalogue2 = new MessageCatalogue('en');
+        $catalogue2 = new MessageCatalogue('en', ['shop+intl-icu' => ['cart' => 'Cart', 'checkout' => 'Proceed to checkout']]);
         $catalogue2->addResource($r2);
 
         $catalogue->addFallbackCatalogue($catalogue1);
         $catalogue1->addFallbackCatalogue($catalogue2);
 
-        $this->assertEquals('foo', $catalogue->get('foo', 'domain1'));
-        $this->assertEquals('foo1', $catalogue->get('foo1', 'domain1'));
+        $this->assertTrue($catalogue->defines('price', 'shop'));
+        $this->assertSame('Prix TTC', $catalogue->get('price', 'shop'));
+        $this->assertSame('Panier', $catalogue->get('cart', 'shop'));
+        $this->assertSame('Proceed to checkout', $catalogue->get('checkout', 'shop'));
+        $this->assertTrue($catalogue->has('checkout', 'shop'));
+        $this->assertFalse($catalogue->defines('checkout', 'shop'));
+        $this->assertTrue($catalogue2->defines('checkout', 'shop'));
+
+        $this->assertFalse($catalogue->has('checkout'));
+        $this->assertSame('checkout', $catalogue->get('checkout'));
 
         $this->assertEquals([$r, $r1, $r2], $catalogue->getResources());
     }
@@ -262,29 +271,63 @@ class MessageCatalogueTest extends TestCase
         $this->assertEquals([$r, $r1], $catalogue->getResources());
     }
 
-    public function testMetadataDelete()
+    public function testDeleteMetadataForOneKey()
     {
         $catalogue = new MessageCatalogue('en');
-        $this->assertEquals([], $catalogue->getMetadata('', ''), 'Metadata is empty');
-        $catalogue->deleteMetadata('key', 'messages');
-        $catalogue->deleteMetadata('', 'messages');
-        $catalogue->deleteMetadata();
+        $catalogue->setMetadata('title', 'keep');
+        $catalogue->setMetadata('body', []);
+        $this->assertSame([], $catalogue->getMetadata('body'));
+
+        $catalogue->deleteMetadata('body');
+
+        $this->assertNull($catalogue->getMetadata('body'));
+        $this->assertSame('keep', $catalogue->getMetadata('title'));
     }
 
-    public function testMetadataSetGetDelete()
+    public function testDeleteMetadataForMissingDomainLeavesOtherDomainsIntact()
     {
         $catalogue = new MessageCatalogue('en');
-        $catalogue->setMetadata('key', 'value');
-        $this->assertEquals('value', $catalogue->getMetadata('key', 'messages'), "Metadata 'key' = 'value'");
+        $catalogue->setMetadata('title', 'keep');
 
-        $catalogue->setMetadata('key2', []);
-        $this->assertEquals([], $catalogue->getMetadata('key2', 'messages'), 'Metadata key2 is array');
+        $catalogue->deleteMetadata('title', 'missing');
 
-        $catalogue->deleteMetadata('key2', 'messages');
-        $this->assertNull($catalogue->getMetadata('key2', 'messages'), 'Metadata key2 should is deleted.');
+        $this->assertNull($catalogue->getMetadata('title', 'missing'));
+        $this->assertSame(['messages' => ['title' => 'keep']], $catalogue->getMetadata('', ''));
+    }
 
-        $catalogue->deleteMetadata('key2', 'domain');
-        $this->assertNull($catalogue->getMetadata('key2', 'domain'), 'Metadata key2 should is deleted.');
+    public function testDeleteMetadataWithEmptyKeyClearsOnlyTheGivenDomain()
+    {
+        $catalogue = new MessageCatalogue('en');
+        $catalogue->setMetadata('title', 'keep');
+        $catalogue->setMetadata('title', 'first', 'admin');
+        $catalogue->setMetadata('body', 'second', 'admin');
+
+        $catalogue->deleteMetadata('', 'admin');
+
+        $this->assertSame(['messages' => ['title' => 'keep']], $catalogue->getMetadata('', ''));
+    }
+
+    public function testDeleteMetadataWithoutArgumentsClearsOnlyTheDefaultDomain()
+    {
+        $catalogue = new MessageCatalogue('en');
+        $catalogue->setMetadata('title', 'remove');
+        $catalogue->setMetadata('title', 'keep', 'admin');
+
+        $catalogue->deleteMetadata();
+
+        $this->assertSame(['admin' => ['title' => 'keep']], $catalogue->getMetadata('', ''));
+    }
+
+    public function testDeleteMetadataWithEmptyDomainClearsAllDomains()
+    {
+        $catalogue = new MessageCatalogue('en');
+        $this->assertSame([], $catalogue->getMetadata('', ''));
+        $catalogue->setMetadata('title', 'first');
+        $catalogue->setMetadata('body', 'second', 'admin');
+
+        $catalogue->deleteMetadata('', '');
+
+        $this->assertSame([], $catalogue->getMetadata('', ''));
     }
 
     public function testCatalogueMetadataWithZeroKey()

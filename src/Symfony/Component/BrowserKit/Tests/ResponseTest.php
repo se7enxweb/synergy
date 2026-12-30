@@ -12,6 +12,7 @@
 namespace Symfony\Component\BrowserKit\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\BrowserKit\Exception\JsonException;
 use Symfony\Component\BrowserKit\Response;
@@ -51,6 +52,23 @@ class ResponseTest extends TestCase
 
         $this->assertNull($response->getHeader('foo'), '->getHeader() returns null if the header is not defined');
         $this->assertEquals([], $response->getHeader('foo', false), '->getHeader() returns an empty array if the header is not defined and first is set to false');
+    }
+
+    #[DataProvider('provideHeaderValues')]
+    public function testHeaderValues(string|array $value, string $first, array $all)
+    {
+        $response = new Response('', 200, ['X-Test' => $value]);
+
+        $this->assertSame($first, $response->getHeader('X-Test'));
+        $this->assertSame($all, $response->getHeader('X-Test', false));
+    }
+
+    public static function provideHeaderValues(): iterable
+    {
+        yield 'empty list' => [[], '', []];
+        yield 'empty string' => ['', '', ['']];
+        yield 'zero' => ['0', '0', ['0']];
+        yield 'empty first value' => [['', 'second'], '', ['', 'second']];
     }
 
     public function testMagicToString()
@@ -109,9 +127,13 @@ class ResponseTest extends TestCase
         yield 'Malformed json' => ['{"foo", "bar", "baz"}'];
     }
 
-    public function testToArrayThrowsErrorOnNonArray()
+    #[TestWith(['"foo"'])]
+    #[TestWith(['null'])]
+    #[TestWith(['false'])]
+    #[TestWith(['0'])]
+    public function testToArrayThrowsErrorOnNonArray(string $json)
     {
-        $response = new Response('"foo"');
+        $response = new Response($json);
 
         $this->expectException(JsonException::class);
         $this->expectExceptionMessage('JSON content was expected to decode to an array');

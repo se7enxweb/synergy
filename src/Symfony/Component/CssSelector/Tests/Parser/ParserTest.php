@@ -26,7 +26,7 @@ class ParserTest extends TestCase
     {
         $parser = new Parser();
 
-        $this->assertEquals($representation, array_map(static fn (SelectorNode $node) => (string) $node->getTree(), $parser->parse($source)));
+        $this->assertEquals($representation, \array_map(static fn (SelectorNode $node) => (string) $node->getTree(), $parser->parse($source)));
     }
 
     #[DataProvider('getParserExceptionTestData')]
@@ -154,10 +154,10 @@ class ParserTest extends TestCase
             ['td.foo,.bar', ['Class[Element[td].foo]', 'Class[Element[*].bar]']],
             ['td.foo, .bar', ['Class[Element[td].foo]', 'Class[Element[*].bar]']],
             ["td.foo\t\r\n\f ,\t\r\n\f .bar", ['Class[Element[td].foo]', 'Class[Element[*].bar]']],
-            ['td.foo,.bar', ['Class[Element[td].foo]', 'Class[Element[*].bar]']],
-            ['td.foo, .bar', ['Class[Element[td].foo]', 'Class[Element[*].bar]']],
-            ["td.foo\t\r\n\f ,\t\r\n\f .bar", ['Class[Element[td].foo]', 'Class[Element[*].bar]']],
             ['div, td.foo, div.bar span', ['Element[div]', 'Class[Element[td].foo]', 'CombinedSelector[Class[Element[div].bar] <followed> Element[span]]']],
+            ['div .--foo', ['CombinedSelector[Element[div] <followed> Class[Element[*].--foo]]']],
+            ['.foo.--bar', ['Class[Class[Element[*].foo].--bar]']],
+            ['[name=--foo]', ["Attribute[Element[*][name = '--foo']]"]],
             ['div > p', ['CombinedSelector[Element[div] > Element[p]]']],
             ['td:first', ['Pseudo[Element[td]:first]']],
             ['td :first', ['CombinedSelector[Element[td] <followed> Pseudo[Element[*]:first]]']],
@@ -169,6 +169,11 @@ class ParserTest extends TestCase
             ["[name='foo[0][bar]']", ["Attribute[Element[*][name = 'foo[0][bar]']]"]],
             ['a[rel="include"]', ["Attribute[Element[a][rel = 'include']]"]],
             ['a[rel = include]', ["Attribute[Element[a][rel = 'include']]"]],
+            ['a[rel="include" i]', ["Attribute[Element[a][rel = 'include' i]]"]],
+            ['a[rel="include"i]', ["Attribute[Element[a][rel = 'include' i]]"]],
+            ['a[rel=include I ]', ["Attribute[Element[a][rel = 'include' i]]"]],
+            ['a[rel=i]', ["Attribute[Element[a][rel = 'i']]"]],
+            ['a[rel="include" s]', ["Attribute[Element[a][rel = 'include']]"]],
             ["a[hreflang |= 'en']", ["Attribute[Element[a][hreflang |= 'en']]"]],
             ['a[hreflang|=en]', ["Attribute[Element[a][hreflang |= 'en']]"]],
             ['div:nth-child(10)', ["Function[Element[div]:nth-child(['10'])]"]],
@@ -180,6 +185,10 @@ class ParserTest extends TestCase
             ['div:contains("foo")', ["Function[Element[div]:contains(['foo'])]"]],
             ['div#foobar', ['Hash[Element[div]#foobar]']],
             ['div:not(div.foo)', ['Negation[Element[div]:not(Class[Element[div].foo])]']],
+            ['div:not( .foo )', ['Negation[Element[div]:not(Class[Element[*].foo])]']],
+            ['div:not(.foo, #bar)', ['Negation[Element[div]:not(Matching[Element[*]:is(Selector[Class[Element[*].foo]], Selector[Hash[Element[*]#bar]])])]']],
+            ['div:not(.foo > a)', ['Negation[Element[div]:not(Matching[Element[*]:is(Selector[CombinedSelector[Class[Element[*].foo] > Element[a]]])])]']],
+            ['div:not(:not(.foo))', ['Negation[Element[div]:not(Negation[Element[*]:not(Class[Element[*].foo])])]']],
             ['div:has(div.foo)', ['Relation[Element[div]:has(Selector[Class[Element[div].foo]])]']],
             ['div:has([type=text])', ["Relation[Element[div]:has(Selector[Attribute[Element[*][type = 'text']]])]"]],
             ['div:has(div span)', ['Relation[Element[div]:has(Selector[CombinedSelector[Element[div] <followed> Element[span]]])]']],
@@ -247,11 +256,18 @@ class ParserTest extends TestCase
             ['[href]a', SyntaxErrorException::unexpectedToken('selector', new Token(Token::TYPE_IDENTIFIER, 'a', 6))->getMessage()],
             ['[rel:stylesheet]', SyntaxErrorException::unexpectedToken('operator', new Token(Token::TYPE_DELIMITER, ':', 4))->getMessage()],
             ['[rel=stylesheet', SyntaxErrorException::unexpectedToken('"]"', new Token(Token::TYPE_FILE_END, '', 15))->getMessage()],
+            ['[rel="stylesheet" x]', SyntaxErrorException::unexpectedToken('"]"', new Token(Token::TYPE_IDENTIFIER, 'x', 18))->getMessage()],
+            ['[rel="stylesheet" i s]', SyntaxErrorException::unexpectedToken('"]"', new Token(Token::TYPE_IDENTIFIER, 's', 20))->getMessage()],
+            ['[rel i]', SyntaxErrorException::unexpectedToken('operator', new Token(Token::TYPE_IDENTIFIER, 'i', 5))->getMessage()],
             [':lang(fr', SyntaxErrorException::unexpectedToken('an argument', new Token(Token::TYPE_FILE_END, '', 8))->getMessage()],
             [':contains("foo', SyntaxErrorException::unclosedString(10)->getMessage()],
             ['foo!', SyntaxErrorException::unexpectedToken('selector', new Token(Token::TYPE_DELIMITER, '!', 3))->getMessage()],
             [':scope > div :scope header', SyntaxErrorException::notAtTheStartOfASelector('scope')->getMessage()],
-            [':not(:not(a))', SyntaxErrorException::nestedNot()->getMessage()],
+            [':not()', SyntaxErrorException::unexpectedToken('selector', new Token(Token::TYPE_DELIMITER, ')', 5))->getMessage()],
+            [':not(a, )', SyntaxErrorException::unexpectedToken('selector', new Token(Token::TYPE_DELIMITER, ')', 8))->getMessage()],
+            [':not(, a)', SyntaxErrorException::unexpectedToken('selector', new Token(Token::TYPE_DELIMITER, ',', 5))->getMessage()],
+            [':not(a, b', SyntaxErrorException::unexpectedToken('")"', new Token(Token::TYPE_FILE_END, '', 9))->getMessage()],
+            [':not(a, ::before)', SyntaxErrorException::pseudoElementFound('before', 'inside :not()')->getMessage()],
             ['div:has("foo")', SyntaxErrorException::unexpectedToken('an argument', new Token(Token::TYPE_STRING, 'foo', 9))->getMessage()],
             ['div:has(123)', SyntaxErrorException::unexpectedToken('an argument', new Token(Token::TYPE_NUMBER, '123', 8))->getMessage()],
             ['div:has(::before)', SyntaxErrorException::pseudoElementFound('before', 'inside :has()')->getMessage()],
@@ -302,6 +318,8 @@ class ParserTest extends TestCase
         yield 'is at the limit' => [16, ':is(a)', 'Got too deeply nested :is().'];
         yield 'where at the limit' => [16, ':where(a)', 'Got too deeply nested :where().'];
         yield 'where nested in is' => [15, 'div:is(:where(a))', 'Got too deeply nested :where().'];
+        yield 'not at the limit' => [16, ':not(a)', 'Got too deeply nested :not().'];
+        yield 'not nested in not' => [15, ':not(:not(a))', 'Got too deeply nested :not().'];
     }
 
     public function testMatchingNestingWithinLimitIsAccepted()
@@ -326,6 +344,7 @@ class ParserTest extends TestCase
     {
         yield 'nested is' => [str_repeat(':is(', 100).'a'.str_repeat(')', 100)];
         yield 'nested where' => [':where('.str_repeat(':is(', 100).'a'.str_repeat(')', 100).')'];
+        yield 'nested not' => [str_repeat(':not(', 100).'a'.str_repeat(')', 100)];
         yield 'nested is in not' => [str_repeat(':not(:is(', 100).'a'.str_repeat('))', 100)];
     }
 
@@ -371,6 +390,9 @@ class ParserTest extends TestCase
             [':not([foo])', 10],
             [':not(:empty)', 10],
             [':not(#foo)', 100],
+            [':not(#foo, :empty, foo)', 100],
+            [':not(foo .bar)', 11],
+            [':not(:not(.foo))', 10],
             ['foo:empty', 11],
             ['foo:before', 2],
             ['foo::before', 2],

@@ -22,6 +22,7 @@ use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\SignalRegistry\SignalRegistry;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\EventDispatcher\ScopedEventDispatcher;
 use Symfony\Component\Messenger\Event\WorkerMessageReceivedEvent;
@@ -29,6 +30,7 @@ use Symfony\Component\Messenger\Event\WorkerMessageSkipEvent;
 use Symfony\Component\Messenger\EventListener\StopWorkerOnMessageLimitListener;
 use Symfony\Component\Messenger\Failure\FailedMessageRepository;
 use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Stamp\ReceivedStamp;
 use Symfony\Component\Messenger\Stamp\SentToFailureTransportStamp;
 use Symfony\Component\Messenger\Stamp\TrustStamp;
 use Symfony\Component\Messenger\Transport\Receiver\ListableReceiverInterface;
@@ -48,6 +50,7 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
 {
     private const DEFAULT_KEEPALIVE_INTERVAL = 5;
 
+    private array $skippedIds = [];
     private bool $shouldStop = false;
     private bool $forceExit = false;
     private bool $redispatchFailed = false;
@@ -76,7 +79,9 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
                 new InputOption('redispatch', null, InputOption::VALUE_NONE, 'Redispatch messages to their configured transport instead of handling them synchronously'),
                 new InputOption('transport', null, InputOption::VALUE_REQUIRED, 'Use a specific failure transport', self::DEFAULT_TRANSPORT_OPTION),
                 new InputOption('keepalive', null, InputOption::VALUE_REQUIRED, 'Whether to use the transport\'s keepalive mechanism if implemented', self::DEFAULT_KEEPALIVE_INTERVAL),
+                new InputOption('max', null, InputOption::VALUE_REQUIRED, 'Maximum number of matching messages to select for retry'),
                 new InputOption('class-filter', null, InputOption::VALUE_REQUIRED, 'Filter by a specific class name'),
+                new InputOption('exception-filter', null, InputOption::VALUE_REQUIRED, 'Filter by the exact class of the last recorded exception'),
                 new InputOption('failed-after', null, InputOption::VALUE_REQUIRED, 'Only select messages that failed at or after this date; messages with no known failure time are never selected'),
                 new InputOption('failed-before', null, InputOption::VALUE_REQUIRED, 'Only select messages that failed at or before this date; messages with no known failure time are never selected'),
             ])
@@ -102,9 +107,10 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
 
                     <info>%command.invocation% {id1} {id2} --force --redispatch</info>
 
-                Instead of ids, messages can be selected by class name, by failure time, or by both:
+                Instead of ids, messages can be selected by class name, by exception class and by failure time:
 
                     <info>%command.invocation% --class-filter='App\Message\SendEmail'</info>
+                    <info>%command.invocation% --exception-filter='App\Exception\ServiceUnavailableException'</info>
                     <info>%command.invocation% --failed-after='-1 hour'</info>
                     <info>%command.invocation% --failed-after='2024-05-01 08:00' --failed-before='2024-05-01 09:30'</info>
 
@@ -112,7 +118,11 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
                 DateTimeImmutable and both bounds are inclusive. The failure time comes from the message
                 history, so messages that were never redelivered are never selected by these options.
 
-                Filters cannot be combined with message ids. Add "--force" to retry every matching message
+                Use "--max" to select a batch of matching messages from a transport that supports listing:
+
+                    <info>%command.invocation% --failed-before='-1 hour' --max=100 --redispatch --force</info>
+
+                Filters and "--max" cannot be combined with message ids. Add "--force" to retry every matching message
                 without being asked about each of them.
 
                 EOF
@@ -131,6 +141,16 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
     {
         $ids = $input->getArgument('id');
         $filter = $this->getFilter($input, (bool) $ids);
+
+        $max = $input->getOption('max');
+        if (null !== $max) {
+            if ($ids) {
+                throw new RuntimeException('You cannot specify message ids when using the "--max" option.');
+            }
+            if (false === $max = filter_var($max, \FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+                throw new RuntimeException('The "--max" option must be a positive integer.');
+            }
+        }
 
         $this->scopedDispatcher = new ScopedEventDispatcher($this->eventDispatcher);
         $this->scopedDispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(1));
@@ -158,14 +178,20 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
         $shouldForce = $input->getOption('force');
         $shouldRedispatch = $input->getOption('redispatch');
 
-        if (!$filter->isEmpty()) {
+        if (null !== $max || !$filter->isEmpty()) {
             if (!$this->repository->supportsListing($failureTransportName)) {
-                throw new RuntimeException(\sprintf('The "%s" receiver does not support filtering messages.', $failureTransportName));
+                throw new RuntimeException(\sprintf('The "%s" receiver does not support %s.', $failureTransportName, $filter->isEmpty() ? 'the "--max" option' : 'filtering messages'));
             }
 
             $ids = [];
-            foreach ($this->repository->all($failureTransportName, $filter) as $envelope) {
+            foreach ($this->repository->all($failureTransportName, $filter, $max) as $envelope) {
                 $ids[] = FailedMessageRepository::getMessageId($envelope);
+            }
+
+            if (!$ids && $filter->isEmpty()) {
+                $io->success('No failed messages were found.');
+
+                return 0;
             }
 
             if (!$ids) {
@@ -194,20 +220,29 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
 
     public function getSubscribedSignals(): array
     {
-        return $this->signals ?? (\extension_loaded('pcntl') ? [\SIGTERM, \SIGINT, \SIGQUIT, \SIGALRM] : []);
+        if (null !== $this->signals) {
+            return $this->signals;
+        }
+
+        if (SignalRegistry::isSupported()) {
+            return [\SIGTERM, \SIGINT, \SIGQUIT, \SIGALRM];
+        }
+
+        // Windows doesn't define the SIG* constants, 2 is SIGINT
+        return SignalRegistry::isSupported(2) ? [2] : [];
     }
 
     public function handleSignal(int $signal, int|false $previousExitCode = 0): int|false
     {
         if (!$this->worker) {
-            if (\SIGALRM !== $signal) {
+            if (!\defined('SIGALRM') || \SIGALRM !== $signal) {
                 $this->shouldStop = true;
             }
 
             return false;
         }
 
-        if (\SIGALRM === $signal) {
+        if (\defined('SIGALRM') && \SIGALRM === $signal) {
             $this->logger?->info('Sending keepalive request.', ['transport_names' => $this->worker->getMetadata()->getTransportNames()]);
 
             $this->worker->keepalive($this->getApplication()->getAlarmInterval());
@@ -215,7 +250,7 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
             return false;
         }
 
-        if ($this->shouldStop && \SIGINT === $signal) {
+        if ($this->shouldStop && 2 === $signal /* SIGINT */) {
             $this->logger?->info('Received signal {signal} again, forcing exit.', ['signal' => $signal, 'transport_names' => $this->worker->getMetadata()->getTransportNames()]);
 
             return 0 === $previousExitCode ? 128 + $signal : $previousExitCode;
@@ -233,6 +268,7 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
     {
         $receiver = $this->repository->getReceiver($failureTransportName);
         $count = 0;
+        $this->skippedIds = [];
         if ($receiver instanceof ListableReceiverInterface) {
             // for listable receivers, find the messages one-by-one
             // this avoids using get(), which for some less-robust
@@ -241,9 +277,14 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
             // handling the message
             while (!$this->shouldStop) {
                 $envelopes = [];
-                foreach ($this->repository->all($failureTransportName, limit: 1) as $envelope) {
+                foreach ($this->repository->all($failureTransportName, limit: \count($this->skippedIds) + 1) as $envelope) {
+                    if (isset($this->skippedIds[(string) FailedMessageRepository::getMessageId($envelope)])) {
+                        continue;
+                    }
+
                     ++$count;
                     $envelopes[] = $envelope;
+                    break;
                 }
 
                 // break the loop if all messages are consumed
@@ -260,7 +301,7 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
 
         // avoid success message if nothing was processed
         if (1 <= $count && !$this->shouldStop && !$this->redispatchFailed) {
-            $io->success('All failed messages have been handled or removed!');
+            $io->success('All failed messages have been handled, removed or skipped!');
         }
     }
 
@@ -305,9 +346,14 @@ class FailedMessagesRetryCommand extends AbstractFailedMessagesCommand implement
             }
 
             if ('skip' === $choice) {
+                if (!$this->scopedDispatcher->hasListeners(WorkerMessageSkipEvent::class)) {
+                    throw new RuntimeException('Cannot requeue the skipped message because no skip listener is registered.');
+                }
+
                 // the worker adds the ReceivedStamp after this listener: without a TrustStamp, the message would look dispatched in this process
                 $skipped = $envelope->last(TrustStamp::class) ? $envelope : $envelope->with(TrustStamp::untrusted());
-                $this->scopedDispatcher->dispatch(new WorkerMessageSkipEvent($skipped, $envelope->last(SentToFailureTransportStamp::class)?->getOriginalReceiverName() ?? $failureTransportName));
+                $event = $this->scopedDispatcher->dispatch(new WorkerMessageSkipEvent($skipped->with(new ReceivedStamp($failureTransportName)), $envelope->last(SentToFailureTransportStamp::class)?->getOriginalReceiverName() ?? $failureTransportName));
+                $this->skippedIds[(string) FailedMessageRepository::getMessageId($event->getEnvelope())] = true;
             }
 
             $messageReceivedEvent->shouldHandle(false);

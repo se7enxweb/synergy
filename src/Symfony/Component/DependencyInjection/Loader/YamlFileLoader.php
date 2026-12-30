@@ -54,7 +54,7 @@ class YamlFileLoader extends FileLoader
                     throw new InvalidArgumentException(\sprintf('The "%s" key should contain an array in "%s".', $when, $path));
                 }
 
-                $this->loadContent($content[$when], $path);
+                $this->loadContent($content[$when], $path, $when);
             }
         } finally {
             --$this->importing;
@@ -128,7 +128,7 @@ class YamlFileLoader extends FileLoader
             }
 
             if (!$this->prepend && !$this->container->hasExtension($namespace)) {
-                $extensionNamespaces = array_filter(array_map(static fn (ExtensionInterface $ext) => $ext->getAlias(), $this->container->getExtensions()));
+                $extensionNamespaces = array_filter(\array_map(static fn (ExtensionInterface $ext) => $ext->getAlias(), $this->container->getExtensions()));
                 throw new InvalidArgumentException(UndefinedExtensionHandler::getErrorMessage($namespace, $file, $namespace, $extensionNamespaces, UndefinedExtensionHandler::getPackages($this->container)));
             }
         }

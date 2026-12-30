@@ -46,8 +46,8 @@ class ZookeeperStore implements PersistingStoreInterface
         $hosts = explode(',', $host);
 
         foreach ($hosts as $index => $host) {
-            if (isset($params['port'])) {
-                $hosts[$index] = $host.':'.$params['port'];
+            if (!preg_match('/:\d++$/D', $host)) {
+                $hosts[$index] = $host.':'.($params['port'] ?? 2181);
             }
         }
 
@@ -100,7 +100,9 @@ class ZookeeperStore implements PersistingStoreInterface
 
     public function putOffExpiration(Key $key, float $ttl): void
     {
-        // do nothing, zookeeper locks forever.
+        if (!$this->exists($key)) {
+            throw new LockConflictedException();
+        }
     }
 
     /**

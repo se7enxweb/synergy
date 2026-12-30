@@ -47,16 +47,33 @@ class UlidValidatorTest extends ConstraintValidatorTestCase
         $this->validate(new \stdClass(), new Ulid());
     }
 
-    public function testValidUlid()
+    #[DataProvider('provideValidUlids')]
+    public function testValidUlid(string $ulid)
     {
-        $this->validate('01ARZ3NDEKTSV4RRFFQ69G5FAV', new Ulid());
+        $this->validate($ulid, new Ulid());
 
         $this->assertNoViolation();
+    }
+
+    public static function provideValidUlids(): iterable
+    {
+        yield ['01ARZ3NDEKTSV4RRFFQ69G5FAV'];
+        yield ['01arz3ndektsv4rrffq69g5fav'];
+        yield ['01ARZ3ndekTSV4rrffQ69G5FAV'];
+        yield ['00000000000000000000000000'];
+        yield ['7ZZZZZZZZZZZZZZZZZZZZZZZZZ'];
     }
 
     public function testValidUlidAsBase58()
     {
         $this->validate('1CCD2w4mK2m455S2BAXFht', new Ulid(format: Ulid::FORMAT_BASE_58));
+
+        $this->assertNoViolation();
+    }
+
+    public function testLargestBase58Ulid()
+    {
+        $this->validator->validate('YcVfxkQb6JRzqk5kF2tNLv', new Ulid(format: Ulid::FORMAT_BASE_58));
 
         $this->assertNoViolation();
     }
@@ -90,6 +107,10 @@ class UlidValidatorTest extends ConstraintValidatorTestCase
             ['01ARZ3NDEKTSV4RRFFQ69G5FA', Ulid::TOO_SHORT_ERROR],
             ['01ARZ3NDEKTSV4RRFFQ69G5FAVA', Ulid::TOO_LONG_ERROR],
             ['01ARZ3NDEKTSV4RRFFQ69G5FAO', Ulid::INVALID_CHARACTERS_ERROR],
+            ['01ARZ3NDEKTSV4RRFFQ69G5FAi', Ulid::INVALID_CHARACTERS_ERROR],
+            ['01ARZ3NDEKTSV4RRFFQ69G5FAl', Ulid::INVALID_CHARACTERS_ERROR],
+            ['01ARZ3NDEKTSV4RRFFQ69G5FAu', Ulid::INVALID_CHARACTERS_ERROR],
+            ['80000000000000000000000000', Ulid::TOO_LARGE_ERROR],
             ['Z1ARZ3NDEKTSV4RRFFQ69G5FAV', Ulid::TOO_LARGE_ERROR],
             ['not-even-ulid-like', Ulid::TOO_SHORT_ERROR],
         ];
@@ -116,6 +137,7 @@ class UlidValidatorTest extends ConstraintValidatorTestCase
         return [
             ['1CCD2w4mK2m455S2BAXFh', Ulid::TOO_SHORT_ERROR],
             ['1CCD2w4mK2m455S2BAXFhttt', Ulid::TOO_LONG_ERROR],
+            ['YcVfxkQb6JRzqk5kF2tNLw', Ulid::TOO_LARGE_ERROR],
             ['1CCD2w4mK2m455S2BAXFhO', Ulid::INVALID_CHARACTERS_ERROR],
             ['not-even-ulid-like', Ulid::TOO_SHORT_ERROR],
         ];

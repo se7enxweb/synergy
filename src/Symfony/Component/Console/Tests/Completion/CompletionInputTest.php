@@ -82,9 +82,28 @@ class CompletionInputTest extends TestCase
         yield 'arg-after-unknown-option-with-empty-value' => [CompletionInput::fromTokens(['bin/console', '--unknown=', 'symf'], 2), CompletionInput::TYPE_ARGUMENT_VALUE, 'required-arg', 'symf'];
         yield 'arg-after-valueless-option-with-empty-value' => [CompletionInput::fromTokens(['bin/console', '--without-value=', 'symf'], 2), CompletionInput::TYPE_ARGUMENT_VALUE, 'required-arg', 'symf'];
         yield 'arg-after-negated-option-with-empty-value' => [CompletionInput::fromTokens(['bin/console', '--no-negatable=', 'symf'], 2), CompletionInput::TYPE_ARGUMENT_VALUE, 'required-arg', 'symf'];
+        yield 'arg-after-short-option-with-value' => [CompletionInput::fromTokens(['bin/console', '-rsymf'], 2), CompletionInput::TYPE_ARGUMENT_VALUE, 'required-arg', ''];
+        yield 'arg-after-long-option-with-value' => [CompletionInput::fromTokens(['bin/console', '--with-required-value=symf'], 2), CompletionInput::TYPE_ARGUMENT_VALUE, 'required-arg', ''];
+        yield 'arg-partial-after-short-option-with-value' => [CompletionInput::fromTokens(['bin/console', '-rsymf', 'sen'], 2), CompletionInput::TYPE_ARGUMENT_VALUE, 'required-arg', 'sen'];
 
         // end of definition
         yield 'end' => [CompletionInput::fromTokens(['bin/console', 'symfony', 'sensiolabs'], 3), CompletionInput::TYPE_NONE, null, ''];
+    }
+
+    public function testBindWithTokensAfterTheCursor()
+    {
+        $definition = new InputDefinition([
+            new InputArgument('first-arg'),
+            new InputArgument('second-arg'),
+        ]);
+
+        $input = CompletionInput::fromTokens(['bin/console', 'symf', 'sensiolabs'], 1);
+        $input->bind($definition);
+
+        $this->assertSame(CompletionInput::TYPE_ARGUMENT_VALUE, $input->getCompletionType());
+        $this->assertSame('first-arg', $input->getCompletionName());
+        $this->assertSame('symf', $input->getCompletionValue());
+        $this->assertSame('sensiolabs', $input->getArgument('second-arg'));
     }
 
     #[DataProvider('provideBindWithLastArrayArgumentData')]

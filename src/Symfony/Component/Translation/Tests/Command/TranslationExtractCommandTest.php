@@ -113,6 +113,24 @@ class TranslationExtractCommandTest extends TestCase
         $this->assertMatchesRegularExpression('/Translation files were successfully updated./', $tester->getDisplay());
     }
 
+    #[DataProvider('provideXliffFormats')]
+    public function testWriteXliffMessages(string $format, string $version)
+    {
+        $tester = $this->createCommandTester(['messages' => ['foo' => 'foo']], [], null, [], [], ['foo'], null, $version);
+        $tester->execute(['command' => 'translation:extract', 'locale' => 'en', 'bundle' => 'foo', '--force' => true, '--dump-messages' => true, '--format' => $format]);
+
+        $tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString('Xliff output version is '.$version, $tester->getDisplay());
+    }
+
+    public static function provideXliffFormats(): iterable
+    {
+        yield ['xlf12', '1.2'];
+        yield ['xlf20', '2.0'];
+        yield ['xlf21', '2.1'];
+        yield ['xlf22', '2.2'];
+    }
+
     public function testWriteSortMessages()
     {
         $tester = $this->createCommandTester(['messages' => ['foo' => 'foo', 'test' => 'test', 'bar' => 'bar']], writerMessages: ['bar', 'foo', 'test']);
@@ -139,6 +157,20 @@ class TranslationExtractCommandTest extends TestCase
         $tester = $this->createCommandTester(['messages' => ['foo' => 'foo'], 'mydomain' => ['bar' => 'bar']]);
         $tester->execute(['command' => 'translation:extract', 'locale' => 'en', 'bundle' => 'foo', '--force' => true, '--domain' => 'mydomain']);
         $this->assertMatchesRegularExpression('/Translation files were successfully updated./', $tester->getDisplay());
+    }
+
+    #[DataProvider('provideFilteringOptions')]
+    public function testWriteMessagesWithSameTextAsIntlIcuMessages(array $options)
+    {
+        $tester = $this->createCommandTester([], ['messages' => ['foo' => 'same'], 'messages+intl-icu' => ['bar' => 'same']], writerMessages: ['bar', 'foo']);
+        $tester->execute(['command' => 'translation:extract', 'locale' => 'en', 'bundle' => 'foo', '--force' => true] + $options);
+        $this->assertMatchesRegularExpression('/Translation files were successfully updated./', $tester->getDisplay());
+    }
+
+    public static function provideFilteringOptions(): iterable
+    {
+        yield 'sort' => [['--sort' => 'asc']];
+        yield 'domain' => [['--domain' => 'messages']];
     }
 
     public function testFilterDuplicateTransPaths()
@@ -326,7 +358,7 @@ class TranslationExtractCommandTest extends TestCase
         $this->fs->remove($this->translationDir);
     }
 
-    private function createCommandTester($extractedMessages = [], $loadedMessages = [], ?KernelInterface $kernel = null, array $transPaths = [], array $codePaths = [], ?array $writerMessages = null, ?ExtractorInterface $extractor = null): CommandTester
+    private function createCommandTester($extractedMessages = [], $loadedMessages = [], ?KernelInterface $kernel = null, array $transPaths = [], array $codePaths = [], ?array $writerMessages = null, ?ExtractorInterface $extractor = null, ?string $xliffVersion = null): CommandTester
     {
         $translator = new Translator('fr');
         $translator->setFallbackLocales(['en']);
@@ -349,7 +381,9 @@ class TranslationExtractCommandTest extends TestCase
             ->method('read')
             ->willReturnCallback(
                 static function ($path, $catalogue) use ($loadedMessages) {
-                    $catalogue->add($loadedMessages);
+                    foreach ($loadedMessages as $domain => $messages) {
+                        $catalogue->add($messages, $domain);
+                    }
                 }
             );
 
@@ -363,8 +397,12 @@ class TranslationExtractCommandTest extends TestCase
             $writer
                 ->method('write')
                 ->willReturnCallback(
-                    function (MessageCatalogue $catalogue) use ($writerMessages) {
+                    function (MessageCatalogue $catalogue, string $format, array $options) use ($writerMessages, $xliffVersion) {
                         $this->assertSame($writerMessages, array_keys($catalogue->all()['messages']));
+                        if (null !== $xliffVersion) {
+                            $this->assertSame('xlf', $format);
+                            $this->assertSame($xliffVersion, $options['xliff_version']);
+                        }
                     }
                 );
         }

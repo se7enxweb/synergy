@@ -145,6 +145,9 @@ class PropertyPathTest extends TestCase
         yield ['root?.child[first\.name?]', 'root?.child'];
         yield ['root[first\.name].child\.name', 'root[first\.name]'];
         yield ['[root][first\.name]', '[root]'];
+        yield ['root.first\.name?.child', 'root.first\.name?'];
+        yield ['root[first\.name?][child]', 'root[first\.name?]'];
+        yield ['[first\[name?].child', '[first\[name?]'];
     }
 
     public function testGetParentOfParentWithEscapedElements()
@@ -176,22 +179,14 @@ class PropertyPathTest extends TestCase
         $this->assertEquals('child', $propertyPath->getElement(2));
     }
 
-    public function testGetElementDoesNotAcceptInvalidIndices()
+    #[DataProvider('provideInvalidIndices')]
+    public function testGetElementDoesNotAcceptInvalidIndices(int $index)
     {
         $propertyPath = new PropertyPath('grandpa.parent[child]');
 
         $this->expectException(\OutOfBoundsException::class);
 
-        $propertyPath->getElement(3);
-    }
-
-    public function testGetElementDoesNotAcceptNegativeIndices()
-    {
-        $propertyPath = new PropertyPath('grandpa.parent[child]');
-
-        $this->expectException(\OutOfBoundsException::class);
-
-        $propertyPath->getElement(-1);
+        $propertyPath->getElement($index);
     }
 
     public function testIsProperty()
@@ -202,22 +197,14 @@ class PropertyPathTest extends TestCase
         $this->assertFalse($propertyPath->isProperty(2));
     }
 
-    public function testIsPropertyDoesNotAcceptInvalidIndices()
+    #[DataProvider('provideInvalidIndices')]
+    public function testIsPropertyDoesNotAcceptInvalidIndices(int $index)
     {
         $propertyPath = new PropertyPath('grandpa.parent[child]');
 
         $this->expectException(\OutOfBoundsException::class);
 
-        $propertyPath->isProperty(3);
-    }
-
-    public function testIsPropertyDoesNotAcceptNegativeIndices()
-    {
-        $propertyPath = new PropertyPath('grandpa.parent[child]');
-
-        $this->expectException(\OutOfBoundsException::class);
-
-        $propertyPath->isProperty(-1);
+        $propertyPath->isProperty($index);
     }
 
     public function testIsIndex()
@@ -228,22 +215,40 @@ class PropertyPathTest extends TestCase
         $this->assertTrue($propertyPath->isIndex(2));
     }
 
-    public function testIsIndexDoesNotAcceptInvalidIndices()
+    #[DataProvider('provideInvalidIndices')]
+    public function testIsIndexDoesNotAcceptInvalidIndices(int $index)
     {
         $propertyPath = new PropertyPath('grandpa.parent[child]');
 
         $this->expectException(\OutOfBoundsException::class);
 
-        $propertyPath->isIndex(3);
+        $propertyPath->isIndex($index);
     }
 
-    public function testIsIndexDoesNotAcceptNegativeIndices()
+    public function testIsNullSafe()
+    {
+        $propertyPath = new PropertyPath('customer?.orders[first?][id]');
+
+        $this->assertTrue($propertyPath->isNullSafe(0));
+        $this->assertFalse($propertyPath->isNullSafe(1));
+        $this->assertTrue($propertyPath->isNullSafe(2));
+        $this->assertFalse($propertyPath->isNullSafe(3));
+    }
+
+    #[DataProvider('provideInvalidIndices')]
+    public function testIsNullSafeDoesNotAcceptInvalidIndices(int $index)
     {
         $propertyPath = new PropertyPath('grandpa.parent[child]');
 
         $this->expectException(\OutOfBoundsException::class);
 
-        $propertyPath->isIndex(-1);
+        $propertyPath->isNullSafe($index);
+    }
+
+    public static function provideInvalidIndices(): iterable
+    {
+        yield 'negative index' => [-1];
+        yield 'past the last element' => [3];
     }
 
     #[DataProvider('provideAppendPaths')]

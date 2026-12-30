@@ -11,6 +11,8 @@
 
 namespace Symfony\Component\DependencyInjection\Tests;
 
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Loader\LoaderInterface;
@@ -581,6 +583,18 @@ class AbstractKernelTest extends TestCase
         $this->assertSame(['TestAbstractBundle'], array_keys($kernel->getBundles()));
     }
 
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
+    public function testRegisteringABundleWithConstructorParametersIsDeprecated()
+    {
+        $kernel = new CustomBundlesKernel('test', true, $this->varDir, [new OptionalArgumentBundle('custom')]);
+
+        $this->expectUserDeprecationMessage(\sprintf('Since symfony/dependency-injection 8.3: Registering bundles that have constructor parameters is deprecated, remove the parameters of "%s::__construct()" and use the configuration of the bundle or container parameters instead.', OptionalArgumentBundle::class));
+        $kernel->boot();
+
+        $this->assertSame('custom', current($kernel->getBundles())->argument);
+    }
+
     public function testBundlesWithNothingToDoAtRuntimeAreInstantiatedOnDemand()
     {
         $this->writeBundlesFile([LazyBundle::class, BootingBundle::class]);
@@ -654,6 +668,58 @@ class AbstractKernelTest extends TestCase
 
         $this->assertSame(['LazyBundle' => LazyBundle::class], $container->getParameter('kernel.bundles'));
         $this->assertArrayHasKey('path', $container->getParameter('kernel.bundles_metadata')['LazyBundle']);
+    }
+
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
+    #[TestWith([RequiredArgumentBundle::class])]
+    #[TestWith([OptionalArgumentBundle::class])]
+    public function testBundlesKeepTheirConstructorArgumentsOnWarmBoot(string $bundleClass)
+    {
+        $kernel = new CustomBundlesKernel('test', false, $this->varDir, [new $bundleClass('custom')]);
+        $kernel->boot();
+        $kernel->shutdown();
+
+        $kernel = new CustomBundlesKernel('test', false, $this->varDir, [new $bundleClass('custom')]);
+        $kernel->boot();
+
+        $this->assertSame('custom', current($kernel->getBundles())->argument);
+    }
+
+    #[IgnoreDeprecations]
+    #[Group('legacy')]
+    public function testBundleCacheIsRemovedWhenABundleGetsConstructorArguments()
+    {
+        $dir = $this->varDir.'/constructor_arguments';
+        @mkdir($dir.'/config', 0o777, true);
+        file_put_contents($dir.'/config/bundles.php', '<?php return [];');
+        touch($dir.'/config/bundles.php', time() - 10);
+        file_put_contents($dir.'/config/services.yaml', '');
+
+        $kernel = new CustomBundlesKernel('test', true, $dir, [new TestAbstractBundle()]);
+        $kernel->boot();
+        $kernel->shutdown();
+
+        $cachePath = $kernel->getBuildDir().'/'.$kernel->getTestContainerClass().'.bundles.php';
+        $this->assertFileExists($cachePath);
+
+        touch($dir.'/config/services.yaml', time() + 10);
+
+        $kernel = new CustomBundlesKernel('test', true, $dir, [new RequiredArgumentBundle('custom')]);
+        $kernel->boot();
+
+        $this->assertFileDoesNotExist($cachePath);
+    }
+
+    public function testRegisterBundlesCanCallGetBundlesOnReboot()
+    {
+        $kernel = new BundleReadingKernel('test', true, $this->varDir);
+        $kernel->boot();
+        $kernel->shutdown();
+        $kernel->boot();
+
+        $this->assertSame([[], []], $kernel->registeredBundles);
+        $this->assertSame(['TestAbstractBundle'], array_keys($kernel->getBundles()));
     }
 
     public function testConfigureContainerHook()
@@ -993,6 +1059,45 @@ class BundleTestKernel extends AbstractKernel
             }
             $this->bundles[$name] = $bundle;
         }
+    }
+}
+
+class CustomBundlesKernel extends TestKernel
+{
+    public function __construct(string $env, bool $debug, string $dir, private array $customBundles)
+    {
+        parent::__construct($env, $debug, $dir);
+    }
+
+    public function registerBundles(): iterable
+    {
+        return $this->customBundles;
+    }
+}
+
+class RequiredArgumentBundle extends AbstractBundle
+{
+    public function __construct(public readonly string $argument)
+    {
+    }
+}
+
+class OptionalArgumentBundle extends AbstractBundle
+{
+    public function __construct(public readonly string $argument = 'default')
+    {
+    }
+}
+
+class BundleReadingKernel extends TestKernel
+{
+    public array $registeredBundles = [];
+
+    public function registerBundles(): iterable
+    {
+        $this->registeredBundles[] = $this->getBundles();
+
+        yield new TestAbstractBundle();
     }
 }
 

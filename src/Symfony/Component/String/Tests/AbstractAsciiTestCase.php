@@ -12,6 +12,7 @@
 namespace Symfony\Component\String\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresPhp;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\String\AbstractString;
 use Symfony\Component\String\ByteString;
@@ -140,6 +141,13 @@ abstract class AbstractAsciiTestCase extends TestCase
             [
                 "hello\nworld\n",
                 "hello world\n",
+                5,
+                "\n",
+                true,
+            ],
+            [
+                "hello\r\nworld\nagain\n",
+                "hello\r\nworld again\n",
                 5,
                 "\n",
                 true,
@@ -752,6 +760,10 @@ abstract class AbstractAsciiTestCase extends TestCase
     {
         return [
             ['X is awesome', 0, 7],
+            ['XSymfony is awesome', 0, 0],
+            ['SymfonyX is awesome', 7, 0],
+            ['Symfony is Xawesome', -7, 0],
+            ['Symfony is awesomeX', 18, 0],
             ['SymfonyXis awesome', 7, 1],
             ['Symfony X awesome', 8, 2],
             ['Symfony X', 8, null],
@@ -1132,6 +1144,63 @@ abstract class AbstractAsciiTestCase extends TestCase
                 }
             }],
         ];
+    }
+
+    public function testReplaceMatchesForwardsErrorsOfTheCallbackToThePreviousHandler()
+    {
+        $errors = [];
+        set_error_handler(static function ($type, $message, $file) use (&$errors) { $errors[] = [$type, $message, $file]; });
+        try {
+            $result = static::createFromString('foo bar')->replaceMatches('/a/', static function ($matches) {
+                @trigger_error('Deprecated in callback', \E_USER_DEPRECATED);
+                hex2bin('0');
+
+                return strtoupper($matches[0]);
+            });
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertEquals(static::createFromString('foo bAr'), $result);
+        $this->assertSame([
+            [\E_USER_DEPRECATED, 'Deprecated in callback', __FILE__],
+            [\E_WARNING, 'hex2bin(): Hexadecimal input string must have an even length', __FILE__],
+        ], $errors);
+    }
+
+    public function testReplaceMatchesLeavesErrorsOfTheCallbackToPhpWithoutPreviousHandler()
+    {
+        set_error_handler(null);
+        try {
+            $result = static::createFromString('foo bar')->replaceMatches('/bar/', static fn () => @hex2bin('0') ?: error_get_last()['message']);
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertEquals(static::createFromString('foo hex2bin(): Hexadecimal input string must have an even length'), $result);
+    }
+
+    #[RequiresPhp('>=8.4.0')]
+    public function testReplaceMatchesWithDeprecatedCallback()
+    {
+        $errors = [];
+        set_error_handler(static function ($type) use (&$errors) { $errors[] = $type; });
+        try {
+            $result = static::createFromString('foo bar')->replaceMatches('/bar/', #[\Deprecated] static fn () => 'baz');
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertEquals(static::createFromString('foo baz'), $result);
+        $this->assertSame([\E_USER_DEPRECATED], $errors);
+    }
+
+    public function testReplaceMatchesWithInvalidPattern()
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('preg_replace_callback(): No ending delimiter \'/\' found');
+
+        static::createFromString('foo bar')->replaceMatches('/a', static fn () => 'b');
     }
 
     #[DataProvider('provideReplaceIgnoreCase')]
@@ -1604,9 +1673,18 @@ abstract class AbstractAsciiTestCase extends TestCase
         $this->assertEquals(static::createFromString($expected), $instance);
     }
 
-    public function testJoinWithLastGlue()
+    #[DataProvider('provideJoinWithLastGlue')]
+    public function testJoinWithLastGlue(array $values, string $expected)
     {
-        $this->assertSame('foo, bar and baz', (string) static::createFromString(', ')->join(['foo', 'bar', 'baz'], ' and '));
+        $this->assertSame($expected, (string) static::createFromString(', ')->join($values, ' and '));
+    }
+
+    public static function provideJoinWithLastGlue(): iterable
+    {
+        yield [[], ''];
+        yield [['foo'], 'foo'];
+        yield [['foo', 'bar'], 'foo and bar'];
+        yield [['foo', 'bar', 'baz'], 'foo, bar and baz'];
     }
 
     public static function provideJoin()
@@ -1812,6 +1890,11 @@ abstract class AbstractAsciiTestCase extends TestCase
             [6, "foo\u{001b}[0mbar"],
             [6, "foo\u{0001}bar"],
             [6, "foo\u{0001}bar", false],
+            [6, "a\nstatus\n\u{001b}[32mOK\u{001b}[0m"],
+            [7, "short\r\n\nlongest\n⭐"],
+            [2, "ab\ncd", false],
+            [2, "ab\r\ncd", false],
+            [4, "a\rabc\u{0001}d\re", false],
             [4, "\u{001b}]8;;http://x.y\u{001b}\\link\u{001b}]8;;\u{001b}\\"],
             [4, "\u{001b}]8;;http://x.y\u{0007}link\u{001b}]8;;\u{0007}"],
             [4, "\u{001b}]8;;http://x.y\u{0007}link\u{001b}]8;;\u{001b}\\"],

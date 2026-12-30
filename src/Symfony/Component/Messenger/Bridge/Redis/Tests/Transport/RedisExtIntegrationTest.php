@@ -17,17 +17,21 @@ use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Relay\Relay;
+use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Messenger\Bridge\Redis\Tests\Fixtures\DummyMessage;
 use Symfony\Component\Messenger\Bridge\Redis\Transport\Connection;
 use Symfony\Component\Messenger\Bridge\Redis\Transport\RedisReceivedStamp;
 use Symfony\Component\Messenger\Bridge\Redis\Transport\RedisReceiver;
 use Symfony\Component\Messenger\Bridge\Redis\Transport\RedisTransport;
 use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\EventListener\StopWorkerOnMessageLimitListener;
 use Symfony\Component\Messenger\Exception\BatchSendFailedException;
 use Symfony\Component\Messenger\Exception\TransportException;
+use Symfony\Component\Messenger\MessageBus;
 use Symfony\Component\Messenger\Stamp\DelayStamp;
 use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Component\Messenger\Transport\Serialization\Serializer;
+use Symfony\Component\Messenger\Worker;
 
 #[RequiresPhpExtension('redis')]
 #[Group('time-sensitive')]
@@ -279,6 +283,17 @@ class RedisExtIntegrationTest extends TestCase
         $this->assertSame(['message' => json_encode(['body' => 'not json', 'headers' => []])], $message[0]['data']);
     }
 
+    #[\PHPUnit\Framework\Attributes\TestWith(['{"body":{"id":42}}'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['{"body":"order","headers":"external"}'])]
+    public function testDelayedExternalPayloadDoesNotBlockTheTransport(string $payload)
+    {
+        $this->connection->add('ready', []);
+        $this->redis->rawCommand('ZADD', $this->getConnectionStream($this->connection).'__queue', '0', $payload);
+
+        $this->assertSame(['message' => json_encode(['body' => 'ready', 'headers' => []])], $this->connection->get()[0]['data']);
+        $this->assertSame(['message' => json_encode(['body' => $payload, 'headers' => []])], $this->connection->get()[0]['data']);
+    }
+
     public function testConnectionBelowRedeliverTimeout()
     {
         // lower redeliver timeout and claim interval
@@ -353,6 +368,51 @@ class RedisExtIntegrationTest extends TestCase
             ]),
         ], $message[0]['data']);
         $connection->ack($message[0]['id']);
+    }
+
+    #[DataProvider('olderPendingMessages')]
+    public function testClaimAbandonedMessageBehindMessagesThatCannotBeClaimed(int $count, string $holder)
+    {
+        $stream = $this->getConnectionStream($this->connection);
+        $group = $this->getConnectionGroup($this->connection);
+        $connection = new Connection(['stream' => $stream, 'group' => $group, 'consumer' => 'consumer', 'claim_interval' => 0], $this->redis);
+        $holder = 'consumer' === $holder ? $connection : new Connection(['stream' => $stream, 'group' => $group, 'consumer' => $holder], $this->redis);
+
+        for ($i = 0; $i < $count; ++$i) {
+            $connection->add('{"message": "held"}', ['type' => DummyMessage::class]);
+            $this->assertNotNull($holder->get());
+        }
+
+        $id = $connection->add('{"message": "abandoned"}', ['type' => DummyMessage::class]);
+        $this->redis->xreadgroup($group, 'dead-consumer', [$stream => '>'], 1);
+        $this->redis->xclaim($stream, $group, 'dead-consumer', 0, [$id], ['IDLE' => 3600001, 'JUSTID']);
+
+        $this->assertSame($id, $connection->get()[0]['id'] ?? null);
+        $this->assertNull($connection->get());
+        $this->assertCount($holder === $connection ? $count + 1 : $count, $this->redis->xpending($stream, $group, '-', '+', 1000, $holder === $connection ? 'consumer' : 'busy-consumer') ?: [], 'The messages that are being handled stay with their consumer.');
+    }
+
+    public static function olderPendingMessages(): iterable
+    {
+        yield 'handled by another consumer' => [1, 'busy-consumer'];
+        yield 'handled by the same consumer' => [1, 'consumer'];
+        yield 'more than one page' => [250, 'busy-consumer'];
+    }
+
+    public function testKeepaliveDoesNotTakeBackAMessageThatAnotherConsumerClaimed()
+    {
+        $stream = $this->getConnectionStream($this->connection);
+        $group = $this->getConnectionGroup($this->connection);
+        $consumer = new Connection(['stream' => $stream, 'group' => $group, 'consumer' => 'consumer-a'], $this->redis);
+        $consumer->add('{"message": "1"}', ['type' => DummyMessage::class]);
+        $id = $consumer->get()[0]['id'];
+
+        $other = new Connection(['stream' => $stream, 'group' => $group, 'consumer' => 'consumer-b', 'redeliver_timeout' => 0], $this->redis);
+        $this->assertSame($id, $other->get()[0]['id']);
+
+        $consumer->keepalive($id);
+
+        $this->assertSame('consumer-b', $this->redis->xpending($stream, $group, '-', '+', 1)[0][1]);
     }
 
     #[DataProvider('sentinelOptionNames')]
@@ -517,7 +577,7 @@ class RedisExtIntegrationTest extends TestCase
 
         $hosts = explode(' ', getenv('REDIS_CLUSTER_HOSTS'));
 
-        $dsn = array_map(static fn ($host) => 'redis://'.$host, $hosts);
+        $dsn = \array_map(static fn ($host) => 'redis://'.$host, $hosts);
         $dsn = implode(',', $dsn);
 
         $this->assertInstanceOf(Connection::class, Connection::fromDsn($dsn, []));
@@ -758,7 +818,7 @@ class RedisExtIntegrationTest extends TestCase
             $this->assertSame(['a', 'c'], array_keys($e->getEnvelopes()));
             $this->assertSame(['b'], array_keys($e->getExceptions()));
             $this->assertInstanceOf(TransportException::class, $e->getExceptions()['b']);
-            $this->assertSame(array_map(static fn (Envelope $envelope) => $envelope->last(TransportMessageIdStamp::class)->getId(), array_values($e->getEnvelopes())), array_column($connection->findAll(), 'id'));
+            $this->assertSame(\array_map(static fn (Envelope $envelope) => $envelope->last(TransportMessageIdStamp::class)->getId(), array_values($e->getEnvelopes())), array_column($connection->findAll(), 'id'));
         } finally {
             $redis->unlink('messenger-batch', 'messenger-batch__queue');
         }
@@ -793,6 +853,122 @@ class RedisExtIntegrationTest extends TestCase
 
         $received = iterator_to_array($transport->get());
         $this->assertEquals(new DummyMessage('Hi'), $received[0]->getMessage());
+    }
+
+    public function testReleasedMessageIsClaimedByAnotherConsumer()
+    {
+        $consumer = $this->createConsumer('consumer-a');
+        $other = $this->createConsumer('consumer-b', ['claim_interval' => 0]);
+        $consumer->add('{"message": "1"}', ['type' => DummyMessage::class]);
+        $consumer->add('{"message": "2"}', ['type' => DummyMessage::class]);
+        [$first, $second] = $consumer->get(2);
+        $consumer->ack($first['id']);
+        $this->assertNull($other->get(), 'The message is hidden until it is released');
+
+        $consumer->release($second['id']);
+
+        $message = $other->get();
+        $this->assertSame($second['id'], $message[0]['id']);
+        $this->assertSame($second['data'], $message[0]['data']);
+        $this->assertNull($consumer->get());
+        $this->assertNull($this->createConsumer('consumer-c')->get());
+    }
+
+    public function testReleasedMessageIsReadAgainByTheConsumerThatReleasedIt()
+    {
+        $consumer = $this->createConsumer('consumer-a');
+        $consumer->add('{"message": "1"}', ['type' => DummyMessage::class]);
+        $id = $consumer->get()[0]['id'];
+
+        $consumer->release($id);
+
+        $this->assertSame($id, $consumer->get()[0]['id']);
+        $this->assertNull($this->createConsumer('consumer-b')->get());
+    }
+
+    public function testKeepaliveAndReleaseDoNotTakeBackAMessageThatAnotherConsumerClaimed()
+    {
+        $consumer = $this->createConsumer('consumer-a');
+        $consumer->add('{"message": "1"}', ['type' => DummyMessage::class]);
+        $id = $consumer->get()[0]['id'];
+        // after the redeliver timeout, another consumer claims the message
+        $this->assertSame($id, $this->createConsumer('consumer-b', ['redeliver_timeout' => 0])->get()[0]['id']);
+
+        $consumer->keepalive($id);
+        $consumer->release($id);
+
+        $this->assertSame('consumer-b', $this->getPendingMessages()[0][1]);
+        $this->assertNull($this->createConsumer('consumer-c')->get());
+    }
+
+    public function testReleaseAfterAKeepalive()
+    {
+        $consumer = $this->createConsumer('consumer-a');
+        $other = $this->createConsumer('consumer-b', ['redeliver_timeout' => 100, 'claim_interval' => 0]);
+        $consumer->add('{"message": "1"}', ['type' => DummyMessage::class]);
+        $id = $consumer->get()[0]['id'];
+        $this->redis->xclaim($this->getConnectionStream($this->connection), $this->getConnectionGroup($this->connection), 'consumer-a', 0, [$id], ['IDLE' => 1000000, 'JUSTID']);
+
+        $consumer->keepalive($id);
+        $this->assertNull($other->get(), 'The keepalive renewed the message');
+
+        $consumer->release($id);
+        $this->assertSame($id, $other->get()[0]['id']);
+    }
+
+    public function testReleasedMessageBecomesEligibleWhileAnOlderMessageIsStillHandled()
+    {
+        $busy = $this->createConsumer('consumer-a');
+        $consumer = $this->createConsumer('consumer-b');
+        $busy->add('{"message": "1"}', ['type' => DummyMessage::class]);
+        $busy->add('{"message": "2"}', ['type' => DummyMessage::class]);
+        $older = $busy->get()[0]['id'];
+        $released = $consumer->get()[0]['id'];
+
+        $consumer->release($released);
+
+        [$olderPending, $releasedPending] = $this->getPendingMessages();
+        $this->assertSame([$older, 'consumer-a'], [$olderPending[0], $olderPending[1]]);
+        $this->assertLessThan(3600000, $olderPending[2]);
+        $this->assertSame([$released, 'consumer-b', 1], [$releasedPending[0], $releasedPending[1], $releasedPending[3]]);
+        $this->assertGreaterThan(3600000, $releasedPending[2]);
+    }
+
+    public function testAWorkerThatStopsInTheMiddleOfABatchReleasesTheRest()
+    {
+        $transport = new RedisTransport($this->createConsumer('consumer-a'), new Serializer());
+        foreach (['first', 'second', 'third'] as $message) {
+            $transport->send(new Envelope(new DummyMessage($message)));
+        }
+        $dispatcher = new EventDispatcher();
+        $dispatcher->addSubscriber(new StopWorkerOnMessageLimitListener(1));
+
+        (new Worker(['redis' => $transport], new MessageBus(), $dispatcher))->run(['sleep' => 0, 'fetch_size' => 3]);
+
+        $this->assertCount(2, $this->getPendingMessages(), 'The worker fetched the whole batch');
+        $other = new RedisTransport($this->createConsumer('consumer-b', ['claim_interval' => 0]), new Serializer());
+        $received = [];
+        for ($i = 0; $i < 2; ++$i) {
+            foreach ($other->get() as $envelope) {
+                $received[] = $envelope->getMessage()->getMessage();
+                $other->ack($envelope);
+            }
+        }
+        $this->assertSame(['second', 'third'], $received);
+    }
+
+    private function createConsumer(string $name, array $options = []): Connection
+    {
+        return new Connection([
+            'stream' => $this->getConnectionStream($this->connection),
+            'group' => $this->getConnectionGroup($this->connection),
+            'consumer' => $name,
+        ] + $options, $this->redis);
+    }
+
+    private function getPendingMessages(): array
+    {
+        return $this->redis->xpending($this->getConnectionStream($this->connection), $this->getConnectionGroup($this->connection), '-', '+', 10);
     }
 
     private function getConnectionGroup(Connection $connection): string

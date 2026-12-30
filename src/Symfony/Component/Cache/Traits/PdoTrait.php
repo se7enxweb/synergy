@@ -25,6 +25,7 @@ trait PdoTrait
 
     private MarshallerInterface $marshaller;
     private \PDO $conn;
+    private int $connCheckedAt = 0;
     private string $dsn;
     private string $driver;
     private string $serverVersion;
@@ -299,6 +300,9 @@ trait PdoTrait
                 $sql = "TRUNCATE TABLE $this->table";
             }
             $params = [];
+        } elseif ('sqlite' === $this->getDriver()) {
+            $sql = "DELETE FROM $this->table WHERE instr($this->idCol, ?) = 1";
+            $params = [$namespace];
         } else {
             // SQL Server also treats [ as a wildcard, while Oracle rejects an escape character followed by it
             $namespace = preg_replace('sqlsrv' === $this->getDriver() ? '/[!%_[]/' : '/[!%_]/', '!$0', $namespace);
@@ -312,7 +316,10 @@ trait PdoTrait
             } else {
                 $this->executeInSavepoint(static fn () => $conn->exec($sql));
             }
-        } catch (\PDOException) {
+        } catch (\PDOException $e) {
+            if (!$this->isTableMissing($e)) {
+                throw $e;
+            }
         }
 
         return true;
@@ -325,7 +332,10 @@ trait PdoTrait
         try {
             $stmt = $this->getConnection()->prepare($sql);
             $this->executeInSavepoint(static fn () => $stmt->execute(array_values($ids)));
-        } catch (\PDOException) {
+        } catch (\PDOException $e) {
+            if (!$this->isTableMissing($e)) {
+                throw $e;
+            }
         }
 
         return true;
@@ -349,6 +359,17 @@ trait PdoTrait
 
     private function getConnection(): \PDO
     {
+        // The server can end the connection of a long-running process, so check the one that was opened here at most once per second
+        if (isset($this->conn, $this->dsn) && $this->connCheckedAt < $now = time()) {
+            $this->connCheckedAt = $now;
+
+            try {
+                @$this->conn->query('oci' === $this->getDriver() ? 'SELECT 1 FROM DUAL' : 'SELECT 1');
+            } catch (\PDOException) {
+                unset($this->conn);
+            }
+        }
+
         if (!isset($this->conn)) {
             $conn = new \PDO($this->dsn, $this->username, $this->password, $this->connectionOptions);
             $conn->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
@@ -356,6 +377,7 @@ trait PdoTrait
                 self::enableWal($conn);
             }
             $this->conn = $conn;
+            $this->connCheckedAt = time();
         }
 
         return $this->conn;
@@ -392,7 +414,7 @@ trait PdoTrait
             'pgsql' => '42P01' === $sqlState,
             'sqlite' => str_contains($exception->getMessage(), 'no such table:'),
             'oci' => 942 === $code,
-            'sqlsrv' => 208 === $code,
+            'sqlsrv' => \in_array($code, [208, 4701], true),
             'mysql' => 1146 === $code,
             default => false,
         };
@@ -410,8 +432,8 @@ trait PdoTrait
 
         try {
             $delete = $connection->prepare($deleteSql);
-        } catch (\PDOException) {
-            return true;
+        } catch (\PDOException $e) {
+            return $this->isTableMissing($e);
         }
         $delete->bindValue(':time', time(), \PDO::PARAM_INT);
 
@@ -420,8 +442,8 @@ trait PdoTrait
         }
         try {
             return $this->executeInSavepoint($delete->execute(...));
-        } catch (\PDOException) {
-            return true;
+        } catch (\PDOException $e) {
+            return $this->isTableMissing($e);
         }
     }
 

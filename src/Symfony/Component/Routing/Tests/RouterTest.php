@@ -11,6 +11,7 @@
 
 namespace Symfony\Component\Routing\Tests;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Loader\LoaderInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -32,13 +33,13 @@ class RouterTest extends TestCase
     protected function setUp(): void
     {
         $this->cacheDir = sys_get_temp_dir().'/sf_routing_'.hash('xxh32', __FILE__);
-        array_map('unlink', glob($this->cacheDir.\DIRECTORY_SEPARATOR.'*'));
+        \array_map('unlink', glob($this->cacheDir.\DIRECTORY_SEPARATOR.'*'));
     }
 
     protected function tearDown(): void
     {
         if (is_dir($this->cacheDir)) {
-            array_map('unlink', glob($this->cacheDir.\DIRECTORY_SEPARATOR.'*'));
+            \array_map('unlink', glob($this->cacheDir.\DIRECTORY_SEPARATOR.'*'));
             @rmdir($this->cacheDir);
         }
     }
@@ -133,6 +134,26 @@ class RouterTest extends TestCase
             ->willReturn(new RouteCollection());
 
         $this->assertInstanceOf(CompiledUrlGenerator::class, $router->getGenerator());
+    }
+
+    #[TestWith(['article'])]
+    #[TestWith(['old_article'])]
+    public function testGenerateUrlAfterRemovingTargetOfChainedAliases(string $name)
+    {
+        $routes = new RouteCollection();
+        $routes->add('article', new Route('/article'));
+        $routes->add('home', new Route('/home'));
+        $routes->addAlias('legacy_article', 'old_article');
+        $routes->addAlias('old_article', 'article');
+        $homepage = $routes->addAlias('homepage', 'home');
+
+        $routes->remove($name);
+
+        $loader = $this->createStub(LoaderInterface::class);
+        $loader->method('load')->willReturn($routes);
+
+        $this->assertSame('/home', $this->getRouter($loader)->generate('home'));
+        $this->assertSame(['homepage' => $homepage], $routes->getAliases());
     }
 
     public function testGeneratorIsCreatedIfCacheIsNotConfiguredNotCompiled()

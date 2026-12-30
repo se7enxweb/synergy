@@ -11,6 +11,7 @@
 
 namespace Symfony\Component\Workflow\Tests;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Workflow\DefinitionBuilder;
 use Symfony\Component\Workflow\Metadata\InMemoryMetadataStore;
@@ -25,6 +26,45 @@ class DefinitionBuilderTest extends TestCase
         $definition = $builder->build();
 
         $this->assertEquals(['b'], $definition->getInitialPlaces());
+    }
+
+    #[TestWith(['draft'])]
+    #[TestWith([['draft', 'copyedit']])]
+    public function testSetInitialPlacesBeforeAddingPlaces(string|array $initialPlaces)
+    {
+        $builder = new DefinitionBuilder();
+        $builder->setInitialPlaces($initialPlaces);
+        $builder->addPlaces(['review', 'draft', 'copyedit']);
+
+        $this->assertSame((array) $initialPlaces, $builder->build()->getInitialPlaces());
+    }
+
+    public function testClearResetsPlacesAndInitialPlaces()
+    {
+        $builder = new DefinitionBuilder(['a', 'b']);
+        $builder->setInitialPlaces('b');
+
+        $definition = $builder->clear()->addPlace('c')->build();
+
+        $this->assertSame(['c' => 'c'], $definition->getPlaces());
+        $this->assertSame(['c'], $definition->getInitialPlaces());
+    }
+
+    public function testClearRemovesTransitions()
+    {
+        $builder = new DefinitionBuilder(['a', 'b'], [new Transition('publish', 'a', 'b')]);
+        $builder->clear()->addPlaces(['a', 'b']);
+
+        $this->assertSame([], $builder->build()->getTransitions());
+    }
+
+    public function testClearResetsMetadataStore()
+    {
+        $store = new InMemoryMetadataStore();
+        $builder = new DefinitionBuilder(['a']);
+        $builder->setMetadataStore($store);
+
+        $this->assertNotSame($store, $builder->clear()->addPlace('a')->build()->getMetadataStore());
     }
 
     public function testAddTransition()

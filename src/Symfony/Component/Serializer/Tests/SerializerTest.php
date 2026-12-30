@@ -20,6 +20,7 @@ use Symfony\Component\PropertyInfo\Extractor\ReflectionExtractor;
 use Symfony\Component\PropertyInfo\PropertyInfoExtractor;
 use Symfony\Component\Serializer\Attribute\DiscriminatorMap;
 use Symfony\Component\Serializer\Encoder\CsvEncoder;
+use Symfony\Component\Serializer\Encoder\JsonDecode;
 use Symfony\Component\Serializer\Encoder\JsonEncoder;
 use Symfony\Component\Serializer\Encoder\XmlEncoder;
 use Symfony\Component\Serializer\Exception\ExtraAttributesException;
@@ -82,6 +83,7 @@ use Symfony\Component\Serializer\Tests\Fixtures\Php74Full;
 use Symfony\Component\Serializer\Tests\Fixtures\Php80WithOptionalConstructorParameter;
 use Symfony\Component\Serializer\Tests\Fixtures\Php80WithPromotedTypedConstructor;
 use Symfony\Component\Serializer\Tests\Fixtures\RecursiveConstructorDummy;
+use Symfony\Component\Serializer\Tests\Fixtures\RecursiveListConstructorDummy;
 use Symfony\Component\Serializer\Tests\Fixtures\RecursiveVariadicConstructorDummy;
 use Symfony\Component\Serializer\Tests\Fixtures\TraversableDummy;
 use Symfony\Component\Serializer\Tests\Fixtures\TrueBuiltInDummy;
@@ -155,6 +157,28 @@ class SerializerTest extends TestCase
         $serializer = new Serializer([], ['json' => new JsonEncoder()]);
         $result = $serializer->serialize(new TraversableDummy(), 'json');
         $this->assertEquals('{"foo":"foo","bar":"bar"}', $result);
+    }
+
+    public function testNormalizeGeneratorWithRepeatedKeys()
+    {
+        $generator = (static function () {
+            yield from ['a', 'b'];
+            yield from ['c', 'd', 'e'];
+        })();
+
+        $this->assertSame(['a', 'b', 'c', 'd', 'e'], (new Serializer())->normalize($generator));
+    }
+
+    public function testNormalizeTraversableKeepsItsKeys()
+    {
+        $generator = (static function () {
+            yield 3 => 'a';
+            yield 'foo' => 'b';
+            yield 0 => 'c';
+            yield 'foo' => 'd';
+        })();
+
+        $this->assertSame([3 => 'a', 'foo' => 'd', 0 => 'c'], (new Serializer())->normalize($generator));
     }
 
     public function testNormalizeGivesPriorityToInterfaceOverTraversable()
@@ -1003,9 +1027,7 @@ class SerializerTest extends TestCase
 
     public static function provideDeeplyNestedUnionTypes(): iterable
     {
-        $nest = static function (string $end): string {
-            return str_repeat('{"child":', 14).'null'.str_repeat($end, 14);
-        };
+        $nest = static fn (string $end): string => str_repeat('{"child":', 14).'null'.str_repeat($end, 14);
         $extraMessage = 'Extra attributes are not allowed ("'.str_repeat('child.', 13).'extra" is unknown).';
 
         yield 'no type accepts the values' => [$nest(',"v":[]}'), [], NotNormalizableValueException::class, \sprintf('The type of the "v" attribute for class "%s" must be one of "string" ("array" given).', DummyNestedUnionB::class)];
@@ -1173,7 +1195,7 @@ class SerializerTest extends TestCase
         /** @var PartialDenormalizationException $th */
         $this->assertInstanceOf(Php74Full::class, $th->getData());
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'expectedTypes' => $e->getExpectedTypes(),
             'path' => $e->getPath(),
@@ -1386,7 +1408,7 @@ class SerializerTest extends TestCase
         $this->assertInstanceOf(Php74Full::class, $th->getData()[0]);
         $this->assertInstanceOf(Php74Full::class, $th->getData()[1]);
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'expectedTypes' => $e->getExpectedTypes(),
             'path' => $e->getPath(),
@@ -1441,7 +1463,7 @@ class SerializerTest extends TestCase
 
         $this->assertInstanceOf(Php74Full::class, $th->getData());
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'expectedTypes' => $e->getExpectedTypes(),
             'path' => $e->getPath(),
@@ -1655,7 +1677,7 @@ class SerializerTest extends TestCase
 
         $this->assertSame($expectedExtraAttributesException, $extraAttributesExceptionAsArray);
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'expectedTypes' => $e->getExpectedTypes(),
             'path' => $e->getPath(),
@@ -1703,7 +1725,7 @@ class SerializerTest extends TestCase
         /** @var PartialDenormalizationException $th */
         $this->assertInstanceOf(Php80WithPromotedTypedConstructor::class, $th->getData());
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'expectedTypes' => $e->getExpectedTypes(),
             'path' => $e->getPath(),
@@ -1768,10 +1790,10 @@ class SerializerTest extends TestCase
         $this->assertInstanceOf(WithTypedConstructor::class, $object = $th->getData());
 
         $this->assertSame('some string', $object->string);
-        $this->assertTrue($object->bool);
-        $this->assertSame(1, $object->int);
+        $this->assertNull($object->bool);
+        $this->assertNull($object->int);
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'expectedTypes' => $e->getExpectedTypes(),
             'path' => $e->getPath(),
@@ -1803,6 +1825,65 @@ class SerializerTest extends TestCase
         $this->assertSame($expected, $exceptionsAsArray);
     }
 
+    public function testCollectDenormalizationErrorsDoesNotPassInvalidArgumentsToTheConstructor()
+    {
+        $extractor = new PropertyInfoExtractor([], [new ReflectionExtractor()]);
+        $serializer = new Serializer([new ObjectNormalizer(null, null, null, $extractor)], ['json' => new JsonEncoder()]);
+
+        ConstructorCallsDummy::$constructed = 0;
+
+        try {
+            $serializer->deserialize('{"sortOrder": 1.5, "name": "foo"}', ConstructorCallsDummy::class, 'json', [
+                DenormalizerInterface::COLLECT_DENORMALIZATION_ERRORS => true,
+            ]);
+
+            $this->fail();
+        } catch (PartialDenormalizationException $e) {
+        }
+
+        $this->assertSame(0, ConstructorCallsDummy::$constructed);
+        $this->assertCount(1, $e->getNotNormalizableValueErrors());
+        $this->assertSame('sortOrder', $e->getNotNormalizableValueErrors()[0]->getPath());
+        $this->assertSame('float', $e->getNotNormalizableValueErrors()[0]->getCurrentType());
+
+        $this->assertInstanceOf(ConstructorCallsDummy::class, $object = $e->getData());
+        $this->assertSame('foo', $object->name);
+        $this->assertFalse((new \ReflectionProperty($object, 'sortOrder'))->isInitialized($object));
+    }
+
+    public function testCollectDenormalizationErrorsChecksVariadicArguments()
+    {
+        $extractor = new PropertyInfoExtractor([], [new ReflectionExtractor()]);
+        $serializer = new Serializer([new ObjectNormalizer(null, null, null, $extractor)]);
+
+        VariadicIntDummy::$constructed = 0;
+
+        try {
+            $serializer->denormalize(['ints' => [1, 1.5, 3, true]], VariadicIntDummy::class, null, [
+                DenormalizerInterface::COLLECT_DENORMALIZATION_ERRORS => true,
+            ]);
+
+            $this->fail();
+        } catch (PartialDenormalizationException $e) {
+        }
+
+        $this->assertSame(0, VariadicIntDummy::$constructed);
+        $this->assertSame([['ints', 'float']], \array_map(static fn (NotNormalizableValueException $e) => [$e->getPath(), $e->getCurrentType()], $e->getNotNormalizableValueErrors()));
+        $this->assertSame([0 => 1, 2 => 3], $e->getData()->ints);
+    }
+
+    public function testInvalidVariadicArgumentThrowsNotNormalizableValueException()
+    {
+        $extractor = new PropertyInfoExtractor([], [new ReflectionExtractor()]);
+        $serializer = new Serializer([new ObjectNormalizer(null, null, null, $extractor)]);
+
+        $this->assertSame([1, 2], $serializer->denormalize(['ints' => [1, 2]], VariadicIntDummy::class)->ints);
+
+        $this->expectException(NotNormalizableValueException::class);
+
+        $serializer->denormalize(['ints' => [1, 'foo']], VariadicIntDummy::class);
+    }
+
     public function testCollectDenormalizationErrorsWithUnionConstructorTypes()
     {
         $json = '{}';
@@ -1825,7 +1906,7 @@ class SerializerTest extends TestCase
             $this->assertInstanceOf(PartialDenormalizationException::class, $th);
         }
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'expectedTypes' => $e->getExpectedTypes(),
             'path' => $e->getPath(),
@@ -1857,6 +1938,23 @@ class SerializerTest extends TestCase
         $this->assertSame($expected, $exceptionsAsArray);
     }
 
+    public function testAllTypesOfAUnionAreTriedWhenCollectingErrors()
+    {
+        $serializer = new Serializer([new ObjectNormalizer(null, null, null, new PropertyInfoExtractor([], [new ReflectionExtractor()]))], ['json' => new JsonEncoder()]);
+        $context = [DenormalizerInterface::COLLECT_DENORMALIZATION_ERRORS => true];
+
+        $this->assertEquals(new DummyPayment(new DummyCard('42')), $serializer->deserialize('{"method":{"number":"42"}}', DummyPayment::class, 'json', $context));
+        $this->assertEquals(new DummyPayment(new DummyTransfer('GB1')), $serializer->deserialize('{"method":{"iban":"GB1"}}', DummyPayment::class, 'json', $context));
+        $this->assertEquals(new DummyPayment(new DummyTransfer('GB1')), $serializer->deserialize('{"method":{"iban":"GB1"}}', DummyPayment::class, 'json', $context + [JsonDecode::ASSOCIATIVE => false]));
+
+        try {
+            $serializer->deserialize('{"method":{"iban":1}}', DummyPayment::class, 'json', $context);
+            $this->fail('An exception should have been thrown.');
+        } catch (PartialDenormalizationException $e) {
+            $this->assertSame(['method.number'], \array_map(static fn (NotNormalizableValueException $e): ?string => $e->getPath(), $e->getNotNormalizableValueErrors()));
+        }
+    }
+
     public function testCollectDenormalizationErrorsWithEnumConstructor()
     {
         $serializer = new Serializer(
@@ -1875,7 +1973,7 @@ class SerializerTest extends TestCase
             $this->assertInstanceOf(PartialDenormalizationException::class, $th);
         }
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'useMessageForUser' => $e->canUseMessageForUser(),
             'message' => $e->getMessage(),
@@ -1914,7 +2012,7 @@ class SerializerTest extends TestCase
             $this->assertInstanceOf(PartialDenormalizationException::class, $e);
         }
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'useMessageForUser' => $e->canUseMessageForUser(),
             'message' => $e->getMessage(),
@@ -1947,7 +2045,7 @@ class SerializerTest extends TestCase
             ]);
             self::fail(\sprintf('Failed asserting that exception of type "%s" is thrown.', PartialDenormalizationException::class));
         } catch (PartialDenormalizationException $e) {
-            $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $error): array => [
+            $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $error): array => [
                 'currentType' => $error->getCurrentType(),
                 'path' => $error->getPath(),
                 'useMessageForUser' => $error->canUseMessageForUser(),
@@ -2125,7 +2223,7 @@ class SerializerTest extends TestCase
             ]);
             $this->fail(\sprintf('Expected "%s" to be thrown.', PartialDenormalizationException::class));
         } catch (PartialDenormalizationException $e) {
-            $this->assertSame(['value', 'child.value', 'child.child.value'], array_map(static fn ($error) => $error->getPath(), $e->getNotNormalizableValueErrors()));
+            $this->assertSame(['value', 'child.value', 'child.child.value'], \array_map(static fn ($error) => $error->getPath(), $e->getNotNormalizableValueErrors()));
         }
     }
 
@@ -2405,7 +2503,7 @@ class SerializerTest extends TestCase
         $this->assertFalse(isset($object->two));
         $this->assertSame('three string', $object->three);
 
-        $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $e): array => [
+        $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $e): array => [
             'currentType' => $e->getCurrentType(),
             'expectedTypes' => $e->getExpectedTypes(),
             'path' => $e->getPath(),
@@ -2505,7 +2603,7 @@ class SerializerTest extends TestCase
             $this->assertIsArray($e->getNotNormalizableValueErrors());
             $this->assertCount(2, $e->getNotNormalizableValueErrors(), 'Expected two denormalization errors');
 
-            $exceptionsAsArray = array_map(static fn (NotNormalizableValueException $ex): array => [
+            $exceptionsAsArray = \array_map(static fn (NotNormalizableValueException $ex): array => [
                 'currentType' => $ex->getCurrentType(),
                 'expectedTypes' => $ex->getExpectedTypes(),
                 'path' => $ex->getPath(),
@@ -2575,9 +2673,7 @@ class SerializerTest extends TestCase
         }
         $this->assertSame('leaf', $object->name);
 
-        $this->assertSame($expectedPaths, array_map(function (NotNormalizableValueException $e) {
-            return $e->getPath();
-        }, $e->getNotNormalizableValueErrors()));
+        $this->assertSame($expectedPaths, \array_map(static fn (NotNormalizableValueException $e) => $e->getPath(), $e->getNotNormalizableValueErrors()));
     }
 
     public static function provideRecursiveConstructorClasses(): iterable
@@ -2594,11 +2690,67 @@ class SerializerTest extends TestCase
         }
         yield [RecursiveVariadicConstructorDummy::class, '{"name":"leaf","children":[]}', '{"name":[],"children":[%s]}', $paths];
     }
+
+    public function testPartialDenormalizationDoesNotDenormalizeFailedConstructorArgumentsAgain()
+    {
+        // each list fails at its last key, after the nested object it holds
+        $json = '{"children":[],"name":"leaf"}';
+        for ($i = 0; $i < 10; ++$i) {
+            $json = \sprintf('{"children":{"0":%s,"key":null},"name":[]}', $json);
+        }
+
+        $extractor = new PropertyInfoExtractor([], [new PhpDocExtractor(), new ReflectionExtractor()]);
+        $serializer = new Serializer([new ArrayDenormalizer(), new ObjectNormalizer(null, null, null, $extractor)], ['json' => new JsonEncoder()]);
+
+        RecursiveListConstructorDummy::$constructed = 0;
+        try {
+            $serializer->deserialize($json, RecursiveListConstructorDummy::class, 'json', [
+                DenormalizerInterface::COLLECT_DENORMALIZATION_ERRORS => true,
+            ]);
+
+            $this->fail();
+        } catch (PartialDenormalizationException $e) {
+        }
+
+        $this->assertSame(1, RecursiveListConstructorDummy::$constructed);
+        $this->assertNull($e->getData()->children);
+        $this->assertNull($e->getData()->name);
+
+        $expectedPaths = [];
+        for ($i = 9; $i >= 0; --$i) {
+            $expectedPaths[] = str_repeat('children[0].', $i).'children[key]';
+            $expectedPaths[] = str_repeat('children[0].', $i).'name';
+        }
+
+        $this->assertSame($expectedPaths, \array_map(static fn (NotNormalizableValueException $e) => $e->getPath(), $e->getNotNormalizableValueErrors()));
+    }
+}
+
+class VariadicIntDummy
+{
+    public static int $constructed = 0;
+    public array $ints;
+
+    public function __construct(int ...$ints)
+    {
+        ++self::$constructed;
+        $this->ints = $ints;
+    }
+}
+
+class ConstructorCallsDummy
+{
+    public static int $constructed = 0;
+
+    public function __construct(public ?int $sortOrder = null, public string $name = 'default')
+    {
+        ++self::$constructed;
+    }
 }
 
 class NestedObjectDummy
 {
-    public function __construct(public int $value, public ?NestedObjectDummy $child = null)
+    public function __construct(public int $value, public ?self $child = null)
     {
     }
 }
@@ -2729,6 +2881,27 @@ class DummyCTypeForUnion
     public function __construct($c)
     {
         $this->c = $c;
+    }
+}
+
+class DummyCard
+{
+    public function __construct(public string $number)
+    {
+    }
+}
+
+class DummyTransfer
+{
+    public function __construct(public string $iban)
+    {
+    }
+}
+
+class DummyPayment
+{
+    public function __construct(public DummyCard|DummyTransfer $method)
+    {
     }
 }
 

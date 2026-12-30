@@ -8,6 +8,21 @@ Read more about this in the [Symfony documentation](https://symfony.com/doc/8.3/
 
 If you're upgrading from a version below 8.2, follow the [8.2 upgrade guide](UPGRADE-8.2.md) first.
 
+AssetMapper
+-----------
+
+ * Passing no `--target` option to `importmap:update` is deprecated.
+   Pass `--target=latest` to keep updating to the latest version, including major releases, or `--target=compatible` to adopt the Symfony 9.0 default.
+   The `compatible` target uses a Composer-style caret constraint based on each installed version: `1.2.3` is treated as `^1.2.3`, `0.2.3` as `^0.2.3`, and `0.0.3` as `^0.0.3`.
+   Use `--target=patch` to stay within the installed minor version, or `--target=minor` to stay within the installed major version.
+   The configured minimum release age applies to every target.
+
+BrowserKit
+----------
+
+ * `AbstractBrowser::setMaxRedirects()` now allows the given number of redirects. Before, `setMaxRedirects(1)` followed two redirects.
+   If a test fails with "The maximum number (1) of redirections was reached.", increase the limit by one.
+
 Cache
 -----
 
@@ -29,6 +44,12 @@ Cache
    Since the table only contains cached data, you can also drop it: the adapter creates it again on the next save.
    Tables on MySQL, Oracle and SQLite can be kept as they are, since their columns can store timestamps until 2106 at least.
  * Deprecate nesting `DeflateMarshaller` decorators. Use a single decorator and clear the affected cache pool.
+
+DependencyInjection
+-------------------
+
+ * Deprecate registering bundles that have constructor parameters, use the configuration of the bundle or container parameters instead.
+   The kernel caches the list of its bundles, and creates them by itself on the next boots.
 
 DoctrineBridge
 --------------
@@ -126,6 +147,32 @@ Form
  * The normalized data of `NumberType` and `MoneyType` is now a numeric string instead of a float when the `input` option is `string`, except for a `MoneyType` with a `divisor` other than 1. Listeners of the `SUBMIT` event must set a numeric string too
  * Deprecate not implementing `collectRenderingTrace()` in classes implementing `FormDataCollectorInterface`; the method will be added to the interface in 9.0
 
+HttpClient
+----------
+
+ * Deprecate sending credentials from the default options to an origin other than the one of the default `base_uri` option.
+   This covers the `auth_basic`, `auth_bearer` and `auth_ntlm` options and the `Authorization` and `Cookie` headers given to `HttpClient::create()`, to `withOptions()` or in the `http_client.default_options` configuration.
+   Such credentials are sent to every URL the client requests, even when an absolute URL points to another host.
+   In 9.0, they will only be sent to the origin of the default `base_uri` option.
+   Set `base_uri` to the origin they belong to (absolute URLs keep working), pass them as options of the request, or use `ScopingHttpClient::forBaseUris()`.
+   In the `http_client` configuration, move them to a scoped client that has a `base_uri`.
+
+   *Before*
+   ```php
+   $client = HttpClient::create(['auth_bearer' => $token]);
+   ```
+
+   *After*
+   ```php
+   $client = HttpClient::create(['base_uri' => 'https://api.example.com/', 'auth_bearer' => $token]);
+   ```
+
+ * Deprecate setting the `Authorization` and `Cookie` headers in the `http_client.default_options` configuration, define a scoped client with a `base_uri` or a `scope` option instead
+
+ * `DefaultRedactor` now also masks the `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `AWSAccessKeyId`, `Signature`, `sig` and `X-Goog-Signature` parameters.
+   HAR files recorded by `RecorderHttpClient` with these parameters in the URL or in a form body don't match on replay anymore.
+   Record them again, or list these parameters in the `http_client.recorder.redact_except` option.
+
 HttpFoundation
 --------------
 
@@ -167,6 +214,25 @@ JsonStreamer
    Before, one of the two properties was ignored.
    Give each property its own streamed name, or make the property that must not be streamed non-public
 
+KeyManagement
+-------------
+
+ * [BC BREAK] The HashiCorp Vault bridge now sends AAD as Vault's `associated_data` parameter and no longer sends a `context`.
+   If your Transit keys were created with `derived=true`, add the `derived` option to the DSN to keep the previous behavior.
+   This includes the keys that Vault created on their first `encrypt` call (upsert), since the bridge always sent a `context`.
+   Without the option, encrypting with such a key fails with a "missing 'context' for key derivation" error and decrypting throws a `DecryptionFailedException`:
+
+   ```diff
+   -hashicorp-vault-transit://token@vault.example.com:8200/v1/
+   +hashicorp-vault-transit://token@vault.example.com:8200/v1/?derived=1
+   ```
+
+   If you create `TransitKms` yourself, for example with a `KubernetesAuthTokenProvider`, set its `$derivedKeys` argument instead.
+ * The HashiCorp Vault bridge needs Vault 1.13 or later to enforce a non-empty AAD on keys not created with `derived=true`.
+   Before, such an AAD was refused with an `UnsupportedOperationException`.
+   On Vault 1.11 and 1.12, the bridge still refuses it, but Vault 1.10 and older ignore `associated_data` without any warning: encryption succeeds, the ciphertext is not bound to the AAD and decrypts with any AAD.
+   The bridge cannot detect it, so upgrade Vault before or with Symfony.
+
 Lock
 ----
 
@@ -195,6 +261,14 @@ Messenger
  * Deprecate setting the `serializer` option of the Redis transport to another value than `0` (`\Redis::SERIALIZER_NONE`).
    The transport now ignores the value `1` (`\Redis::SERIALIZER_PHP`) and still consumes the messages queued with it.
    With another value, consume the queued messages before removing the option, or they will fail to decode.
+ * The Redis transport now requires permission to execute `EVAL` when keeping messages alive or releasing them.
+   If you restrict Redis commands using ACLs, allow `EVAL` (`+eval`) for the transport user.
+
+Notifier
+--------
+
+ * Deprecate `symfony/fake-chat-notifier` and `symfony/fake-sms-notifier`, use `symfony/mailer-notifier` or `symfony/logger-notifier` instead.
+   Replace `fakechat+email://` or `fakesms+email://` with `mailer://`, and `fakechat+logger://` or `fakesms+logger://` with `logger://`. Keep the DSN host and query options.
 
 Process
 -------
@@ -203,6 +277,13 @@ Process
    Commands that check whether their standard input is a pipe can behave differently.
    Commands that wait for data on their standard input with epoll can hang, for example Python scripts that use `loop.connect_read_pipe()` from `asyncio`.
    Call `setInput('')` to keep the pipe
+
+Security
+--------
+
+ * Deprecate denying access to a request that matches an `access_control` rule requiring only `PUBLIC_ACCESS`.
+   Such requests are already granted without calling the voters on lazy firewalls; in 9.0 they will always be granted.
+   Use a request listener to block them instead
 
 Validator
 ---------
@@ -216,3 +297,4 @@ Validator
    ```php
    #[Assert\Cascade(exclude: ['comments'])]
    ```
+ * Deprecate not implementing `inLocale()` in classes implementing `ContextualValidatorInterface`; the method will be added to the interface in 9.0

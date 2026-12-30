@@ -32,6 +32,17 @@ class SlidingWindowLimiterTest extends TestCase
         ClockMock::register(RateLimit::class);
     }
 
+    public function testByteQuotaDoesNotRefillAfterFourGiB()
+    {
+        if (8 > \PHP_INT_SIZE) {
+            $this->markTestSkipped('A four GiB quota requires 64-bit integers.');
+        }
+
+        $limiter = new SlidingWindowLimiter('bytes', 4294967296, new \DateInterval('PT1H'), new InMemoryStorage());
+        $this->assertTrue($limiter->consume(4294967296)->isAccepted());
+        $this->assertFalse($limiter->consume(1)->isAccepted());
+    }
+
     public function testConsume()
     {
         $limiter = $this->createLimiter();
@@ -52,6 +63,18 @@ class SlidingWindowLimiterTest extends TestCase
         $rateLimit = $limiter->consume(10);
         $this->assertTrue($rateLimit->isAccepted());
         $this->assertSame(10, $rateLimit->getLimit());
+        $this->assertSame(0, $rateLimit->getRemainingTokens());
+    }
+
+    public function testConsumeDoesNotReturnNegativeRemainingTokensOnFloatBoundary()
+    {
+        $limiter = new SlidingWindowLimiter('test', 10, new \DateInterval('PT10S'), $this->storage);
+        $limiter->consume(10);
+
+        sleep(19);
+
+        $rateLimit = $limiter->consume(10);
+        $this->assertTrue($rateLimit->isAccepted());
         $this->assertSame(0, $rateLimit->getRemainingTokens());
     }
 

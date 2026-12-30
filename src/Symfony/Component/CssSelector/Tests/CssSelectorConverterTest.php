@@ -14,6 +14,7 @@ namespace Symfony\Component\CssSelector\Tests;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\CssSelector\CssSelectorConverter;
+use Symfony\Component\CssSelector\Exception\ExpressionErrorException;
 use Symfony\Component\CssSelector\Exception\ParseException;
 
 class CssSelectorConverterTest extends TestCase
@@ -34,11 +35,29 @@ class CssSelectorConverterTest extends TestCase
         $this->assertEquals('descendant-or-self::h1', $converter->toXPath('H1'));
     }
 
+    #[DataProvider('provideExtraFunctionArguments')]
+    public function testRejectsExtraFunctionArguments(string $selector, bool $html)
+    {
+        $this->expectException(ExpressionErrorException::class);
+
+        (new CssSelectorConverter($html))->toXPath($selector);
+    }
+
+    public static function provideExtraFunctionArguments(): iterable
+    {
+        yield ['p:contains(foo bar)', true];
+        yield ['p:lang(en fr)', true];
+        yield ['p:lang(en fr)', false];
+    }
+
     public function testCssToXPathXml()
     {
         $converter = new CssSelectorConverter(false);
 
         $this->assertEquals('descendant-or-self::H1', $converter->toXPath('H1'));
+        $this->assertEquals('descendant-or-self::ns:*', $converter->toXPath('ns|*'));
+        $this->assertEquals("descendant-or-self::ns:*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')]", $converter->toXPath('ns|*.foo'));
+        $this->assertEquals("descendant-or-self::ns:*[@id = 'bar']", $converter->toXPath('ns|*#bar'));
 
         $converter = new CssSelectorConverter(false);
         // Test the cache layer
@@ -104,9 +123,9 @@ class CssSelectorConverterTest extends TestCase
             ['h1[class*="foo bar"]', "h1[@class and contains(@class, 'foo bar')]"],
             ['h1[foo|class*="foo bar"]', "h1[@foo:class and contains(@foo:class, 'foo bar')]"],
             ['h1[class]', 'h1[@class]'],
-            ['h1 .foo', "h1/descendant-or-self::*/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')]"],
-            ['h1 #foo', "h1/descendant-or-self::*/*[@id = 'foo']"],
-            ['h1 [class*=foo]', "h1/descendant-or-self::*/*[@class and contains(@class, 'foo')]"],
+            ['h1 .foo', "h1/descendant::*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')]"],
+            ['h1 #foo', "h1/descendant::*[@id = 'foo']"],
+            ['h1 [class*=foo]', "h1/descendant::*[@class and contains(@class, 'foo')]"],
             ['div>.foo', "div/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')]"],
             ['div > .foo', "div/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')]"],
         ];

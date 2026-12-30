@@ -189,6 +189,49 @@ class YamlReferenceDumperTest extends TestCase
         ], Yaml::parse($reference));
     }
 
+    public function testDumpEmptyArrayDefaultValueWithArrayExample()
+    {
+        $treeBuilder = new TreeBuilder('acme_root');
+        $treeBuilder->getRootNode()
+            ->children()
+                ->variableNode('options')
+                    ->defaultValue([])
+                    ->example(['timeout' => 10, 'headers' => ['X-Foo' => 'bar']])
+                ->end()
+            ->end()
+        ;
+
+        $dumper = new YamlReferenceDumper();
+        $reference = $dumper->dumpNode($treeBuilder->buildTree());
+
+        $this->assertSame(<<<'EOL'
+            acme_root:
+                options:              []
+
+                    # Examples:
+                    # timeout:             10
+                    # headers:             { X-Foo: bar }
+
+            EOL, $reference);
+        $this->assertSame(['acme_root' => ['options' => []]], Yaml::parse($reference));
+    }
+
+    public function testDumpExamplesThatAreFalsy()
+    {
+        $treeBuilder = new TreeBuilder('acme_root');
+        $treeBuilder->getRootNode()
+            ->children()
+                ->scalarNode('zero')->example('0')->end()
+                ->scalarNode('empty')->example('')->end()
+            ->end()
+        ;
+
+        $reference = (new YamlReferenceDumper())->dumpNode($treeBuilder->buildTree());
+
+        $this->assertStringContainsString("zero:                 ~ # Example: '0'\n", $reference);
+        $this->assertStringContainsString("empty:                ~ # Example: ''\n", $reference);
+    }
+
     private function getConfigurationAsString(): string
     {
         return file_get_contents(__DIR__.'/../../Fixtures/Configuration/ExampleConfiguration.yaml');

@@ -157,13 +157,14 @@ class RedisStore implements PersistingStoreInterface
 
     public function exists(Key $key): bool
     {
-        $score = $this->redis->zScore(\sprintf('{%s}:weight', $key), $this->getUniqueToken($key));
+        // Expired entries stay in the sorted sets until the next acquisition
+        $expiration = $this->redis->zScore(\sprintf('{%s}:time', $key), $this->getUniqueToken($key));
 
-        if ($score instanceof ErrorInterface) {
-            throw new SemaphoreStorageException($score->getMessage());
+        if ($expiration instanceof ErrorInterface) {
+            throw new SemaphoreStorageException($expiration->getMessage());
         }
 
-        return (bool) $score;
+        return (float) $expiration > microtime(true);
     }
 
     /**
@@ -187,19 +188,7 @@ class RedisStore implements PersistingStoreInterface
             if (null !== ($err = $this->redis->getLastError()) && str_starts_with($err, self::NO_SCRIPT_ERROR_MESSAGE_PREFIX)) {
                 $this->redis->clearLastError();
 
-                if ($this->redis instanceof \RedisCluster || $this->redis instanceof RelayCluster) {
-                    foreach ($this->redis->_masters() as $master) {
-                        $this->redis->script($master, 'LOAD', $script);
-                    }
-                } else {
-                    $this->redis->script('LOAD', $script);
-                }
-
-                if (null !== $err = $this->redis->getLastError()) {
-                    throw new SemaphoreStorageException($err);
-                }
-
-                $result = $this->redis->evalSha($scriptSha, array_merge([$resource], $args), 1);
+                $result = $this->redis->eval($script, array_merge([$resource], $args), 1);
             }
 
             if (null !== $err = $this->redis->getLastError()) {
@@ -216,13 +205,7 @@ class RedisStore implements PersistingStoreInterface
             if (null !== ($err = $client->getLastError()) && str_starts_with($err, self::NO_SCRIPT_ERROR_MESSAGE_PREFIX)) {
                 $client->clearLastError();
 
-                $client->script('LOAD', $script);
-
-                if (null !== $err = $client->getLastError()) {
-                    throw new SemaphoreStorageException($err);
-                }
-
-                $result = $client->evalSha($scriptSha, array_merge([$resource], $args), 1);
+                $result = $client->eval($script, array_merge([$resource], $args), 1);
             }
 
             if (null !== $err = $client->getLastError()) {
@@ -242,15 +225,7 @@ class RedisStore implements PersistingStoreInterface
                 }
             }
 
-            if ($this->redis->getConnection() instanceof \Predis\Connection\Cluster\ClusterInterface) {
-                foreach ($this->redis as $connection) {
-                    $this->handlePredisError(static fn () => $connection->script('LOAD', $script));
-                }
-            } else {
-                $this->handlePredisError(fn () => $this->redis->script('LOAD', $script));
-            }
-
-            return $this->handlePredisError(fn () => $this->redis->evalSha($scriptSha, 1, $resource, ...$args));
+            return $this->handlePredisError(fn () => $this->redis->eval($script, 1, $resource, ...$args));
         }
 
         throw new InvalidArgumentException(\sprintf('"%s()" expects being initialized with a Redis, RedisArray, RedisCluster or Predis\ClientInterface, "%s" given.', __METHOD__, get_debug_type($this->redis)));

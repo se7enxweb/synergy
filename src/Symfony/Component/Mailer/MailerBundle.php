@@ -381,6 +381,7 @@ class MailerBundle extends AbstractBundle
             Bridge\Brevo\Transport\BrevoTransportFactory::class => ['symfony/brevo-mailer', 'mailer.transport_factory.brevo'],
             Bridge\Cloudflare\Transport\CloudflareTransportFactory::class => ['symfony/cloudflare-mailer', 'mailer.transport_factory.cloudflare'],
             Bridge\Google\Transport\GmailTransportFactory::class => ['symfony/google-mailer', 'mailer.transport_factory.gmail'],
+            Bridge\Groundmail\Transport\GroundmailTransportFactory::class => ['symfony/groundmail-mailer', 'mailer.transport_factory.groundmail'],
             Bridge\Infobip\Transport\InfobipTransportFactory::class => ['symfony/infobip-mailer', 'mailer.transport_factory.infobip'],
             Bridge\MailerSend\Transport\MailerSendTransportFactory::class => ['symfony/mailer-send-mailer', 'mailer.transport_factory.mailersend'],
             Bridge\Mailgun\Transport\MailgunTransportFactory::class => ['symfony/mailgun-mailer', 'mailer.transport_factory.mailgun'],
@@ -394,9 +395,13 @@ class MailerBundle extends AbstractBundle
             Bridge\Postmark\Transport\PostmarkTransportFactory::class => ['symfony/postmark-mailer', 'mailer.transport_factory.postmark'],
             Bridge\PufferPost\Transport\PufferPostTransportFactory::class => ['symfony/puffer-post-mailer', 'mailer.transport_factory.pufferpost'],
             Bridge\Mailtrap\Transport\MailtrapTransportFactory::class => ['symfony/mailtrap-mailer', 'mailer.transport_factory.mailtrap'],
+            Bridge\Mailway\Transport\MailwayTransportFactory::class => ['symfony/mailway-mailer', 'mailer.transport_factory.mailway'],
             Bridge\Resend\Transport\ResendTransportFactory::class => ['symfony/resend-mailer', 'mailer.transport_factory.resend'],
             Bridge\Scaleway\Transport\ScalewayTransportFactory::class => ['symfony/scaleway-mailer', 'mailer.transport_factory.scaleway'],
             Bridge\Sendgrid\Transport\SendgridTransportFactory::class => ['symfony/sendgrid-mailer', 'mailer.transport_factory.sendgrid'],
+            Bridge\Sendly\Transport\SendlyTransportFactory::class => ['symfony/sendly-mailer', 'mailer.transport_factory.sendly'],
+            Bridge\Sendora\Transport\SendoraTransportFactory::class => ['symfony/sendora-mailer', 'mailer.transport_factory.sendora'],
+            Bridge\SendPulse\Transport\SendPulseTransportFactory::class => ['symfony/send-pulse-mailer', 'mailer.transport_factory.sendpulse'],
             Bridge\Amazon\Transport\SesTransportFactory::class => ['symfony/amazon-mailer', 'mailer.transport_factory.amazon'],
             Bridge\Sweego\Transport\SweegoTransportFactory::class => ['symfony/sweego-mailer', 'mailer.transport_factory.sweego'],
             Bridge\Teneo\Transport\TeneoTransportFactory::class => ['symfony/teneo-mailer', 'mailer.transport_factory.teneo'],
@@ -519,6 +524,7 @@ class MailerBundle extends AbstractBundle
                 Bridge\AhaSend\Webhook\AhaSendRequestParser::class => ['symfony/aha-send-mailer', 'mailer.webhook.request_parser.ahasend'],
                 Bridge\Azure\Webhook\AzureRequestParser::class => ['symfony/azure-mailer', 'mailer.webhook.request_parser.azure'],
                 Bridge\Brevo\Webhook\BrevoRequestParser::class => ['symfony/brevo-mailer', 'mailer.webhook.request_parser.brevo'],
+                Bridge\Groundmail\Webhook\GroundmailRequestParser::class => ['symfony/groundmail-mailer', 'mailer.webhook.request_parser.groundmail'],
                 Bridge\MailerSend\Webhook\MailerSendRequestParser::class => ['symfony/mailer-send-mailer', 'mailer.webhook.request_parser.mailersend'],
                 Bridge\Mailchimp\Webhook\MailchimpRequestParser::class => ['symfony/mailchimp-mailer', 'mailer.webhook.request_parser.mailchimp'],
                 Bridge\Mailgun\Webhook\MailgunRequestParser::class => ['symfony/mailgun-mailer', 'mailer.webhook.request_parser.mailgun'],
@@ -526,9 +532,11 @@ class MailerBundle extends AbstractBundle
                 Bridge\Mailomat\Webhook\MailomatRequestParser::class => ['symfony/mailomat-mailer', 'mailer.webhook.request_parser.mailomat'],
                 Bridge\Postmark\Webhook\PostmarkRequestParser::class => ['symfony/postmark-mailer', 'mailer.webhook.request_parser.postmark'],
                 Bridge\Mailtrap\Webhook\MailtrapRequestParser::class => ['symfony/mailtrap-mailer', 'mailer.webhook.request_parser.mailtrap'],
+                Bridge\Mailway\Webhook\MailwayRequestParser::class => ['symfony/mailway-mailer', 'mailer.webhook.request_parser.mailway'],
                 Bridge\Resend\Webhook\ResendRequestParser::class => ['symfony/resend-mailer', 'mailer.webhook.request_parser.resend'],
                 Bridge\Scaleway\Webhook\ScalewayRequestParser::class => ['symfony/scaleway-mailer', 'mailer.webhook.request_parser.scaleway'],
                 Bridge\Sendgrid\Webhook\SendgridRequestParser::class => ['symfony/sendgrid-mailer', 'mailer.webhook.request_parser.sendgrid'],
+                Bridge\Sendora\Webhook\SendoraRequestParser::class => ['symfony/sendora-mailer', 'mailer.webhook.request_parser.sendora'],
                 Bridge\Sweego\Webhook\SweegoRequestParser::class => ['symfony/sweego-mailer', 'mailer.webhook.request_parser.sweego'],
                 Bridge\Teneo\Webhook\TeneoRequestParser::class => ['symfony/teneo-mailer', 'mailer.webhook.request_parser.teneo'],
                 Bridge\TurboSmtp\Webhook\TurboSmtpRequestParser::class => ['symfony/turbo-smtp-mailer', 'mailer.webhook.request_parser.turbosmtp'],
@@ -536,7 +544,10 @@ class MailerBundle extends AbstractBundle
 
             foreach ($webhookRequestParsers as $class => [$package, $service]) {
                 $target = 'mailer.'.substr(strrchr($service, '.'), 1);
-                $container->getAlias($class)->setDeprecated('symfony/mailer', '8.2', 'The "%alias_id%" alias is deprecated, use #[Target(\''.$target.'\')] with "'.RequestParserInterface::class.'" instead.');
+                // the parsers added since 8.2 have no such alias
+                if ($container->hasAlias($class)) {
+                    $container->getAlias($class)->setDeprecated('symfony/mailer', '8.2', 'The "%alias_id%" alias is deprecated, use #[Target(\''.$target.'\')] with "'.RequestParserInterface::class.'" instead.');
+                }
 
                 if (!ContainerBuilder::willBeAvailable($package, $class, ['symfony/mailer'])) {
                     $container->removeDefinition($service);

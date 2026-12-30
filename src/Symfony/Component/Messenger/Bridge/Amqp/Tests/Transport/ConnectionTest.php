@@ -16,6 +16,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use Symfony\Bridge\PhpUnit\ClockMock;
 use Symfony\Component\Messenger\Bridge\Amqp\Tests\Fixtures\DummyMessage;
 use Symfony\Component\Messenger\Bridge\Amqp\Transport\AmqpFactory;
 use Symfony\Component\Messenger\Bridge\Amqp\Transport\AmqpStamp;
@@ -116,6 +117,164 @@ class ConnectionTest extends TestCase
             ]),
             Connection::fromDsn('amqp://host/a+b%20c')
         );
+    }
+
+    public function testItGetsMultipleHostsFromTheDsn()
+    {
+        $this->assertEquals(
+            new Connection([
+                'host' => [
+                    ['host' => 'node1', 'port' => 1234],
+                    ['host' => 'node2', 'port' => 5673],
+                    ['host' => 'node3', 'port' => 1234],
+                ],
+                'port' => 1234,
+                'vhost' => '/',
+            ], [
+                'name' => self::DEFAULT_EXCHANGE_NAME,
+            ], [
+                self::DEFAULT_EXCHANGE_NAME => [],
+            ]),
+            Connection::fromDsn('amqp://node1:1234?host[node2:5673]&host[node3]')
+        );
+
+        $this->assertEquals(
+            new Connection([
+                'host' => [
+                    ['host' => 'node1', 'port' => 5671],
+                    ['host' => 'node2', 'port' => 5671],
+                ],
+                'port' => 5671,
+                'vhost' => '/',
+                'cacert' => '/etc/ssl/certs',
+            ], [
+                'name' => self::DEFAULT_EXCHANGE_NAME,
+            ], [
+                self::DEFAULT_EXCHANGE_NAME => [],
+            ]),
+            Connection::fromDsn('amqps://node1?host[node2]&cacert=/etc/ssl/certs')
+        );
+    }
+
+    #[TestWith(['amqp://node1?port=1234&host[node2]', []])]
+    #[TestWith(['amqp://node1?host[node2]', ['port' => 1234]])]
+    #[TestWith(['amqp://localhost:5673?host[node2]', ['host' => 'node1', 'port' => 1234]])]
+    public function testTheHostsOfTheDsnQueryUseTheHostAndPortOptions(string $dsn, array $options)
+    {
+        $this->assertEquals(
+            new Connection([
+                'host' => [
+                    ['host' => 'node1', 'port' => 1234],
+                    ['host' => 'node2', 'port' => 1234],
+                ],
+                'port' => 1234,
+                'vhost' => '/',
+            ], [
+                'name' => self::DEFAULT_EXCHANGE_NAME,
+            ], [
+                self::DEFAULT_EXCHANGE_NAME => [],
+            ]),
+            Connection::fromDsn($dsn, $options)
+        );
+    }
+
+    public function testTheHostQueryParameterStillOverridesTheHostOfTheDsn()
+    {
+        $this->assertEquals(
+            new Connection([
+                'host' => 'node2',
+                'port' => 5672,
+                'vhost' => '/',
+            ], [
+                'name' => self::DEFAULT_EXCHANGE_NAME,
+            ], [
+                self::DEFAULT_EXCHANGE_NAME => [],
+            ]),
+            Connection::fromDsn('amqp://node1?host=node2')
+        );
+    }
+
+    #[TestWith(['host[node2]=1', 'Invalid AMQP DSN: query parameter "host[node2]" does not take a value.'])]
+    #[TestWith(['host[node2][verify]=true', 'Invalid AMQP DSN: query parameter "host[node2]" does not take a value.'])]
+    #[TestWith(['host[]=node2', 'Invalid AMQP DSN: query parameter "host" must list hosts as keys, like "host[hostname:port]".'])]
+    #[TestWith(['host[node2:]', 'Invalid AMQP DSN: the port of query parameter "host[node2:]" must be an integer between 1 and 65535.'])]
+    #[TestWith(['host[node2:abc]', 'Invalid AMQP DSN: the port of query parameter "host[node2:abc]" must be an integer between 1 and 65535.'])]
+    #[TestWith(['host[node2:65536]', 'Invalid AMQP DSN: the port of query parameter "host[node2:65536]" must be an integer between 1 and 65535.'])]
+    public function testItRejectsInvalidHostQueryParameters(string $query, string $message)
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+
+        Connection::fromDsn('amqp://node1?'.$query);
+    }
+
+    public function testItConnectsToTheNextHostWhenAHostIsUnreachable()
+    {
+        $factory = new class($amqpConnection = $this->createStub(\AMQPConnection::class), $this->createStub(\AMQPChannel::class), $this->createStub(\AMQPQueue::class), $this->createStub(\AMQPExchange::class)) extends TestAmqpFactory {
+            public array $hosts = [];
+
+            public function createConnection(array $credentials): \AMQPConnection
+            {
+                $this->hosts[] = $credentials['host'].':'.$credentials['port'];
+
+                return parent::createConnection($credentials);
+            }
+        };
+
+        $amqpConnection->method('connect')->willReturnOnConsecutiveCalls($this->throwException(new \AMQPConnectionException('Oups.')), null);
+
+        Connection::fromDsn('amqp://node1?host[node2:5673]', [], $factory)->channel();
+
+        $this->assertSame(['node1:5672', 'node2:5673'], $factory->hosts);
+    }
+
+    public function testThePublishConnectionOfAConsumingConnectionConnectsToTheNextHostWhenAHostIsUnreachable()
+    {
+        $amqpConnection = $this->createStub(\AMQPConnection::class);
+        $amqpChannel = $this->createStub(\AMQPChannel::class);
+        $amqpChannel->method('isConnected')->willReturn(true);
+        $amqpQueue = $this->createStub(\AMQPQueue::class);
+        $amqpQueue->method('getName')->willReturn('messages');
+        $amqpExchange = $this->createMock(\AMQPExchange::class);
+        $amqpExchange->expects($this->once())->method('publish')->with('body');
+
+        $factory = new class($amqpConnection, $amqpChannel, $amqpQueue, $amqpExchange) extends TestAmqpFactory {
+            public array $hosts = [];
+
+            public function createConnection(array $credentials): \AMQPConnection
+            {
+                $this->hosts[] = $credentials['host'];
+
+                return parent::createConnection($credentials);
+            }
+        };
+
+        $amqpConnection->method('connect')->willReturnOnConsecutiveCalls(null, $this->throwException(new \AMQPConnectionException('Oups.')), null);
+
+        $connection = Connection::fromDsn('amqp://node1?host[node2]&prefetch_count=3&confirm_timeout=0.5', [], $factory);
+        $connection->consume(['messages'], 1);
+        $connection->publish('body');
+
+        $this->assertSame(['node1', 'node1', 'node2'], $factory->hosts);
+    }
+
+    public function testItThrowsWhenNoHostIsReachable()
+    {
+        $this->expectException(\AMQPException::class);
+        $this->expectExceptionMessage('Could not connect to the AMQP server. Please verify the provided DSN.');
+        $factory = new TestAmqpFactory(
+            $amqpConnection = $this->createStub(\AMQPConnection::class),
+            $this->createStub(\AMQPChannel::class),
+            $this->createStub(\AMQPQueue::class),
+            $this->createStub(\AMQPExchange::class)
+        );
+
+        $amqpConnection->method('connect')->willThrowException(
+            new \AMQPConnectionException('Oups.')
+        );
+
+        $connection = Connection::fromDsn('amqp://node1?host[node2]', [], $factory);
+        $connection->channel();
     }
 
     public function testOverrideOptionsViaQueryParameters()
@@ -279,6 +438,7 @@ class ConnectionTest extends TestCase
             'sasl_method=EXTERNAL' => 'Option "sasl_method" of the AMQP Messenger transport must be an integer.',
             'read_timeout=abc' => 'Option "read_timeout" of the AMQP Messenger transport must be a number.',
             'confirm_timeout=1s' => 'Option "confirm_timeout" of the AMQP Messenger transport must be a number.',
+            'confirm_timeout=-0.5' => 'Option "confirm_timeout" of the AMQP Messenger transport must be greater than or equal to zero.',
             'auto_setup=nope' => 'Option "auto_setup" of the AMQP Messenger transport must be a boolean.',
             'persistent=nope' => 'Option "persistent" of the AMQP Messenger transport must be a boolean.',
             'delay[daily_delay_queues]=nope' => 'Option "delay.daily_delay_queues" of the AMQP Messenger transport must be a boolean.',
@@ -301,6 +461,14 @@ class ConnectionTest extends TestCase
         $this->expectExceptionMessage('Option "heartbeat" of the AMQP Messenger transport must be an integer.');
 
         Connection::fromDsn('amqp://localhost', ['heartbeat' => 1.5]);
+    }
+
+    public function testNegativeConfirmTimeoutIsRejectedBeforePublishing()
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Option "confirm_timeout" of the AMQP Messenger transport must be greater than or equal to zero.');
+
+        new Connection(['confirm_timeout' => -1], [], []);
     }
 
     public function testCredentialsAreNotExposedInTrace()
@@ -971,6 +1139,26 @@ class ConnectionTest extends TestCase
         $connection = Connection::fromDsn('amqp://localhost', [], $factory);
 
         $connection->publish('{}', ['x-some-headers' => 'foo'], -5000);
+    }
+
+    public function testDailyDelayQueueKeepsItsRoutingKeyAcrossMidnight()
+    {
+        $factory = new TestAmqpFactory(
+            $this->createStub(\AMQPConnection::class),
+            $this->createStub(\AMQPChannel::class),
+            $queue = $this->createMock(\AMQPQueue::class),
+            $exchange = $this->createMock(\AMQPExchange::class)
+        );
+
+        ClockMock::withClockMock(strtotime('2026-01-01 23:59:59'));
+        $key = 'delay_messages__5000_delay_2026-01-01';
+        $queue->expects($this->once())->method('bind')->with('delays', $key)->willReturnCallback(static function () {
+            ClockMock::withClockMock(time() + 2);
+        });
+        $exchange->expects($this->once())->method('publish')->with('{}', $key);
+
+        $connection = Connection::fromDsn('amqp://localhost?auto_setup=0&delay[daily_delay_queues]=1', [], $factory);
+        $connection->publish('{}', [], 5000);
     }
 
     public function testItDelaysTheMessageWithDailyDelayQueues()

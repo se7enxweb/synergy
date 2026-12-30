@@ -90,7 +90,7 @@ class MailjetApiTransport extends AbstractApiTransport implements RemoteTemplate
             throw new HttpTransportException('Could not reach the remote Mailjet server.', $response, 0, $e);
         }
 
-        if (200 !== $statusCode) {
+        if (200 !== $statusCode || 'error' === ($result['Messages'][0]['Status'] ?? null)) {
             $errorDetails = $result['Messages'][0]['Errors'][0]['ErrorMessage'] ?? $response->getContent(false);
 
             throw new HttpTransportException(\sprintf('Unable to send an email: "%s" (code %d).', $errorDetails, $statusCode), $response);
@@ -139,10 +139,10 @@ class MailjetApiTransport extends AbstractApiTransport implements RemoteTemplate
             }
             $message['ReplyTo'] = $this->formatAddress($emails[0]);
         }
-        if ($email->getTextBody()) {
+        if ('' !== ($email->getTextBody() ?? '')) {
             $message['TextPart'] = $email->getTextBody();
         }
-        if ($html) {
+        if ('' !== ($html ?? '')) {
             $message['HTMLPart'] = $html;
         }
 
@@ -195,7 +195,7 @@ class MailjetApiTransport extends AbstractApiTransport implements RemoteTemplate
 
     private function formatAddresses(array $addresses): array
     {
-        return array_map($this->formatAddress(...), $addresses);
+        return \array_map($this->formatAddress(...), $addresses);
     }
 
     private function formatAddress(Address $address): array

@@ -4,7 +4,24 @@ CHANGELOG
 8.3
 ---
 
+ * Add the `committedRegions` argument to `Tui`, `AbstractWidget::finalize()` and `AbstractWidget::transient()` to keep finished output in the scrollback of the terminal
  * Add `Tui::all()` to get the widgets added to the root container
+ * Add `InputWidget::setPlaceholder()`, `setReadOnly()`, `setMaxLength()` and `setMasked()`, with their getters, and `InputWidget::getPrompt()`
+ * Add `TextWidget::setTruncate()` to truncate or wrap the text after construction, and `TextWidget::setEllipsis()` to choose the ellipsis
+ * Add a `group` key to the items of `SelectListWidget`, drawn as headings
+ * Add `SelectListWidget::getItems()` and `SelectListWidget::getSelectedIndex()`
+ * Add the `SteadyBlock`, `SteadyUnderline` and `SteadyBar` cases to `CursorShape` for a cursor that does not blink
+ * Add the `heavy`, `dashed` and `dotted` border patterns, with their `border-heavy`, `border-dashed` and `border-dotted` utility classes
+ * Make `EditorWidget` keep the column of the cursor when it moves up or down through shorter rows
+ * Restore the title that the terminal had before `Terminal::setTitle()` when it stops
+ * Break lines at zero-width spaces and soft hyphens, the latter drawn as a hyphen only where a line breaks
+ * Add `InputWidget::setSuggestions()`, `getSuggestions()` and `getCompletion()` to complete the value while typing, with an `accept_suggestion` keybinding
+ * Make `EditorWidget` scroll by rows instead of whole lines, so a line that wraps can be shown in part
+ * Apply the color of the `::cursor` element to the cursor of the terminal
+ * Add `AbstractWidget::setState()` and `AbstractWidget::hasState()` to define custom states matched by `:state()` selectors
+ * Move the focus in the order of the widgets on the screen instead of the order they were added in
+ * Add `EditorWidget::setPlaceholder()`, `setReadOnly()` and `setMaxLength()`, with their getters
+ * Add `WidgetContext::renderWidgetAt()` so that `Tui::getWidgetRect()` knows where a widget draws its children, as it does now for `TabsWidget`, `CollapsibleWidget` and the submenus of `SettingsListWidget`
 
 8.2
 ---

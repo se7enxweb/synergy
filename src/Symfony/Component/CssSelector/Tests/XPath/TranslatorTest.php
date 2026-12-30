@@ -262,6 +262,144 @@ class TranslatorTest extends TestCase
         $this->assertSame(['first-legend-input', 'standalone', 'standalone-input'], $enabled);
     }
 
+    public function testDescendantPositionsAreRelativeToEachParent()
+    {
+        $document = new \DOMDocument();
+        $document->loadXML('<main><ul><li/><li/></ul><ul><li/><li/></ul></main>');
+        $xpath = new \DOMXPath($document);
+        $translator = new Translator();
+
+        foreach (['main li:first-child', 'main li:nth-of-type(2)', 'main li:last-of-type', 'main li:scope'] as $selector) {
+            $this->assertSame(2, $xpath->query($translator->cssToXPath($selector))->length, $selector);
+        }
+    }
+
+    public function testOptionsInDisabledOptgroups()
+    {
+        $translator = new Translator();
+        $translator->registerExtension(new HtmlExtension($translator));
+        $document = new \DOMDocument();
+        $document->loadHTML('<select><optgroup disabled><option id="a">A</option></optgroup><optgroup><option id="b">B</option></optgroup></select>');
+        $xpath = new \DOMXPath($document);
+
+        $this->assertSame('a', $xpath->evaluate('string('.$translator->cssToXPath('option:disabled').'/@id)'));
+        $this->assertSame('b', $xpath->evaluate('string('.$translator->cssToXPath('option:enabled').'/@id)'));
+    }
+
+    public function testDisabledAndEnabledMatchInputsWithoutType()
+    {
+        $translator = new Translator();
+        $translator->registerExtension(new HtmlExtension($translator));
+        $document = new \DOMDocument();
+        $document->loadHTML(<<<'HTML'
+            <html>
+              <body>
+                <input id="enabled">
+                <input id="disabled" disabled>
+                <input type="hidden" id="hidden">
+                <input type="Hidden" id="mixed-case-hidden">
+                <input type="HIDDEN" id="uppercase-hidden" disabled>
+                <input type="hidden" id="disabled-hidden" disabled>
+                <fieldset id="fieldset" disabled><input id="fieldset-input"></fieldset>
+              </body>
+            </html>
+            HTML
+        );
+
+        $xpath = new \DOMXPath($document);
+
+        $disabled = [];
+        foreach ($xpath->query($translator->cssToXPath(':disabled')) as $node) {
+            $disabled[] = $node->getAttribute('id');
+        }
+
+        $enabled = [];
+        foreach ($xpath->query($translator->cssToXPath(':enabled')) as $node) {
+            $enabled[] = $node->getAttribute('id');
+        }
+
+        $this->assertSame(['disabled', 'fieldset', 'fieldset-input'], $disabled);
+        $this->assertSame(['enabled'], $enabled);
+    }
+
+    public function testCheckedMatchesInputTypesCaseInsensitively()
+    {
+        $translator = new Translator();
+        $translator->registerExtension(new HtmlExtension($translator));
+        $document = new \DOMDocument();
+        $document->loadHTML('<input id="a" type="CHECKBOX" checked><input id="b" type="Radio" checked><input id="c" type="TEXT" checked><input id="d" type="RADIO">');
+        $xpath = new \DOMXPath($document);
+
+        $checked = [];
+        foreach ($xpath->query($translator->cssToXPath('input:checked')) as $node) {
+            $checked[] = $node->getAttribute('id');
+        }
+
+        $this->assertSame(['a', 'b'], $checked);
+    }
+
+    #[DataProvider('getCaseInsensitiveAttributeTestData')]
+    public function testCaseInsensitiveAttribute(string $css, array $expected)
+    {
+        $document = new \DOMDocument();
+        $document->loadXML('<r><a id="a" foo="Bar"/><a id="b" foo="bar"/><a id="c" foo="Baz BAR-x"/><a id="d" foo="BAR-É"/><a id="e" foo=""/><a id="f"/></r>');
+
+        $ids = [];
+        foreach ((new \DOMXPath($document))->query((new Translator())->cssToXPath($css)) as $node) {
+            $ids[] = $node->getAttribute('id');
+        }
+
+        $this->assertSame($expected, $ids);
+    }
+
+    public static function getCaseInsensitiveAttributeTestData(): iterable
+    {
+        yield ['a[foo="bAR" i]', ['a', 'b']];
+        yield ['a[foo="bAR" s]', []];
+        yield ['a[foo~="bar-X" i]', ['c']];
+        yield ['a[foo|="bar" i]', ['a', 'b', 'd']];
+        yield ['a[foo^="BA" i]', ['a', 'b', 'c', 'd']];
+        yield ['a[foo$="aR" i]', ['a', 'b']];
+        yield ['a[foo*="ar-" i]', ['c', 'd']];
+        yield ['a[foo="bar-é" i]', []];
+        yield ['a[foo="" i]', ['e']];
+        yield ['a[foo|="" i]', ['e']];
+        yield ['a[foo!="BAR" i]', ['c', 'd', 'e', 'f']];
+        yield ['a:not([foo="BAR" i])', ['c', 'd', 'e', 'f']];
+    }
+
+    public function testRequiredAndOptional()
+    {
+        $translator = new Translator();
+        $translator->registerExtension(new HtmlExtension($translator));
+        $document = new \DOMDocument();
+        $document->loadHTML(<<<'HTML'
+            <form>
+                <input id="input" required>
+                <input id="empty-type" type="" required>
+                <input id="email" type="EMAIL" required>
+                <input id="hidden" type="hidden" required>
+                <input id="submit" type="SUBMIT" required>
+                <select id="select" required></select>
+                <textarea id="textarea" required></textarea>
+                <button id="button" required></button>
+                <input id="optional-input">
+                <input id="optional-checkbox" type="checkbox">
+                <input id="optional-hidden" type="hidden">
+                <input id="optional-image" type="Image">
+                <select id="optional-select"></select>
+                <textarea id="optional-textarea"></textarea>
+                <button id="optional-button"></button>
+            </form>
+            HTML);
+        $xpath = new \DOMXPath($document);
+        $find = static fn (string $css) => array_map(static fn ($node) => $node->getAttribute('id'), iterator_to_array($xpath->query($translator->cssToXPath($css))));
+
+        $this->assertSame(['input', 'empty-type', 'email', 'select', 'textarea'], $find(':required'));
+        $this->assertSame(['optional-input', 'optional-checkbox', 'optional-select', 'optional-textarea'], $find(':optional'));
+        $this->assertSame(['hidden', 'submit', 'optional-hidden', 'optional-image'], $find('input:not(:required, :optional)'));
+    }
+
     public function testCheckedMatchesSelectedOptions()
     {
         $translator = new Translator();
@@ -314,6 +452,9 @@ class TranslatorTest extends TestCase
             ['e[foo]', 'e[@foo]'],
             ['e[foo|bar]', 'e[@foo:bar]'],
             ['e[foo="bar"]', "e[@foo = 'bar']"],
+            ['e[foo="Bar" i]', "e[translate(@foo, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = 'bar']"],
+            ['e[foo="Bar" s]', "e[@foo = 'Bar']"],
+            ['e[foo="" i]', "e[@foo = '']"],
             ['e[foo~="bar"]', "e[@foo and contains(concat(' ', normalize-space(@foo), ' '), ' bar ')]"],
             ['e[foo^="bar"]', "e[@foo and starts-with(@foo, 'bar')]"],
             ['e[foo$="bar"]', "e[@foo and substring(@foo, string-length(@foo) - string-length('bar') + 1) = 'bar']"],
@@ -336,13 +477,16 @@ class TranslatorTest extends TestCase
             ['e:nth-last-child(2n+2)', "*/*[(name() = 'e') and (last() - position() - 1 >= 0 and (last() - position() - 1) mod 2 = 0)]"],
             ['e:nth-of-type(1)', '*/e[position() = 1]'],
             ['e:nth-last-of-type(1)', '*/e[position() = last() - 0]'],
-            ['div e:nth-last-of-type(1) .aclass', "div/descendant-or-self::*/e[position() = last() - 0]/descendant-or-self::*/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' aclass ')]"],
+            ['div e:nth-last-of-type(1) .aclass', "div/descendant-or-self::*/e[position() = last() - 0]/descendant::*[@class and contains(concat(' ', normalize-space(@class), ' '), ' aclass ')]"],
             ['e:first-child', "*/*[(name() = 'e') and (position() = 1)]"],
             ['e:last-child', "*/*[(name() = 'e') and (position() = last())]"],
             ['e:first-child:last-child', "*/*[((name() = 'e') and (position() = 1)) and (position() = last())]"],
             ['f > e:first-of-type:nth-last-of-type(1)', 'f/e[(position() = 1) and (position() = last() - 0)]'],
             ['e:first-of-type:nth-child(2)', "*/*[((not(preceding-sibling::e[1])) and (name() = 'e')) and (position() = 2)]"],
             ['e[a]:first-of-type:first-child', "*/*[(((@a) and (not(preceding-sibling::e[1]))) and (name() = 'e')) and (position() = 1)]"],
+            ['e:first-child:first-of-type', "*/*[((name() = 'e') and (position() = 1)) and (not(preceding-sibling::e[1]))]"],
+            ['e:last-child:only-of-type', "*/*[((name() = 'e') and (position() = last())) and (count(preceding-sibling::e)=0 and count(following-sibling::e)=0)]"],
+            ['e:nth-child(2):nth-last-of-type(1)', "*/*[((name() = 'e') and (position() = 2)) and (not(following-sibling::e[1]))]"],
             ['e:first-of-type', '*/e[position() = 1]'],
             ['e:last-of-type', '*/e[position() = last()]'],
             ['e:only-child', "*/*[(name() = 'e') and (last() = 1)]"],
@@ -366,8 +510,12 @@ class TranslatorTest extends TestCase
             ['e:first-child:not(:nth-of-type(2))', "*/*[((name() = 'e') and (position() = 1)) and (not((count(preceding-sibling::e) + 1) = 2))]"],
             ['e:not(:first-of-type)', 'e[not(not(preceding-sibling::e[1]))]'],
             ['e:not(:only-of-type)', 'e[not(count(preceding-sibling::e)=0 and count(following-sibling::e)=0)]'],
+            ['e:not(f, [foo])', "e[not((name() = 'f') or (@foo))]"],
+            ['e:not(f > e)', "e[not((name() = 'e') and (parent::*[name() = 'f']))]"],
+            ['e:not(:not([foo]))', 'e[not(not(@foo))]'],
+            ['e:not(:first-of-type, [foo])', 'e[not((not(preceding-sibling::e[1])) or (@foo))]'],
             ['e:nOT(*)', 'e[0]'],
-            ['e f', 'e/descendant-or-self::*/f'],
+            ['e f', 'e/descendant::f'],
             ['e > f', 'e/f'],
             ['e + f', 'e/following-sibling::*[1]/self::f'],
             ['e + f.c', "e/following-sibling::*[1]/self::f[@class and contains(concat(' ', normalize-space(@class), ' '), ' c ')]"],
@@ -379,7 +527,7 @@ class TranslatorTest extends TestCase
             ['e ~ f', 'e/following-sibling::f'],
             ['e ~ f:first-child', "e/following-sibling::*[(name() = 'f') and (not(preceding-sibling::*[1]))]"],
             ['e ~ f:first-of-type', 'e/following-sibling::f[not(preceding-sibling::f[1])]'],
-            ['div#container p', "div[@id = 'container']/descendant-or-self::*/p"],
+            ['div#container p', "div[@id = 'container']/descendant::p"],
             [':scope > div[dataimg="<testmessage>"]', "*[1]/div[@dataimg = '<testmessage>']"],
             [':scope', '*[1]'],
             ['e:is(f > e)', "e[(name() = 'e') and (parent::*[name() = 'f'])]"],
@@ -387,8 +535,8 @@ class TranslatorTest extends TestCase
             ['e:is(:first-child)', 'e[not(preceding-sibling::*[1])]'],
             ['e:is(f:last-child > :nth-child(2n))', "e[((count(preceding-sibling::*) + 1) >= 0 and ((count(preceding-sibling::*) + 1)) mod 2 = 0) and (parent::*[(name() = 'f') and (not(following-sibling::*[1]))])]"],
             ['e:is(*, .foo)', 'e'],
-            ['e:is(section, article) h1', "e[(name() = 'section') or (name() = 'article')]/descendant-or-self::*/h1"],
-            ['e:where(section, article) h1', "e[(name() = 'section') or (name() = 'article')]/descendant-or-self::*/h1"],
+            ['e:is(section, article) h1', "e[(name() = 'section') or (name() = 'article')]/descendant::h1"],
+            ['e:where(section, article) h1', "e[(name() = 'section') or (name() = 'article')]/descendant::h1"],
             ['[hidden]:where(:is(span))', "*[(@hidden) and (name() = 'span')]"],
             ['[hidden]:where(:not(span))', "*[(@hidden) and (not(name() = 'span'))]"],
             ['[hidden]:is(span, div)', "*[(@hidden) and ((name() = 'span') or (name() = 'div'))]"],
@@ -403,7 +551,7 @@ class TranslatorTest extends TestCase
             ['div:has(.foo)', "div[descendant-or-self::*/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')][1]]"],
             ['div:has(#bar)', "div[descendant-or-self::*/*[@id = 'bar'][1]]"],
             ['div:has([data-x])', 'div[descendant-or-self::*/*[@data-x][1]]'],
-            ['div:has(.foo .bar)', "div[descendant-or-self::*/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')]/descendant-or-self::*/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' bar ')][1]]"],
+            ['div:has(.foo .bar)', "div[descendant-or-self::*/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')]/descendant::*[@class and contains(concat(' ', normalize-space(@class), ' '), ' bar ')][1]]"],
             ['div:has(:not(.foo))', "div[descendant-or-self::*/*[not(@class and contains(concat(' ', normalize-space(@class), ' '), ' foo '))][1]]"],
             ['div:has(> .foo > .bar)', "div[./*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')]/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' bar ')][1]]"],
             ['div:has(.foo, .bar)', "div[(descendant-or-self::*/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')][1]) or (descendant-or-self::*/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' bar ')][1])]"],
@@ -495,7 +643,6 @@ class TranslatorTest extends TestCase
         return [
             ['div', ['outer-div', 'li-div', 'foobar-div']],
             ['DIV', ['outer-div', 'li-div', 'foobar-div']],  // case-insensitive in HTML
-            ['div div', ['li-div']],
             ['div, div div', ['outer-div', 'li-div', 'foobar-div']],
             ['a[name]', ['name-anchor']],
             ['a[NAme]', ['name-anchor']], // case-insensitive in HTML:
@@ -569,6 +716,12 @@ class TranslatorTest extends TestCase
             ['ol > li:first-child:nth-child(1)', ['first-li']],
             ['em:first-of-type:nth-child(2)', ['p-em']],
             ['b:last-of-type:nth-child(3)', ['p-b2']],
+            ['em:nth-child(2):first-of-type', ['p-em']],
+            ['b:nth-child(3):last-of-type', ['p-b2']],
+            ['em:nth-child(2):only-of-type', ['p-em']],
+            ['b:nth-child(3):only-of-type', []],
+            ['em:nth-child(2):nth-of-type(1)', ['p-em']],
+            ['b:first-child:nth-last-of-type(2)', ['p-b']],
             ['li div:only-child', ['li-div']],
             ['div *:only-child', ['li-div', 'foobar-span']],
             ['p:only-of-type', ['paragraph']],
@@ -625,6 +778,11 @@ class TranslatorTest extends TestCase
             ['a[href]', ['tag-anchor', 'nofollow-anchor']],
             [':not(*)', []],
             ['a:not([href])', ['name-anchor']],
+            ['a:not(#name-anchor, [rel~="nofollow"])', ['tag-anchor']],
+            ['a:not(#name-anchor, *)', []],
+            ['a:not(#name-anchor + a)', ['name-anchor', 'nofollow-anchor']],
+            ['a:not(:not(#name-anchor))', ['name-anchor']],
+            ['li:not(:first-of-type, :nth-of-type(n+4))', ['second-li', 'third-li']],
             ['div:not(:first-child)', ['foobar-div']],
             ['div:not(div:last-of-type)', ['outer-div']],
             ['div:not(:nth-of-type(1))', ['foobar-div']],
@@ -693,6 +851,7 @@ class TranslatorTest extends TestCase
             ['li:not(:is(::before))', ['first-li', 'second-li', 'third-li', 'fourth-li', 'fifth-li', 'sixth-li', 'seventh-li']],
             // HTML-specific
             [':link', ['link-href', 'tag-anchor', 'nofollow-anchor', 'area-href']],
+            [':any-link', ['tag-anchor', 'nofollow-anchor', 'area-href']],
             [':visited', []],
             [':enabled', ['link-href', 'tag-anchor', 'nofollow-anchor', 'checkbox-unchecked', 'text-checked', 'checkbox-checked', 'area-href']],
             [':disabled', ['checkbox-disabled', 'checkbox-disabled-checked', 'fieldset', 'checkbox-fieldset-disabled']],

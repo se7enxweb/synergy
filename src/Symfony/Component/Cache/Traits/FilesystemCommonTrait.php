@@ -83,7 +83,7 @@ trait FilesystemCommonTrait
         return @unlink($file);
     }
 
-    private function write(string $file, string $data, ?int $expiresAt = null): bool
+    private function write(string $file, string $data, ?int $expiresAt = null, string $header = ''): bool
     {
         $unlink = false;
         set_error_handler(static fn ($type, $message, $file, $line) => throw new \ErrorException($message, 0, $type, $file, $line));
@@ -99,9 +99,14 @@ trait FilesystemCommonTrait
                 $tmp = $this->directory.$this->tmpSuffix = str_replace('/', '-', base64_encode(random_bytes(6)));
                 $h = fopen($tmp, 'x');
             }
-            fwrite($h, $data);
-            fclose($h);
             $unlink = true;
+            try {
+                if (('' !== $header && \strlen($header) !== fwrite($h, $header)) || \strlen($data) !== fwrite($h, $data)) {
+                    return false;
+                }
+            } finally {
+                fclose($h);
+            }
 
             if (null !== $expiresAt) {
                 touch($tmp, $expiresAt ?: time() + 31556952); // 1 year in seconds

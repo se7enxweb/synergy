@@ -40,6 +40,7 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
     public const ESCAPE_FORMULAS_KEY = 'csv_escape_formulas';
     public const AS_COLLECTION_KEY = 'as_collection';
     public const NO_HEADERS_KEY = 'no_headers';
+    public const REJECT_DUPLICATE_HEADERS = 'csv_reject_duplicate_headers';
     public const END_OF_LINE = 'csv_end_of_line';
     public const OUTPUT_UTF8_BOM_KEY = 'output_utf8_bom';
 
@@ -62,6 +63,7 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
         self::HEADERS_KEY => [],
         self::KEY_SEPARATOR_KEY => '.',
         self::NO_HEADERS_KEY => false,
+        self::REJECT_DUPLICATE_HEADERS => false,
         self::AS_COLLECTION_KEY => true,
         self::OUTPUT_UTF8_BOM_KEY => false,
     ];
@@ -82,7 +84,16 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
         } else {
             if ($data instanceof \Traversable) {
                 // Generators can only be iterated once — convert to array to allow multiple traversals
-                $data = iterator_to_array($data);
+                $iterator = $data;
+                $data = [];
+                foreach ($iterator as $key => $value) {
+                    // "yield from" can restart the numbering of the rows
+                    if (\is_int($key) && \array_key_exists($key, $data) && array_is_list($data)) {
+                        $data[] = $value;
+                    } else {
+                        $data[$key] = $value;
+                    }
+                }
             }
             // Sequential arrays of arrays are considered as collections
             $i = 0;
@@ -98,6 +109,10 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
 
         [$delimiter, $enclosure, $keySeparator, $headers, $escapeFormulas, $outputBom] = $this->getCsvOptions($context);
 
+        if ($outputBom) {
+            fwrite($handle, self::UTF8_BOM);
+        }
+
         $firstRowToFlatten = 0;
         if (!$escapeFormulas) {
             foreach ($data as $row) {
@@ -110,27 +125,21 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
             }
         }
 
-        for ($i = $firstRowToFlatten, $count = \count($data); $i < $count; ++$i) {
-            $flattened = [];
-            $this->flatten($data[$i], $flattened, $keySeparator, '', $escapeFormulas);
-            $data[$i] = $flattened;
-        }
-
+        $paths = null;
         if ($headers && !array_is_list($headers)) {
             // Associative HEADERS_KEY: keys are the CSV column labels, values are the paths into the
             // flattened row. Only the listed columns are emitted, in the listed order, and no extra
             // column is appended.
-            foreach ($data as &$value) {
-                $remapped = [];
-                foreach ($headers as $label => $path) {
-                    $remapped[$label] = $value[$path] ?? '';
-                }
-                $value = $remapped;
-            }
-            unset($value);
+            $paths = $headers;
             $headers = array_keys($headers);
         } else {
-            $headers = array_merge(array_values($headers), array_diff($this->extractHeaders($data), $headers));
+            for ($i = $firstRowToFlatten, $count = \count($data); $i < $count; ++$i) {
+                $flattened = [];
+                $this->flatten($data[$i], $flattened, $keySeparator, '', $escapeFormulas);
+                $data[$i] = $flattened;
+            }
+
+            $headers = array_unique(array_merge(array_values($headers), $this->extractHeaders($data)));
         }
         $endOfLine = $context[self::END_OF_LINE] ?? $this->defaultContext[self::END_OF_LINE];
 
@@ -143,24 +152,45 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
                     }
                 }
             }
-            fputcsv($handle, $headerRow, $delimiter, $enclosure, '', $endOfLine);
         }
 
-        $headers = array_fill_keys($headers, '');
-        foreach ($data as $row) {
-            fputcsv($handle, array_replace($headers, $row), $delimiter, $enclosure, '', $endOfLine);
+        // fputcsv() can return a positive byte count even when only part of the row was written.
+        set_error_handler(static fn ($type, $message) => throw new NotEncodableValueException($message), \E_NOTICE | \E_WARNING);
+        try {
+            if (isset($headerRow)) {
+                fputcsv($handle, $headerRow, $delimiter, $enclosure, '', $endOfLine);
+            }
+
+            if (null !== $paths) {
+                foreach ($data as $i => $row) {
+                    if ($i >= $firstRowToFlatten) {
+                        $flattened = [];
+                        $this->flatten($row, $flattened, $keySeparator, '', $escapeFormulas);
+                        $row = $flattened;
+                    }
+
+                    $values = [];
+                    foreach ($paths as $path) {
+                        $values[] = $row[$path] ?? '';
+                    }
+                    fputcsv($handle, $values, $delimiter, $enclosure, '', $endOfLine);
+                }
+            } else {
+                $headers = array_fill_keys($headers, '');
+                foreach ($data as $row) {
+                    fputcsv($handle, array_replace($headers, $row), $delimiter, $enclosure, '', $endOfLine);
+                }
+            }
+        } finally {
+            restore_error_handler();
         }
 
         rewind($handle);
         $value = stream_get_contents($handle);
         fclose($handle);
 
-        if ($outputBom) {
-            if (!preg_match('//u', $value)) {
-                throw new UnexpectedValueException('You are trying to add a UTF-8 BOM to a non UTF-8 text.');
-            }
-
-            $value = self::UTF8_BOM.$value;
+        if ($outputBom && !preg_match('//u', $value)) {
+            throw new UnexpectedValueException('You are trying to add a UTF-8 BOM to a non UTF-8 text.');
         }
 
         return $value;
@@ -174,7 +204,9 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
     public function decode(string $data, string $format, array $context = []): mixed
     {
         $handle = fopen('php://temp', 'r+');
-        fwrite($handle, $data);
+        if (\strlen($data) !== @fwrite($handle, $data)) {
+            throw new NotEncodableValueException('Failed to write CSV data to the temporary stream.');
+        }
         rewind($handle);
 
         if (str_starts_with($data, self::UTF8_BOM)) {
@@ -184,6 +216,7 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
         $headers = null;
         $nbHeaders = 0;
         $headerCount = [];
+        $parentPaths = [];
         $flat = false;
         $result = [];
         $levelBudget = self::MAX_LEVELS_PER_BYTE * \strlen($data);
@@ -239,6 +272,19 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
                     }
                 }
 
+                if ($context[self::REJECT_DUPLICATE_HEADERS] ?? $this->defaultContext[self::REJECT_DUPLICATE_HEADERS]) {
+                    $seen = [];
+                    foreach ($headers as $header) {
+                        $name = $flat ? $header : implode($keySeparator, $header);
+                        if (isset($seen[$name])) {
+                            throw new NotEncodableValueException(\sprintf('Duplicate CSV header "%s".', $name));
+                        }
+
+                        $seen[$name] = true;
+                    }
+                    unset($seen);
+                }
+
                 if (!$noHeaders) {
                     continue;
                 }
@@ -254,7 +300,7 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
                 continue;
             }
 
-            $item = [];
+            $item = $emptyParents = [];
             for ($i = 0; ($i < $nbCols) && ($i < $nbHeaders); ++$i) {
                 $depth = $headerCount[$i];
                 if (0 > $levelBudget -= $depth) {
@@ -267,7 +313,17 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
 
                     $isLeaf = $j === $depth - 1;
                     if (isset($arr[$headerName]) && $isLeaf === \is_array($arr[$headerName])) {
-                        throw new NotEncodableValueException(\sprintf('CSV header "%s" cannot be both a value and a nested array.', $headerName));
+                        if ('' !== ($isLeaf ? $cols[$i] : $arr[$headerName])) {
+                            throw new NotEncodableValueException(\sprintf('CSV header "%s" cannot be both a value and a nested array.', $headerName));
+                        }
+
+                        // the encoder writes both columns when the value is null in some rows and nested in others
+                        $parentPaths[$i] ??= implode($keySeparator, \array_slice($headers[$i], 0, $j + 1));
+                        $emptyParents[$parentPaths[$i]] = &$arr[$headerName];
+
+                        if ($isLeaf) {
+                            continue;
+                        }
                     }
 
                     if ($isLeaf) {
@@ -287,6 +343,16 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
                     $arr = &$arr[$headerName];
                 }
             }
+
+            foreach ($emptyParents as &$parent) {
+                $isEmpty = true;
+                array_walk_recursive($parent, static function ($value) use (&$isEmpty) { $isEmpty = $isEmpty && '' === $value; });
+
+                if ($isEmpty) {
+                    $parent = '';
+                }
+            }
+            unset($parent);
 
             $result[] = $item;
         }
@@ -355,32 +421,43 @@ class CsvEncoder implements EncoderInterface, DecoderInterface
      */
     private function extractHeaders(iterable $data): array
     {
-        $headers = [];
-        $flippedHeaders = [];
+        // Maps each header to the one that follows it, or to false for the last one
+        $next = [];
+        $last = null;
+        $inserted = false;
 
         foreach ($data as $row) {
-            $previousHeader = null;
+            $previous = null;
 
             foreach ($row as $header => $_) {
-                if (isset($flippedHeaders[$header])) {
-                    $previousHeader = $header;
+                if (isset($next[$header])) {
+                    $previous = $header;
                     continue;
                 }
 
-                if (null === $previousHeader) {
-                    $n = \count($headers);
-                } else {
-                    $n = $flippedHeaders[$previousHeader] + 1;
-
-                    for ($j = \count($headers); $j > $n; --$j) {
-                        ++$flippedHeaders[$headers[$j] = $headers[$j - 1]];
+                if (null === $previous || $previous === $last) {
+                    if (null !== $last) {
+                        $next[$last] = $header;
                     }
+                    $next[$header] = false;
+                    $last = $header;
+                } else {
+                    $next[$header] = $next[$previous];
+                    $next[$previous] = $header;
+                    $inserted = true;
                 }
 
-                $headers[$n] = $header;
-                $flippedHeaders[$header] = $n;
-                $previousHeader = $header;
+                $previous = $header;
             }
+        }
+
+        if (!$inserted) {
+            return array_keys($next);
+        }
+
+        $headers = [];
+        for ($header = array_key_first($next); false !== $header; $header = $next[$header]) {
+            $headers[] = $header;
         }
 
         return $headers;

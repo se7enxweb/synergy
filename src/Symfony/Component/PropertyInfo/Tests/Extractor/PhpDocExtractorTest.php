@@ -15,6 +15,8 @@ use phpDocumentor\Reflection\DocBlock;
 use phpDocumentor\Reflection\PseudoTypes\Generic;
 use phpDocumentor\Reflection\PseudoTypes\IntMask;
 use phpDocumentor\Reflection\PseudoTypes\IntMaskOf;
+use phpDocumentor\Reflection\PseudoTypes\Numeric_;
+use phpDocumentor\Reflection\Types\CallableParameter;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\PropertyInfo\Extractor\PhpDocExtractor;
@@ -29,6 +31,7 @@ use Symfony\Component\PropertyInfo\Tests\Fixtures\DummyCollection;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\DummyGeneric;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\DummyIntersectionType;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\DummyIterableType;
+use Symfony\Component\PropertyInfo\Tests\Fixtures\DummyWithSingularAndPlural;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\Extractor\ChildOfParentUsingTrait;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\Extractor\ChildOfParentWithPromotedSelfDocBlock;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\Extractor\ChildWithConstructorOverride;
@@ -46,6 +49,7 @@ use Symfony\Component\PropertyInfo\Tests\Fixtures\InvalidDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\MultiParameterAdderDocDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\ParentDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\Php80Dummy;
+use Symfony\Component\PropertyInfo\Tests\Fixtures\Php80PromotedDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\PhpDocInheritance;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\PseudoTypeDummy;
 use Symfony\Component\PropertyInfo\Tests\Fixtures\PseudoTypesDummy;
@@ -530,7 +534,39 @@ class PhpDocExtractorTest extends TestCase
 
     public function testScalarPseudoType()
     {
-        $this->assertEquals(Type::object('scalar'), $this->extractor->getType(PseudoTypeDummy::class, 'scalarPseudoType'));
+        $scalar = Type::union(Type::int(), Type::float(), Type::string(), Type::bool());
+
+        $this->assertEquals($scalar, $this->extractor->getType(PseudoTypeDummy::class, 'scalarPseudoType'));
+        $this->assertEquals(Type::nullable($scalar), $this->extractor->getType(PseudoTypeDummy::class, 'nullableScalarPseudoType'));
+        $this->assertEquals(Type::array($scalar), $this->extractor->getType(PseudoTypeDummy::class, 'scalarPseudoTypeCollection'));
+    }
+
+    #[DataProvider('groupedAndCallableTypesProvider')]
+    public function testGroupedAndCallableTypes(string $property, ?Type $type)
+    {
+        $this->assertEquals($type, $this->extractor->getType(PseudoTypeDummy::class, $property));
+    }
+
+    /**
+     * @return iterable<array{0: string, 1: ?Type}>
+     */
+    public static function groupedAndCallableTypesProvider(): iterable
+    {
+        yield ['intOrArrayShape', null];
+        yield ['nullableGroup', Type::nullable(Type::union(Type::int(), Type::string()))];
+        yield ['groupWithNull', Type::nullable(Type::union(Type::int(), Type::string()))];
+
+        // older versions of type-resolver read "numeric" as a class name
+        if (class_exists(Numeric_::class)) {
+            yield ['nullableNumericPseudoType', null];
+            yield ['intOrNumericPseudoType', null];
+        }
+
+        // older versions of type-resolver cannot read the signature of a callable
+        if (class_exists(CallableParameter::class)) {
+            yield ['callableWithSignature', Type::callable()];
+            yield ['nullableClosureWithSignature', Type::nullable(Type::callable())];
+        }
     }
 
     public function testDocBlocksCacheSizeLimit()
@@ -683,6 +719,8 @@ class PhpDocExtractorTest extends TestCase
         yield ['intMaskOf', class_exists(IntMaskOf::class) ? Type::int() : null];
         yield ['conditional', null];
         yield ['offsetAccess', null];
+        yield ['nullableArrayShape', null];
+        yield ['nullableNonEmptyList', null];
     }
 
     #[DataProvider('promotedPropertyProvider')]
@@ -745,6 +783,10 @@ class PhpDocExtractorTest extends TestCase
         yield 'parent method' => [PhpDocInheritance\ChildDummy::class, 'items', $items];
         yield 'parent method without native types' => [PhpDocInheritance\ChildDummy::class, 'untyped', $items];
         yield 'native type added by the override' => [PhpDocInheritance\ChildDummy::class, 'addedNative', $items];
+        yield 'native type that fits the inherited type' => [PhpDocInheritance\AddsNativeTypes::class, 'collection', Type::nullable(Type::collection(Type::object(\Traversable::class), Type::object(PhpDocInheritance\Item::class), Type::int()))];
+        yield 'native type more precise than mixed' => [PhpDocInheritance\AddsNativeTypes::class, 'id', null];
+        yield 'native type more precise than the inherited types of the accessor and of the mutator' => [PhpDocInheritance\AddsNativeTypes::class, 'owner', null];
+        yield 'native array more precise than an inherited iterable' => [PhpDocInheritance\AddsNativeTypes::class, 'lines', null];
         yield 'docblock with a description only' => [PhpDocInheritance\ChildDummy::class, 'described', $items];
         yield 'docblock with another tag' => [PhpDocInheritance\ChildDummy::class, 'deprecated', $items];
         yield 'inheritDoc' => [PhpDocInheritance\ChildDummy::class, 'inheritDoc', $items];
@@ -844,6 +886,17 @@ class PhpDocExtractorTest extends TestCase
         $this->assertSame('Returns the items.', $this->extractor->getShortDescription(PhpDocInheritance\ChildDummy::class, 'described'));
         $this->assertNull($this->extractor->getShortDescription(PhpDocInheritance\ChildDummy::class, 'items'));
         $this->assertNull($this->extractor->getDocBlock(PhpDocInheritance\ChildDummy::class, 'items'));
+    }
+
+    public function testFilesAreNotParsedWhenThereAreNoDocComments()
+    {
+        foreach ([[DummyWithSingularAndPlural::class, 'network'], [Php80PromotedDummy::class, 'promoted'], [ConstructorDummyWithoutDocBlock::class, 'timezone']] as [$class, $property]) {
+            $this->assertNull($this->extractor->getType($class, $property));
+            $this->assertNull($this->extractor->getTypeFromConstructor($class, $property));
+            $this->assertNull($this->extractor->getShortDescription($class, $property));
+        }
+
+        $this->assertSame([], \Closure::bind(fn () => $this->contexts, $this->extractor, PhpDocExtractor::class)());
     }
 }
 

@@ -56,8 +56,8 @@ abstract class Kernel extends AbstractKernel implements KernelInterface, Reboota
     public const RELEASE_VERSION = 0;
     public const EXTRA_VERSION = 'DEV';
 
-    public const END_OF_MAINTENANCE = '01/2028';
-    public const END_OF_LIFE = '01/2028';
+    public const END_OF_MAINTENANCE = '12/2036';
+    public const END_OF_LIFE = '12/2036';
 
     public function __clone()
     {
@@ -324,7 +324,7 @@ abstract class Kernel extends AbstractKernel implements KernelInterface, Reboota
             $trustedHeaders = $container->getParameter('kernel.trusted_headers');
 
             if (\is_string($trustedHeaders)) {
-                $trustedHeaders = array_map('trim', explode(',', $trustedHeaders));
+                $trustedHeaders = \array_map('trim', explode(',', $trustedHeaders));
             }
 
             if (\is_array($trustedHeaders)) {
@@ -340,7 +340,7 @@ abstract class Kernel extends AbstractKernel implements KernelInterface, Reboota
                 $trustedHeaderSet = $trustedHeaders ?? (Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PORT | Request::HEADER_X_FORWARDED_PROTO);
             }
 
-            $trustedProxies = \is_array($trustedProxies) ? $trustedProxies : array_map('trim', explode(',', $trustedProxies));
+            $trustedProxies = \is_array($trustedProxies) ? $trustedProxies : \array_map('trim', explode(',', $trustedProxies));
 
             if (false !== $i = array_search('REMOTE_ADDR', $trustedProxies, true)) {
                 $trustedProxies[$i] = $this->remoteAddrTrustedProxy = (string) ($_SERVER['REMOTE_ADDR'] ?? '');

@@ -30,75 +30,69 @@ class FormTest extends TestCase
         class_exists(Form::class);
     }
 
-    public function testConstructorThrowsExceptionIfTheNodeHasNoFormAncestor()
+    public function testSubmitButtonFollowsFieldOrder()
     {
-        $dom = new \DOMDocument();
-        $dom->loadHTML('
-            <html>
-                <input type="submit" />
-                <form>
-                    <input type="foo" />
-                </form>
-                <button />
-            </html>
-        ');
+        $form = $this->createForm('<form><input type="hidden" name="action" value="save"><button name="action" value="publish">Publish</button></form>');
 
-        $nodes = $dom->getElementsByTagName('input');
-
-        try {
-            new Form($nodes->item(0), 'http://example.com');
-            $this->fail('__construct() throws a \\LogicException if the node has no form ancestor');
-        } catch (\LogicException $e) {
-            $this->assertTrue(true, '__construct() throws a \\LogicException if the node has no form ancestor');
-        }
-
-        try {
-            new Form($nodes->item(1), 'http://example.com');
-            $this->fail('__construct() throws a \\LogicException if the input type is not submit, button, or image');
-        } catch (\LogicException $e) {
-            $this->assertTrue(true, '__construct() throws a \\LogicException if the input type is not submit, button, or image');
-        }
-
-        $nodes = $dom->getElementsByTagName('button');
-
-        try {
-            new Form($nodes->item(0), 'http://example.com');
-            $this->fail('__construct() throws a \\LogicException if the node has no form ancestor');
-        } catch (\LogicException $e) {
-            $this->assertTrue(true, '__construct() throws a \\LogicException if the node has no form ancestor');
-        }
+        $this->assertSame(['action' => 'publish'], $form->getPhpValues());
     }
 
-    /**
-     * __construct() should throw a \LogicException if the form attribute is invalid.
-     */
-    #[DataProvider('constructorThrowsExceptionIfNoRelatedFormProvider')]
-    public function testConstructorThrowsExceptionIfNoRelatedForm(\DOMElement $node)
+    public function testHiddenFieldAfterSubmitButtonWins()
+    {
+        $crawler = new Crawler('<form><button name="action" value="publish">Publish</button><input type="hidden" name="action" value="save"></form>', 'http://example.com/');
+
+        $this->assertSame(['action' => 'save'], $crawler->selectButton('Publish')->form()->getPhpValues());
+    }
+
+    public function testSubmitButtonWithListNameIsOnlyAddedOnce()
+    {
+        $form = $this->createForm('<form><button name="actions[]" value="publish">Publish</button></form>');
+
+        $this->assertSame(['actions' => ['publish']], $form->getPhpValues());
+    }
+
+    public function testImageButtonWithoutName()
+    {
+        $form = $this->createForm('<form><input type="image" /></form>');
+
+        $this->assertSame(['x' => '0', 'y' => '0'], $form->getValues());
+    }
+
+    public function testImageButtonKeepsItsValue()
+    {
+        $form = $this->createForm('<form><input type="image" name="map" value="original" /></form>');
+
+        $this->assertSame('original', $form->getNode()->firstChild->getAttribute('value'));
+    }
+
+    #[TestWith(['<input type="submit">'])]
+    #[TestWith(['<button>Save</button>'])]
+    public function testSubmitButtonWithoutFormAncestor(string $html)
     {
         $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('does not have a form ancestor');
 
-        new Form($node, 'http://example.com');
+        $this->createForm($html);
     }
 
-    public static function constructorThrowsExceptionIfNoRelatedFormProvider()
+    #[TestWith(['<form><input type="foo"></form>'])]
+    #[TestWith(['<input type="text" form="nonexistent">'])]
+    public function testCannotSubmitFromNonButtonInput(string $html)
     {
-        $dom = new \DOMDocument();
-        $dom->loadHTML('
-            <html>
-                <form id="bar">
-                    <input type="submit" form="nonexistent" />
-                </form>
-                <input type="text" form="nonexistent" />
-                <button />
-            </html>
-        ');
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Unable to submit on');
 
-        $nodes = $dom->getElementsByTagName('input');
+        $this->createForm($html);
+    }
 
-        return [
-            [$nodes->item(0)],
-            [$nodes->item(1)],
-        ];
+    #[TestWith(['<form id="bar"><input type="submit" form="nonexistent"></form>'])]
+    #[TestWith(['<button form="nonexistent">Save</button>'])]
+    public function testSubmitButtonReferencesMissingForm(string $html)
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('invalid form attribute (nonexistent)');
+
+        $this->createForm($html);
     }
 
     public function testConstructorLoadsOnlyFieldsOfTheRightForm()
@@ -171,6 +165,13 @@ class FormTest extends TestCase
         $this->assertEquals($values2, $form2->getPhpValues(), 'HTML5-compliant form attribute handled incorrectly');
     }
 
+    public function testControlsInsideDatalistAreNotSubmitted()
+    {
+        $form = $this->createForm('<form><input name="city" list="cities" value="Paris"><datalist id="cities"><select name="legacy"><option>London</option></select></datalist><button>Save</button></form>');
+
+        $this->assertSame(['city' => 'Paris'], $form->getPhpValues());
+    }
+
     public function testConstructorLoadsFieldsOfADetachedForm()
     {
         $dom = new \DOMDocument();
@@ -230,7 +231,7 @@ class FormTest extends TestCase
         $form = $this->createForm('<form>'.$form.'</form>');
         $this->assertEquals(
             $values,
-            array_map(
+            \array_map(
                 static function ($field) {
                     $class = $field::class;
 
@@ -351,28 +352,17 @@ class FormTest extends TestCase
         $this->assertSame($dom->getElementsByTagName('form')->item(0), $form->getFormNode(), '->getFormNode() returns the form node associated with this form');
     }
 
-    public function testGetMethod()
+    #[TestWith(['<form><input type="submit"></form>', null, 'GET'])]
+    #[TestWith(['<form method="post"><input type="submit"></form>', null, 'POST'])]
+    #[TestWith(['<form method="post"><input type="button"></form>', null, 'POST'])]
+    #[TestWith(['<form method="get"><input type="submit" formmethod="post"></form>', null, 'POST'])]
+    #[TestWith(['<form method="post"><button formmethod="get">Search</button></form>', null, 'GET'])]
+    #[TestWith(['<form method="post"><input type="submit"></form>', 'put', 'PUT'])]
+    #[TestWith(['<form method="post"><input type="submit"></form>', 'delete', 'DELETE'])]
+    #[TestWith(['<form method="post"><button formmethod="get">Save</button></form>', 'patch', 'PATCH'])]
+    public function testGetMethod(string $html, ?string $method, string $expected)
     {
-        $form = $this->createForm('<form><input type="submit" /></form>');
-        $this->assertEquals('GET', $form->getMethod(), '->getMethod() returns get if no method is defined');
-
-        $form = $this->createForm('<form method="post"><input type="submit" /></form>');
-        $this->assertEquals('POST', $form->getMethod(), '->getMethod() returns the method attribute value of the form');
-
-        $form = $this->createForm('<form method="post"><input type="submit" /></form>', 'put');
-        $this->assertEquals('PUT', $form->getMethod(), '->getMethod() returns the method defined in the constructor if provided');
-
-        $form = $this->createForm('<form method="post"><input type="submit" /></form>', 'delete');
-        $this->assertEquals('DELETE', $form->getMethod(), '->getMethod() returns the method defined in the constructor if provided');
-
-        $form = $this->createForm('<form method="post"><input type="submit" /></form>', 'patch');
-        $this->assertEquals('PATCH', $form->getMethod(), '->getMethod() returns the method defined in the constructor if provided');
-    }
-
-    public function testGetMethodWithOverride()
-    {
-        $form = $this->createForm('<form method="get"><input type="submit" formmethod="post" /></form>');
-        $this->assertEquals('POST', $form->getMethod(), '->getMethod() returns the method attribute value of the form');
+        $this->assertSame($expected, $this->createForm($html, $method)->getMethod());
     }
 
     public function testGetName()
@@ -437,6 +427,20 @@ class FormTest extends TestCase
         $form = $this->createForm('<form><input type="text" name="foo" value="foo" /><input type="submit" /></form>');
         unset($form['foo']);
         $this->assertArrayNotHasKey('foo', $form, '->offsetUnset() removes a field');
+    }
+
+    public function testOffsetUnsetPreservesRemainingFieldIndices()
+    {
+        $form = $this->createForm('<form>
+            <input name="tags[]" value="first" />
+            <input name="tags[]" value="second" />
+            <input type="submit" />
+        </form>');
+
+        unset($form['tags[0]']);
+
+        $this->assertArrayNotHasKey('tags[0]', $form);
+        $this->assertSame(['tags[1]' => 'second'], $form->getValues());
     }
 
     public function testOffsetExists()
@@ -517,6 +521,14 @@ class FormTest extends TestCase
         $this->assertSame([], $form->getValues());
     }
 
+    public function testRadioPrefersExactNumericStringValue()
+    {
+        $form = $this->createForm('<form><input type="radio" name="code" value="01" /><input type="radio" name="code" value="1" disabled /><input type="submit" /></form>');
+        $form['code']->select('1');
+
+        $this->assertSame([], $form->getValues());
+    }
+
     public function testSelectRadioPreservesNumericValueValidation()
     {
         foreach ([['01', '1'], ['01', 1], ['01', true], ['00', 0], ['00', '0']] as [$option, $value]) {
@@ -545,6 +557,22 @@ class FormTest extends TestCase
         $this->assertSame(['choice' => ''], $form->getValues());
     }
 
+    public function testSelectPrefersExactNumericStringValue()
+    {
+        $form = $this->createForm('<form><select name="code"><option disabled value="01">A</option><option value="1">B</option></select><input type="submit" /></form>');
+        $form['code']->select('1');
+
+        $this->assertSame(['code' => '1'], $form->getValues());
+    }
+
+    public function testMultipleSelectPrefersExactNumericStringValue()
+    {
+        $form = $this->createForm('<form><select name="code" multiple><option disabled value="01">A</option><option value="1">B</option></select><input type="submit" /></form>');
+        $form['code']->select(['1']);
+
+        $this->assertSame(['code' => ['1']], $form->getValues());
+    }
+
     public function testDisabledOptionsWithDuplicateValues()
     {
         $form = $this->createForm('<form><select name="choice"><option disabled>foo</option><option selected>foo</option></select><input type="submit" /></form>');
@@ -566,6 +594,17 @@ class FormTest extends TestCase
         $this->assertSame([], $form->getValues());
         $form['choice']->select('foo');
         $this->assertSame(['choice' => 'foo'], $form->getValues());
+    }
+
+    public function testMultipleSelectPreservesNestedListIndices()
+    {
+        $form = $this->createForm('<form>
+            <select name="teams[][roles][]" multiple><option selected>admin</option></select>
+            <select name="teams[][roles][]" multiple><option selected>user</option></select>
+            <input type="submit" />
+        </form>');
+
+        $this->assertSame(['teams' => [['roles' => ['admin']], ['roles' => ['user']]]], $form->getPhpValues());
     }
 
     public function testMultipleSelectSkipsSelectedDisabledOptions()
@@ -839,6 +878,12 @@ class FormTest extends TestCase
                 '/foo?foo=foo',
             ],
             [
+                'preserves numeric field names and query keys',
+                '<form action="/foo?7=bar&amp;42=red"><input name="42" value="blue" /><input type="submit" /></form>',
+                [],
+                '/foo?7=bar&42=blue',
+            ],
+            [
                 'appends the form values and merges the submitted values',
                 '<form action="/foo"><input type="text" name="foo" value="foo" /><input type="submit" /></form>',
                 ['foo' => 'bar'],
@@ -924,11 +969,58 @@ class FormTest extends TestCase
         $this->assertTrue($form->has('bar'), '->has() returns true if a field is in the form');
     }
 
+    public function testRemoveMissingChildOfSimpleField()
+    {
+        $form = $this->createForm('<form><input name="user" value="Alice" /><input type="submit" /></form>');
+        $form->remove('user[email]');
+
+        $this->assertSame(['user' => 'Alice'], $form->getValues());
+    }
+
     public function testRemove()
     {
         $form = $this->createForm('<form method="post"><input type="text" name="bar" value="bar" /><input type="submit" /></form>');
         $form->remove('bar');
         $this->assertFalse($form->has('bar'), '->remove() removes a field');
+    }
+
+    public function testRemovePreservesSiblingFields()
+    {
+        $form = $this->createForm('<form>
+            <input name="user[name]" value="Alice" />
+            <input name="user[email]" value="alice@example.com" />
+            <input type="submit" />
+        </form>');
+
+        $form->remove('user[email]');
+
+        $this->assertFalse($form->has('user[email]'));
+        $this->assertSame(['user[name]' => 'Alice'], $form->getValues());
+    }
+
+    public function testRemoveCompoundFieldRemovesItsChildren()
+    {
+        $form = $this->createForm('<form>
+            <input name="user[name]" value="Alice" />
+            <input name="user[address][city]" value="Paris" />
+            <input name="title" value="Profile" />
+            <input type="submit" />
+        </form>');
+
+        $form->remove('user');
+
+        $this->assertFalse($form->has('user'));
+        $this->assertSame(['title' => 'Profile'], $form->getValues());
+    }
+
+    public function testRemoveDoesNotCreateMissingParentFields()
+    {
+        $form = $this->createForm('<form><input name="user[name]" value="Alice" /><input type="submit" /></form>');
+
+        $form->remove('user[address][city]');
+
+        $this->assertFalse($form->has('user[address]'));
+        $this->assertSame(['user[name]' => 'Alice'], $form->getValues());
     }
 
     public function testGet()
@@ -1188,6 +1280,62 @@ class FormTest extends TestCase
 
         $this->assertSame(1, $form->lookups);
         $this->assertSame(['answer' => 'b'], $form->getValues());
+    }
+
+    public function testUncheckedCheckboxKeepsPrecedingHiddenValue()
+    {
+        $form = $this->createForm('<form><input type="hidden" name="settings[active]" value="0"><input type="checkbox" name="settings[active]" value="1"><button>Save</button></form>');
+
+        $this->assertSame(['settings' => ['active' => '0']], $form->getPhpValues());
+        $form['settings[active]']->tick();
+        $this->assertSame(['settings' => ['active' => '1']], $form->getPhpValues());
+        $form['settings[active]']->untick();
+        $this->assertSame(['settings' => ['active' => '0']], $form->getPhpValues());
+    }
+
+    public function testDisabledCheckboxKeepsPrecedingHiddenValue()
+    {
+        $form = $this->createForm('<form><input type="hidden" name="active" value="0"><input type="checkbox" name="active" value="1" checked disabled><button>Save</button></form>');
+
+        $this->assertSame(['active' => '0'], $form->getPhpValues());
+    }
+
+    public function testEmptyMultipleSelectKeepsPrecedingHiddenValue()
+    {
+        $form = $this->createForm('<form><input type="hidden" name="tags" value=""><select name="tags[]" multiple><option value="news">News</option></select><button>Save</button></form>');
+
+        $this->assertSame(['tags' => ''], $form->getPhpValues());
+    }
+
+    public function testMultipleSelectWithOnlyDisabledSelectionKeepsPrecedingValue()
+    {
+        $form = $this->createForm('<form><input type="hidden" name="tags" value="default"><select name="tags[]" multiple><option value="news">News</option></select><select name="tags[]" multiple><option value="sports" selected disabled>Sports</option></select><button>Save</button></form>');
+
+        $this->assertSame(['tags' => 'default'], $form->getValues());
+    }
+
+    public function testClearedMultipleSelectKeepsPrecedingHiddenValue()
+    {
+        $form = $this->createForm('<form><input type="hidden" name="tags" value=""><select name="tags[]" multiple><option value="news">News</option></select><button>Save</button></form>');
+
+        $form['tags']->select(['news']);
+        $this->assertSame(['tags' => ['news']], $form->getPhpValues());
+        $form['tags']->select([]);
+        $this->assertSame(['tags' => ''], $form->getPhpValues());
+    }
+
+    public function testEmptyMultipleSelectWithoutPrecedingValueKeepsEmptyArray()
+    {
+        $form = $this->createForm('<form><input type="checkbox" name="tags" value="news"><select name="tags[]" multiple><option value="sports">Sports</option></select><button>Save</button></form>');
+
+        $this->assertSame(['tags' => []], $form->getValues());
+    }
+
+    public function testDisabledFieldsKeepPrecedingValue()
+    {
+        $form = $this->createForm('<form><input type="hidden" name="country" value="fr"><select name="country" disabled><option value="fr">France</option></select><input name="country" value="be" disabled><button>Save</button></form>');
+
+        $this->assertSame(['country' => 'fr'], $form->getPhpValues());
     }
 
     public function testDifferentFieldTypesWithSameName()

@@ -160,6 +160,21 @@ class AmqpReceiverTest extends TestCase
         $this->assertSame([['queue1', 'queue2'], ['queue3', 'queue1'], ['queue2', 'queue3']], $fetches);
     }
 
+    public function testCollectingMessagesKeepsEveryQueue()
+    {
+        $serializer = $this->createStub(SerializerInterface::class);
+        $serializer->method('decode')->willReturn(new Envelope(new DummyMessage('Hi')));
+        $connection = $this->createStub(Connection::class);
+        $connection->method('getQueueNames')->willReturn(['first', 'second']);
+        $connection->method('get')->willReturn($this->createAMQPEnvelope(), $this->createAMQPEnvelope());
+
+        $messages = iterator_to_array((new AmqpReceiver($connection, $serializer))->get(2));
+
+        $this->assertCount(2, $messages);
+        $this->assertSame('first', $messages[0]->last(AmqpReceivedStamp::class)->getQueueName());
+        $this->assertSame('second', $messages[1]->last(AmqpReceivedStamp::class)->getQueueName());
+    }
+
     public function testItOnlyGetsMessagesFromConfiguredQueues()
     {
         $serializer = new Serializer(
@@ -184,8 +199,8 @@ class AmqpReceiverTest extends TestCase
         $serializer = $this->createStub(SerializerInterface::class);
         $amqpEnvelope = $this->createAMQPEnvelope();
         $connection = $this->createMock(Connection::class);
-        $connection->method('getQueueNames')->willReturn(['queueName']);
-        $connection->expects($this->once())->method('ack')->with($amqpEnvelope, 'queueName')->willThrowException(new \AMQPException());
+        $connection->expects($this->never())->method('queue');
+        $connection->expects($this->once())->method('ack')->with($amqpEnvelope, 'queueName')->willThrowException(new \AMQPConnectionException());
 
         $receiver = new AmqpReceiver($connection, $serializer);
         $receiver->ack(new Envelope(new \stdClass(), [new AmqpReceivedStamp($amqpEnvelope, 'queueName')]));
@@ -197,8 +212,8 @@ class AmqpReceiverTest extends TestCase
         $serializer = $this->createStub(SerializerInterface::class);
         $amqpEnvelope = $this->createAMQPEnvelope();
         $connection = $this->createMock(Connection::class);
-        $connection->method('getQueueNames')->willReturn(['queueName']);
-        $connection->expects($this->once())->method('nack')->with($amqpEnvelope, 'queueName', \AMQP_NOPARAM)->willThrowException(new \AMQPException());
+        $connection->expects($this->never())->method('queue');
+        $connection->expects($this->once())->method('nack')->with($amqpEnvelope, 'queueName', \AMQP_NOPARAM)->willThrowException(new \AMQPConnectionException());
 
         $receiver = new AmqpReceiver($connection, $serializer);
         $receiver->reject(new Envelope(new \stdClass(), [new AmqpReceivedStamp($amqpEnvelope, 'queueName')]));

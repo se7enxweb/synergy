@@ -174,6 +174,10 @@ class Crawler implements \Countable, \IteratorAggregate
         $dom = $this->parseHtml5($content, $charset);
         $this->addDocument($dom);
 
+        if (self::class === static::class && null === $dom->getElementsByTagName('base')->item(0)) {
+            return;
+        }
+
         $base = $this->filterRelativeXPath('descendant-or-self::base')->extract(['href']);
 
         $baseHref = current($base);
@@ -1118,7 +1122,9 @@ class Crawler implements \Countable, \IteratorAggregate
         $internalErrors = libxml_use_internal_errors(true);
 
         try {
-            $charset = \Dom\HTMLDocument::createFromString('', \Dom\HTML_NO_DEFAULT_NS, $charset)->inputEncoding;
+            if ('UTF-8' !== $charset) {
+                $charset = \Dom\HTMLDocument::createFromString('', \Dom\HTML_NO_DEFAULT_NS, $charset)->inputEncoding;
+            }
         } catch (\ValueError) {
             // When the charset is unknown, the parser guesses the encoding from the first 1024 bytes and skips the byte order mark
             $charset = \Dom\HTMLDocument::createFromString(substr($htmlContent, 0, 1024), \Dom\HTML_NO_DEFAULT_NS)->inputEncoding;
@@ -1280,12 +1286,13 @@ class Crawler implements \Countable, \IteratorAggregate
             return $this->namespaces[$prefix];
         }
 
-        if ($this->cachedNamespaces->offsetExists($prefix)) {
-            return $this->cachedNamespaces[$prefix];
+        $name = $this->defaultNamespacePrefix === $prefix ? 'xmlns' : 'xmlns:'.$prefix;
+
+        if ($this->cachedNamespaces->offsetExists($name)) {
+            return $this->cachedNamespaces[$name];
         }
 
         // find the namespace in scope of the last element that has one, like "(//namespace::*)[last()]" but in linear time
-        $name = $this->defaultNamespacePrefix === $prefix ? 'xmlns' : 'xmlns:'.$prefix;
         $namespace = null;
         $node = $domxpath->document->documentElement;
 
@@ -1307,7 +1314,7 @@ class Crawler implements \Countable, \IteratorAggregate
             $node = $next;
         }
 
-        return $this->cachedNamespaces[$prefix] = '' !== $namespace ? $namespace : null;
+        return $this->cachedNamespaces[$name] = '' !== $namespace ? $namespace : null;
     }
 
     private function findNamespacePrefixes(string $xpath): array
@@ -1371,6 +1378,7 @@ class Crawler implements \Countable, \IteratorAggregate
         $crawler->isHtml = $this->isHtml;
         $crawler->document = $this->document;
         $crawler->namespaces = $this->namespaces;
+        $crawler->defaultNamespacePrefix = $this->defaultNamespacePrefix;
         $crawler->cachedNamespaces = $this->cachedNamespaces;
 
         return $crawler;
@@ -1436,13 +1444,13 @@ class Crawler implements \Countable, \IteratorAggregate
 
     private function copyFromHtml5ToDom(\Dom\Node $source, \DOMDocument $target, string $alias): void
     {
-        /** @var list<array{0: iterable<\Dom\Node>, 1: \DOMNode}> $stack */
-        $stack = [[[$source], $target]];
+        /** @var list<array{0: \Dom\Node, 1: \DOMNode}> $stack */
+        $stack = [[$source, $target]];
 
         while ($stack) {
-            [$children, $parent] = array_pop($stack);
+            [$first, $parent] = array_pop($stack);
 
-            foreach ($children as $source) {
+            for ($source = $first; null !== $source; $source = $parent === $target ? null : $source->nextSibling) {
                 if ($source instanceof \Dom\CharacterData) {
                     // The alias is also found where the input contained formatting tags in text
                     $data = str_replace($alias, '', $source->data);
@@ -1466,20 +1474,29 @@ class Crawler implements \Countable, \IteratorAggregate
                     continue;
                 }
 
-                foreach ($source->attributes as $attr) {
-                    try {
-                        $element->setAttribute($attr->name, str_replace($alias, '', $attr->value));
-                    } catch (\DOMException) {
-                        // ignore invalid attribute name
-                    }
-                    if ('id' === $attr->name) {
-                        $element->setIdAttribute('id', true);
+                if ($source->hasAttributes()) {
+                    foreach ($source->attributes as $attr) {
+                        $name = str_replace($alias, '', $attr->name);
+                        try {
+                            $element->setAttribute($name, str_replace($alias, '', $attr->value));
+                        } catch (\DOMException) {
+                            // ignore invalid attribute name
+                        }
+                        if ('id' === $name) {
+                            $element->setIdAttribute('id', true);
+                        }
                     }
                 }
 
                 $parent->appendChild($element);
 
-                $stack[] = [$source->childNodes, $element];
+                if (null !== $child = $source->firstChild) {
+                    if ($child instanceof \Dom\Text && null === $child->nextSibling) {
+                        $element->textContent = str_replace($alias, '', $child->data);
+                    } else {
+                        $stack[] = [$child, $element];
+                    }
+                }
             }
         }
     }

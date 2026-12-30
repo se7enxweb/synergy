@@ -17,6 +17,8 @@ use Symfony\Component\Mailer\Bridge\Azure\RemoteEvent\AzurePayloadConverter;
 use Symfony\Component\Mailer\Bridge\Azure\Webhook\AzureRequestParser;
 use Symfony\Component\Mailer\Bridge\Brevo\RemoteEvent\BrevoPayloadConverter;
 use Symfony\Component\Mailer\Bridge\Brevo\Webhook\BrevoRequestParser;
+use Symfony\Component\Mailer\Bridge\Groundmail\RemoteEvent\GroundmailPayloadConverter;
+use Symfony\Component\Mailer\Bridge\Groundmail\Webhook\GroundmailRequestParser;
 use Symfony\Component\Mailer\Bridge\Mailchimp\RemoteEvent\MailchimpPayloadConverter;
 use Symfony\Component\Mailer\Bridge\Mailchimp\Webhook\MailchimpRequestParser;
 use Symfony\Component\Mailer\Bridge\MailerSend\RemoteEvent\MailerSendPayloadConverter;
@@ -29,6 +31,8 @@ use Symfony\Component\Mailer\Bridge\Mailomat\RemoteEvent\MailomatPayloadConverte
 use Symfony\Component\Mailer\Bridge\Mailomat\Webhook\MailomatRequestParser;
 use Symfony\Component\Mailer\Bridge\Mailtrap\RemoteEvent\MailtrapPayloadConverter;
 use Symfony\Component\Mailer\Bridge\Mailtrap\Webhook\MailtrapRequestParser;
+use Symfony\Component\Mailer\Bridge\Mailway\RemoteEvent\MailwayPayloadConverter;
+use Symfony\Component\Mailer\Bridge\Mailway\Webhook\MailwayRequestParser;
 use Symfony\Component\Mailer\Bridge\Postmark\RemoteEvent\PostmarkPayloadConverter;
 use Symfony\Component\Mailer\Bridge\Postmark\Webhook\PostmarkRequestParser;
 use Symfony\Component\Mailer\Bridge\Resend\RemoteEvent\ResendPayloadConverter;
@@ -37,6 +41,8 @@ use Symfony\Component\Mailer\Bridge\Scaleway\RemoteEvent\ScalewayPayloadConverte
 use Symfony\Component\Mailer\Bridge\Scaleway\Webhook\ScalewayRequestParser;
 use Symfony\Component\Mailer\Bridge\Sendgrid\RemoteEvent\SendgridPayloadConverter;
 use Symfony\Component\Mailer\Bridge\Sendgrid\Webhook\SendgridRequestParser;
+use Symfony\Component\Mailer\Bridge\Sendora\RemoteEvent\SendoraPayloadConverter;
+use Symfony\Component\Mailer\Bridge\Sendora\Webhook\SendoraRequestParser;
 use Symfony\Component\Mailer\Bridge\Sweego\RemoteEvent\SweegoPayloadConverter;
 use Symfony\Component\Mailer\Bridge\Sweego\Webhook\SweegoRequestParser;
 use Symfony\Component\Mailer\Bridge\Teneo\RemoteEvent\TeneoPayloadConverter;
@@ -55,6 +61,11 @@ return static function (ContainerConfigurator $container) {
         ->set('mailer.webhook.request_parser.brevo', BrevoRequestParser::class)
             ->args([service('mailer.payload_converter.brevo')])
         ->alias(BrevoRequestParser::class, 'mailer.webhook.request_parser.brevo')
+
+        ->set('mailer.payload_converter.groundmail', GroundmailPayloadConverter::class)
+        ->set('mailer.webhook.request_parser.groundmail', GroundmailRequestParser::class)
+            ->args([service('mailer.payload_converter.groundmail'), service('clock')->nullOnInvalid()])
+        ->alias(GroundmailRequestParser::class, 'mailer.webhook.request_parser.groundmail')
 
         ->set('mailer.payload_converter.mailersend', MailerSendPayloadConverter::class)
         ->set('mailer.webhook.request_parser.mailersend', MailerSendRequestParser::class)
@@ -86,6 +97,10 @@ return static function (ContainerConfigurator $container) {
             ->args([service('mailer.payload_converter.mailtrap')])
         ->alias(MailtrapRequestParser::class, 'mailer.webhook.request_parser.mailtrap')
 
+        ->set('mailer.payload_converter.mailway', MailwayPayloadConverter::class)
+        ->set('mailer.webhook.request_parser.mailway', MailwayRequestParser::class)
+            ->args([service('mailer.payload_converter.mailway'), service('clock')->nullOnInvalid()])
+
         ->set('mailer.payload_converter.resend', ResendPayloadConverter::class)
         ->set('mailer.webhook.request_parser.resend', ResendRequestParser::class)
             ->args([service('mailer.payload_converter.resend'), service('clock')->nullOnInvalid()])
@@ -112,6 +127,10 @@ return static function (ContainerConfigurator $container) {
         ->set('mailer.webhook.request_parser.sendgrid', SendgridRequestParser::class)
             ->args([service('mailer.payload_converter.sendgrid'), service('clock')->nullOnInvalid()])
         ->alias(SendgridRequestParser::class, 'mailer.webhook.request_parser.sendgrid')
+
+        ->set('mailer.payload_converter.sendora', SendoraPayloadConverter::class)
+        ->set('mailer.webhook.request_parser.sendora', SendoraRequestParser::class)
+            ->args([service('mailer.payload_converter.sendora'), service('clock')->nullOnInvalid()])
 
         ->set('mailer.payload_converter.sweego', SweegoPayloadConverter::class)
         ->set('mailer.webhook.request_parser.sweego', SweegoRequestParser::class)

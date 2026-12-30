@@ -19,6 +19,7 @@ use Symfony\Component\HttpClient\Chunk\LastChunk;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\Internal\Canary;
 use Symfony\Component\HttpClient\Internal\ClientState;
+use Symfony\Component\HttpClient\Internal\UrlRedactor;
 
 /**
  * Implements common logic for transport-level response classes.
@@ -198,7 +199,7 @@ trait TransportResponseTrait
                             $maxDurationExpiry = min($maxDurationExpiry, $response->maxDurationExpiry);
                         } else {
                             $multi->handlesActivity[$j][] = null;
-                            $multi->handlesActivity[$j][] = new TransportException(\sprintf('Max duration was reached for "%s".', $response->getInfo('url')));
+                            $multi->handlesActivity[$j][] = new TransportException(\sprintf('Max duration was reached for "%s".', UrlRedactor::redact($response->getInfo('url'))));
                         }
                     }
 
@@ -211,7 +212,7 @@ trait TransportResponseTrait
                         continue;
                     } elseif (($idleTime = null === $timeout && $response->pauseExpiry ? min($elapsedTimeout, hrtime(true) / 1E9 - $response->pauseExpiry) : $elapsedTimeout) >= $timeoutMax) {
                         $response->didTimeout = true;
-                        $multi->handlesActivity[$j] = [new ErrorChunk($response->offset, \sprintf('Idle timeout reached for "%s".', $response->getInfo('url')))];
+                        $multi->handlesActivity[$j] = [new ErrorChunk($response->offset, \sprintf('Idle timeout reached for "%s".', UrlRedactor::redact($response->getInfo('url'))))];
                         $multi->lastTimeout ??= $lastActivity;
                         $elapsedTimeout = $timeoutMax;
                     } else {
@@ -234,8 +235,8 @@ trait TransportResponseTrait
                                 $response->pendingSize -= \strlen($chunk);
                             }
 
-                            if (null !== $response->inflate && false === $chunk = @inflate_add($response->inflate, $chunk)) {
-                                $multi->handlesActivity[$j] = [null, new TransportException(\sprintf('Error while processing content unencoding for "%s".', $response->getInfo('url')))];
+                            if (null !== $response->inflate && false === $chunk = self::inflate($response->inflate, $chunk)) {
+                                $multi->handlesActivity[$j] = [null, new TransportException(\sprintf('Error while processing content unencoding for "%s".', UrlRedactor::redact($response->getInfo('url'))))];
                                 continue;
                             }
 
@@ -270,17 +271,21 @@ trait TransportResponseTrait
                             }
                         } elseif ($chunk instanceof ErrorChunk) {
                             unset($responses[$j]);
+
+                            if (!$multi->handlesActivity[$j]) {
+                                unset($multi->handlesActivity[$j]);
+                            }
                         } elseif ($chunk instanceof FirstChunk) {
                             if ($response->logger) {
                                 $info = $response->getInfo();
                                 $response->logger->info('Response: "{http_code} {url}" {total_time} seconds', [
                                     'http_code' => $info['http_code'],
-                                    'url' => $info['url'],
+                                    'url' => UrlRedactor::redact($info['url']),
                                     'total_time' => $info['total_time'],
                                 ]);
                             }
 
-                            $response->inflate = \extension_loaded('zlib') && $response->inflate && 'gzip' === ($response->headers['content-encoding'][0] ?? null) ? inflate_init(\ZLIB_ENCODING_GZIP) : null;
+                            $response->inflate = \extension_loaded('zlib') && $response->inflate && \in_array(strtolower($response->headers['content-encoding'][0] ?? ''), ['gzip', 'x-gzip'], true) ? inflate_init(\ZLIB_ENCODING_GZIP) : null;
 
                             if ($response->shouldBuffer instanceof \Closure) {
                                 try {
@@ -349,5 +354,39 @@ trait TransportResponseTrait
 
             $elapsedTimeout = hrtime(true) / 1E9 - $lastActivity;
         }
+    }
+
+    /**
+     * Decodes a part of a gzip body, which can be made of several members (see RFC 1952, section 2.2).
+     */
+    private static function inflate(\InflateContext $inflate, string $data): string|false
+    {
+        $inflated = '';
+
+        while ('' !== $data) {
+            $offset = 0;
+
+            if (\ZLIB_STREAM_END !== inflate_get_status($inflate)) {
+                $offset = inflate_get_read_len($inflate);
+            } elseif ("\x1F" !== $data[0]) {
+                // what follows the last member is ignored
+                break;
+            }
+
+            // inflate_add() stops at the end of a member, and starts a new one when it is called again
+            if (false === $chunk = @inflate_add($inflate, $data)) {
+                return false;
+            }
+
+            $inflated .= $chunk;
+
+            if (\ZLIB_STREAM_END !== inflate_get_status($inflate)) {
+                break;
+            }
+
+            $data = substr($data, inflate_get_read_len($inflate) - $offset);
+        }
+
+        return $inflated;
     }
 }

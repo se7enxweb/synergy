@@ -147,12 +147,17 @@ class NotifierBundle extends AbstractBundle
             NotifierBridge\Esendex\EsendexTransportFactory::class => ['symfony/esendex-notifier', 'notifier.transport_factory.esendex'],
             NotifierBridge\Expo\ExpoTransportFactory::class => ['symfony/expo-notifier', 'notifier.transport_factory.expo'],
             NotifierBridge\FacebookPage\FacebookPageTransportFactory::class => ['symfony/facebook-page-notifier', 'notifier.transport_factory.facebook-page'],
+            NotifierBridge\FarazSms\FarazSmsTransportFactory::class => ['symfony/faraz-sms-notifier', 'notifier.transport_factory.faraz-sms'],
             NotifierBridge\Firebase\FirebaseTransportFactory::class => ['symfony/firebase-notifier', 'notifier.transport_factory.firebase'],
             NotifierBridge\FortySixElks\FortySixElksTransportFactory::class => ['symfony/forty-six-elks-notifier', 'notifier.transport_factory.forty-six-elks'],
             NotifierBridge\FreeMobile\FreeMobileTransportFactory::class => ['symfony/free-mobile-notifier', 'notifier.transport_factory.free-mobile'],
             NotifierBridge\GatewayApi\GatewayApiTransportFactory::class => ['symfony/gateway-api-notifier', 'notifier.transport_factory.gateway-api'],
+            NotifierBridge\Github\GithubTransportFactory::class => ['symfony/github-notifier', 'notifier.transport_factory.github'],
+            NotifierBridge\Gitlab\GitlabTransportFactory::class => ['symfony/gitlab-notifier', 'notifier.transport_factory.gitlab'],
             NotifierBridge\GoIp\GoIpTransportFactory::class => ['symfony/go-ip-notifier', 'notifier.transport_factory.go-ip'],
             NotifierBridge\GoogleChat\GoogleChatTransportFactory::class => ['symfony/google-chat-notifier', 'notifier.transport_factory.google-chat'],
+            NotifierBridge\Gotify\GotifyTransportFactory::class => ['symfony/gotify-notifier', 'notifier.transport_factory.gotify'],
+            NotifierBridge\GoSms\GoSmsTransportFactory::class => ['symfony/go-sms-notifier', 'notifier.transport_factory.go-sms'],
             NotifierBridge\Infobip\InfobipTransportFactory::class => ['symfony/infobip-notifier', 'notifier.transport_factory.infobip'],
             NotifierBridge\Instagram\InstagramTransportFactory::class => ['symfony/instagram-notifier', 'notifier.transport_factory.instagram'],
             NotifierBridge\Iqsms\IqsmsTransportFactory::class => ['symfony/iqsms-notifier', 'notifier.transport_factory.iqsms'],
@@ -160,6 +165,7 @@ class NotifierBundle extends AbstractBundle
             NotifierBridge\Jira\JiraTransportFactory::class => ['symfony/jira-notifier', 'notifier.transport_factory.jira'],
             NotifierBridge\JoliNotif\JoliNotifTransportFactory::class => ['symfony/joli-notif-notifier', 'notifier.transport_factory.joli-notif'],
             NotifierBridge\KazInfoTeh\KazInfoTehTransportFactory::class => ['symfony/kaz-info-teh-notifier', 'notifier.transport_factory.kaz-info-teh'],
+            NotifierBridge\Kudosity\KudosityTransportFactory::class => ['symfony/kudosity-notifier', 'notifier.transport_factory.kudosity'],
             NotifierBridge\LightSms\LightSmsTransportFactory::class => ['symfony/light-sms-notifier', 'notifier.transport_factory.light-sms'],
             NotifierBridge\LineBot\LineBotTransportFactory::class => ['symfony/line-bot-notifier', 'notifier.transport_factory.line-bot'],
             NotifierBridge\LineNotify\LineNotifyTransportFactory::class => ['symfony/line-notify-notifier', 'notifier.transport_factory.line-notify'],
@@ -210,6 +216,7 @@ class NotifierBundle extends AbstractBundle
             NotifierBridge\Telnyx\TelnyxTransportFactory::class => ['symfony/telnyx-notifier', 'notifier.transport_factory.telnyx'],
             NotifierBridge\Termii\TermiiTransportFactory::class => ['symfony/termii-notifier', 'notifier.transport_factory.termii'],
             NotifierBridge\Threads\ThreadsTransportFactory::class => ['symfony/threads-notifier', 'notifier.transport_factory.threads'],
+            NotifierBridge\Trello\TrelloTransportFactory::class => ['symfony/trello-notifier', 'notifier.transport_factory.trello'],
             NotifierBridge\TurboSms\TurboSmsTransportFactory::class => ['symfony/turbo-sms-notifier', 'notifier.transport_factory.turbo-sms'],
             NotifierBridge\Twilio\TwilioTransportFactory::class => ['symfony/twilio-notifier', 'notifier.transport_factory.twilio'],
             NotifierBridge\Twitter\TwitterTransportFactory::class => ['symfony/twitter-notifier', 'notifier.transport_factory.twitter'],
@@ -234,6 +241,22 @@ class NotifierBundle extends AbstractBundle
                 ->addArgument(new Reference('http_client', ContainerBuilder::NULL_ON_INVALID_REFERENCE));
         } elseif (ContainerBuilder::willBeAvailable('symfony/mercure-notifier', NotifierBridge\Mercure\MercureTransportFactory::class, ['symfony/notifier'])) {
             $container->removeDefinition('notifier.transport_factory.mercure');
+        }
+
+        foreach ([
+            'logger' => [NotifierBridge\Logger\LoggerTransportFactory::class, 'logger'],
+            'mailer' => [NotifierBridge\Mailer\MailerTransportFactory::class, 'mailer'],
+        ] as $name => [$class, $dependency]) {
+            $id = 'notifier.transport_factory.'.$name;
+            if (!class_exists($class)) {
+                $container->removeDefinition($id);
+
+                continue;
+            }
+
+            $container->getDefinition($id)
+                ->replaceArgument(0, new Reference($dependency, ContainerBuilder::NULL_ON_INVALID_REFERENCE))
+                ->replaceArgument(1, new Reference('event_dispatcher', ContainerBuilder::NULL_ON_INVALID_REFERENCE));
         }
 
         // don't use ContainerBuilder::willBeAvailable() as these are not needed in production

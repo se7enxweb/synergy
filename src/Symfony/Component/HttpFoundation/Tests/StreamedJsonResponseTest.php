@@ -13,6 +13,7 @@ namespace Symfony\Component\HttpFoundation\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\StreamedJsonResponse;
 
 class StreamedJsonResponseTest extends TestCase
@@ -234,6 +235,31 @@ class StreamedJsonResponseTest extends TestCase
         $this->assertSame($original, $item);
     }
 
+    public function testSelfReferencingIterableThrowsAJsonException()
+    {
+        $collection = new class implements \IteratorAggregate {
+            private int $calls = 0;
+
+            public function getIterator(): \Traversable
+            {
+                if (++$this->calls > 2) {
+                    throw new \LogicException('Unbounded recursion.');
+                }
+
+                yield ['children' => $this];
+            }
+        };
+
+        $this->expectException(\JsonException::class);
+        $this->expectExceptionCode(\JSON_ERROR_RECURSION);
+        ob_start();
+        try {
+            (new StreamedJsonResponse($collection))->sendContent();
+        } finally {
+            ob_end_clean();
+        }
+    }
+
     public function testSelfReferencingArrayRespectsTheJsonDepthLimit()
     {
         $data = ['title' => 'Example'];
@@ -243,6 +269,27 @@ class StreamedJsonResponseTest extends TestCase
         $this->expectExceptionCode(\JSON_ERROR_DEPTH);
 
         (new StreamedJsonResponse($data))->sendContent();
+    }
+
+    public function testPlaceholderAfterAQuoteInAString()
+    {
+        $content = $this->createSendResponse([
+            'title' => '"__symfony_json__',
+            'items' => $this->generatorSimple('Item', 1),
+        ], 0);
+
+        $this->assertSame('{"title":"\\"__symfony_json__","items":["Item 1"]}', $content);
+    }
+
+    public function testPlaceholderAfterIgnoringInvalidUtf8()
+    {
+        $content = $this->createSendResponse([
+            'title' => "__symfony\xFF_json__",
+            "__symfony_json__\xFF" => true,
+            'items' => $this->generatorSimple('Item', 1),
+        ], \JSON_INVALID_UTF8_IGNORE);
+
+        $this->assertSame('{"title":"__symfony_json__","__symfony_json__":true,"items":["Item 1"]}', $content);
     }
 
     public function testResponseStatusCode()
@@ -319,9 +366,9 @@ class StreamedJsonResponseTest extends TestCase
     /**
      * @param iterable<mixed> $data
      */
-    private function createSendResponse(iterable $data): string
+    private function createSendResponse(iterable $data, int $encodingOptions = JsonResponse::DEFAULT_ENCODING_OPTIONS): string
     {
-        $response = new StreamedJsonResponse($data);
+        $response = new StreamedJsonResponse($data, encodingOptions: $encodingOptions);
 
         ob_start();
         $response->send();

@@ -35,7 +35,7 @@ class TransportTest extends TestCase
             foreach ([null, new MockHttpClient()] as $client) {
                 $factories = iterator_to_array($method->invoke(null, $dispatcher, $client));
 
-                $this->assertSame($factoryClasses, array_map('get_class', $factories));
+                $this->assertSame($factoryClasses, \array_map('get_class', $factories));
                 foreach ($factories as $factory) {
                     $this->assertInstanceOf(TransportFactoryInterface::class, $factory);
                 }
@@ -61,6 +61,8 @@ class TransportTest extends TestCase
         $factoryClasses = array_values(array_diff($factoryClasses, [
             Bridge\FakeChat\FakeChatTransportFactory::class,
             Bridge\FakeSms\FakeSmsTransportFactory::class,
+            Bridge\Logger\LoggerTransportFactory::class,
+            Bridge\Mailer\MailerTransportFactory::class,
             Bridge\Mercure\MercureTransportFactory::class,
         ]));
         $listedFactories = (new \ReflectionClass(Transport::class))->getConstant('FACTORY_CLASSES');

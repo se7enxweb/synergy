@@ -11,26 +11,34 @@
 
 namespace Symfony\Component\Messenger\Tests;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\EventDispatcher\EventDispatcher;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\Messenger\BatchDispatcher;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Event\MessageSentToTransportsEvent;
 use Symfony\Component\Messenger\Exception\BatchSendFailedException;
+use Symfony\Component\Messenger\Exception\ExceptionInterface;
 use Symfony\Component\Messenger\Exception\NoHandlerForMessageException;
 use Symfony\Component\Messenger\Exception\TransportException;
 use Symfony\Component\Messenger\Handler\HandlersLocator;
 use Symfony\Component\Messenger\MessageBus;
 use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Middleware\DeduplicateMiddleware;
 use Symfony\Component\Messenger\Middleware\DispatchAfterCurrentBusMiddleware;
+use Symfony\Component\Messenger\Middleware\DispatchOnFailureMiddleware;
 use Symfony\Component\Messenger\Middleware\HandleMessageMiddleware;
 use Symfony\Component\Messenger\Middleware\MiddlewareInterface;
 use Symfony\Component\Messenger\Middleware\SendMessageMiddleware;
 use Symfony\Component\Messenger\Middleware\StackInterface;
 use Symfony\Component\Messenger\Stamp\BatchStamp;
+use Symfony\Component\Messenger\Stamp\DeduplicateStamp;
 use Symfony\Component\Messenger\Stamp\DelayStamp;
 use Symfony\Component\Messenger\Stamp\DispatchAfterCurrentBusStamp;
+use Symfony\Component\Messenger\Stamp\DispatchOnFailureStamp;
 use Symfony\Component\Messenger\Stamp\HandledStamp;
 use Symfony\Component\Messenger\Stamp\SentStamp;
 use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
@@ -142,6 +150,29 @@ class BatchDispatcherTest extends TestCase
         $this->assertSame('batch-a', $sender->envelopes[0]->last(TransportMessageIdStamp::class)?->getId());
         $this->assertSame(['batch', 'one'], array_map(static fn (SentStamp $stamp) => $stamp->getSenderAlias(), $sender->envelopes[0]->all(SentStamp::class)));
         $this->assertSame(['batch-a', 'one-a'], array_map(static fn (TransportMessageIdStamp $stamp) => $stamp->getId(), $envelopes[0]->all(TransportMessageIdStamp::class)));
+    }
+
+    public function testEachMessageKeepsItsSenderOrderWhenRoutesOverlap()
+    {
+        $batchSender = new BatchDispatcherTestBatchSender();
+        $batchSender->failures = [1 => $failure = new TransportException('Refused.')];
+        $sender = new BatchDispatcherTestSender();
+        $bus = $this->createBus([DummyMessage::class => ['batch', 'one']], ['batch' => $batchSender, 'one' => $sender]);
+
+        try {
+            (new BatchDispatcher($bus))->dispatch([
+                new Envelope(new DummyMessage('a'), [new TransportNamesStamp('one')]),
+                new DummyMessage('b'),
+                new DummyMessage('c'),
+            ]);
+            $this->fail('An exception should have been thrown.');
+        } catch (BatchSendFailedException $e) {
+            $this->assertSame([1 => $failure], $e->getExceptions());
+        }
+
+        $this->assertSame(['a', 'c'], $sender->attempts);
+        $this->assertSame('batch-c', $sender->envelopes[1]->last(TransportMessageIdStamp::class)?->getId());
+        $this->assertCount(1, $batchSender->batches);
     }
 
     public function testMessageSentToTransportsEventIsDispatchedOnceTheMessageIsSent()
@@ -345,6 +376,82 @@ class BatchDispatcherTest extends TestCase
 
         $this->assertSame(['late'], $sender->attempts);
         $this->assertSame('one-late', $envelope->last(TransportMessageIdStamp::class)?->getId());
+    }
+
+    #[DataProvider('provideDispatchesThatSendNothing')]
+    public function testMessagesThatAreNotSentCanBeDispatchedAgain(array $messages, ?\Throwable $exception)
+    {
+        $sender = new BatchDispatcherTestBatchSender();
+        $sender->exception = $exception;
+        $bus = $this->createBus([DummyMessage::class => ['batch']], ['batch' => $sender], middleware: [new DeduplicateMiddleware(new LockFactory(new InMemoryStore()))]);
+        $dispatcher = new BatchDispatcher($bus);
+
+        try {
+            $dispatcher->dispatch($messages);
+            $this->fail('An exception should have been thrown.');
+        } catch (ExceptionInterface) {
+        }
+
+        $sender->batches = [];
+        $sender->exception = null;
+        $dispatcher->dispatch([$messages[0]]);
+        $this->assertCount(1, $sender->batches);
+
+        $sender->batches = [];
+        $dispatcher->dispatch([$messages[0]]);
+        $this->assertSame([], $sender->batches);
+    }
+
+    public static function provideDispatchesThatSendNothing(): iterable
+    {
+        $message = new Envelope(new DummyMessage('a'), [new DeduplicateStamp('key')]);
+
+        yield 'the transport fails' => [[$message], new TransportException('The transport is down.')];
+        yield 'another message fails to go through the bus' => [[$message, new SecondMessage()], null];
+    }
+
+    public function testFailedMessagesCanBeDispatchedAgainWhenASentListenerThrows()
+    {
+        $events = new EventDispatcher();
+        $events->addListener(MessageSentToTransportsEvent::class, $listener = static function () {
+            throw new \RuntimeException('Listener failed.');
+        });
+        $sender = new BatchDispatcherTestBatchSender();
+        $sender->failures = [1 => new TransportException('Refused.')];
+        $bus = $this->createBus([DummyMessage::class => ['batch']], ['batch' => $sender], [], $events, [new DeduplicateMiddleware(new LockFactory(new InMemoryStore()))]);
+        $dispatcher = new BatchDispatcher($bus);
+        $message = new Envelope(new DummyMessage('b'), [new DeduplicateStamp('key')]);
+
+        try {
+            $dispatcher->dispatch([new DummyMessage('a'), $message]);
+            $this->fail('An exception should have been thrown.');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Listener failed.', $e->getMessage());
+        }
+
+        $events->removeListener(MessageSentToTransportsEvent::class, $listener);
+        $sender->failures = [];
+        $dispatcher->dispatch([$message]);
+
+        $this->assertCount(2, $sender->batches);
+    }
+
+    public function testFailureMessagesAreDispatchedForTheMessagesThatFailedToBeSent()
+    {
+        $sender = new BatchDispatcherTestBatchSender();
+        $sender->failures = [1 => new TransportException('Too large.')];
+        $handled = 0;
+        $bus = $this->createBus([DummyMessage::class => ['batch']], ['batch' => $sender], middleware: [
+            new DispatchOnFailureMiddleware($this->createBus([], [], [SecondMessage::class => [static function () use (&$handled) { ++$handled; }]])),
+        ]);
+
+        try {
+            (new BatchDispatcher($bus))->dispatch([new DummyMessage('a'), new DummyMessage('b')], [new DispatchOnFailureStamp(new SecondMessage())]);
+            $this->fail('An exception should have been thrown.');
+        } catch (BatchSendFailedException) {
+        }
+
+        $this->assertSame(1, $handled);
     }
 
     private function createBus(array $routing, array $senders, array $handlers = [], ?EventDispatcher $eventDispatcher = null, array $middleware = []): MessageBus

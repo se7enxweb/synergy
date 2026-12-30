@@ -640,7 +640,7 @@ class EmailTest extends TestCase
         $htmlPart = array_shift($parts);
         $this->assertCount($expectedImages, $parts);
 
-        $contentIds = array_map(static fn (DataPart $part) => $part->getContentId(), $parts);
+        $contentIds = \array_map(static fn (DataPart $part) => $part->getContentId(), $parts);
         $this->assertSame($expectedImages, preg_match_all('/cid:([^"\s>]++)/', $htmlPart->getBody(), $matches));
         foreach ($matches[1] as $contentId) {
             $this->assertContains($contentId, $contentIds, \sprintf('"cid:%s" does not reference any related part.', $contentId));
@@ -692,6 +692,17 @@ class EmailTest extends TestCase
         $this->assertStringEndsWith('><img src="cid:'.$parts[1]->getContentId().'">', $parts[0]->getBody());
     }
 
+    public function testInlinedImageWithMixedCaseCidSchemes()
+    {
+        $email = (new Email())->html('<img src="CID:logo"><div background=Cid:logo></div>');
+        $email->embed('image', 'logo', 'image/png');
+
+        $parts = $email->getBody()->getParts();
+        $cid = 'cid:'.$parts[1]->getContentId();
+
+        $this->assertSame('<img src="'.$cid.'"><div background='.$cid.'></div>', $parts[0]->getBody());
+    }
+
     #[DataProvider('provideHtmlReferencingAnEmbeddedImage')]
     public function testGenerateBodyWithHtmlReferencingAnEmbeddedImage(string $html)
     {
@@ -703,7 +714,7 @@ class EmailTest extends TestCase
 
         $this->assertInstanceOf(RelatedPart::class, $body);
         $this->assertCount(2, $parts = $body->getParts());
-        $this->assertSame(str_replace('cid:test.gif', 'cid:'.$parts[1]->getContentId(), $html), $parts[0]->getBody());
+        $this->assertSame(str_ireplace('cid:test.gif', 'cid:'.$parts[1]->getContentId(), $html), $parts[0]->getBody());
     }
 
     public static function provideHtmlReferencingAnEmbeddedImage(): iterable
@@ -771,8 +782,27 @@ class EmailTest extends TestCase
         $e = new Email();
         $e->addPart(new DataPart(new File($name)));
         $e->addPart((new DataPart(new File($name)))->asInline());
-        $this->assertEquals([$att->bodyToString(), $inline->bodyToString()], array_map(static fn (DataPart $a) => $a->bodyToString(), $e->getAttachments()));
-        $this->assertEquals([$att->getPreparedHeaders(), $inline->getPreparedHeaders()], array_map(static fn (DataPart $a) => $a->getPreparedHeaders(), $e->getAttachments()));
+        $this->assertEquals([$att->bodyToString(), $inline->bodyToString()], \array_map(static fn (DataPart $a) => $a->bodyToString(), $e->getAttachments()));
+        $this->assertEquals([$att->getPreparedHeaders(), $inline->getPreparedHeaders()], \array_map(static fn (DataPart $a) => $a->getPreparedHeaders(), $e->getAttachments()));
+    }
+
+    public function testSerializationPreservesRenderedBodiesFromPipes()
+    {
+        if (!\function_exists('popen')) {
+            $this->markTestSkipped('popen is required.');
+        }
+
+        $email = (new Email())
+            ->from('sender@example.org')
+            ->to('receiver@example.org')
+            ->text(popen('echo plain', 'r'))
+            ->html(popen('echo html', 'r'));
+
+        $email->toString();
+        $queued = unserialize(serialize($email));
+
+        $this->assertSame('plain', trim($queued->getTextBody()));
+        $this->assertSame('html', trim($queued->getHtmlBody()));
     }
 
     public function testSerialize()

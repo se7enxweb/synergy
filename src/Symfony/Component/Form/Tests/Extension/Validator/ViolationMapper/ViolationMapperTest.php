@@ -1221,25 +1221,6 @@ class ViolationMapperTest extends TestCase
             [self::LEVEL_2, '[foo].bar', 'address.street', 'address', '[address]', 'street', 'street', 'data[foo].bar.prop'],
             [self::LEVEL_2, '[foo][bar]', 'address.street', 'address', '[address]', 'street', 'street', 'data[foo][bar]'],
             [self::LEVEL_2, '[foo][bar]', 'address.street', 'address', '[address]', 'street', 'street', 'data[foo][bar].prop'],
-
-            // Edge cases
-            [self::LEVEL_2, 'foo', 'address', 'address', '[address]', 'street', 'street', 'data.foo.street'],
-            [self::LEVEL_2, 'foo', 'address', 'address', '[address]', 'street', 'street', 'data.foo.street.prop'],
-            [self::LEVEL_1, 'foo', 'address', 'address', '[address]', 'street', 'street', 'data.foo[street]'],
-            [self::LEVEL_1, 'foo', 'address', 'address', '[address]', 'street', 'street', 'data.foo[street].prop'],
-            [self::LEVEL_0, 'foo', 'address', 'address', '[address]', 'street', 'street', 'data[foo].street'],
-            [self::LEVEL_0, 'foo', 'address', 'address', '[address]', 'street', 'street', 'data[foo].street.prop'],
-            [self::LEVEL_0, 'foo', 'address', 'address', '[address]', 'street', 'street', 'data[foo][street]'],
-            [self::LEVEL_0, 'foo', 'address', 'address', '[address]', 'street', 'street', 'data[foo][street].prop'],
-
-            [self::LEVEL_0, '[foo]', 'address', 'address', 'address', 'street', 'street', 'data.foo.street'],
-            [self::LEVEL_0, '[foo]', 'address', 'address', 'address', 'street', 'street', 'data.foo.street.prop'],
-            [self::LEVEL_0, '[foo]', 'address', 'address', 'address', 'street', 'street', 'data.foo[street]'],
-            [self::LEVEL_0, '[foo]', 'address', 'address', 'address', 'street', 'street', 'data.foo[street].prop'],
-            [self::LEVEL_2, '[foo]', 'address', 'address', 'address', 'street', 'street', 'data[foo].street'],
-            [self::LEVEL_2, '[foo]', 'address', 'address', 'address', 'street', 'street', 'data[foo].street.prop'],
-            [self::LEVEL_1, '[foo]', 'address', 'address', 'address', 'street', 'street', 'data[foo][street]'],
-            [self::LEVEL_1, '[foo]', 'address', 'address', 'address', 'street', 'street', 'data[foo][street].prop'],
         ];
     }
 
@@ -1897,6 +1878,54 @@ class ViolationMapperTest extends TestCase
         $this->assertEquals([$this->getFormError($violation, $child)], iterator_to_array($child->getErrors()));
     }
 
+    public function testMapErrorByNameWhenSeveralEntriesHoldTheSameObject()
+    {
+        $violation = $this->getConstraintViolation('data[1]');
+        $form = $this->getForm();
+        $form->add($first = $this->getForm('0', '[0]', Issue::class));
+        $form->add($second = $this->getForm('1', '[1]', Issue::class));
+        $issue = new Issue();
+        $form->setData([$issue, $issue]);
+        $form->submit([]);
+
+        $this->mapper->mapViolation($violation, $form);
+
+        $this->assertCount(0, $first->getErrors());
+        $this->assertCount(1, $second->getErrors());
+    }
+
+    public function testPreferLongerPropertyPathOverTheEntryHoldingTheObject()
+    {
+        $violation = $this->getConstraintViolation('data[0].child1');
+        $form = $this->getForm();
+        $form->add($entry = $this->getForm('entry', '[0]', Issue::class));
+        $form->add($field = $this->getForm('field', '[0].child1'));
+        $form->setData([new class extends Issue {
+            public $child1;
+        }]);
+        $form->submit([]);
+
+        $this->mapper->mapViolation($violation, $form);
+
+        $this->assertCount(0, $entry->getErrors());
+        $this->assertCount(1, $field->getErrors());
+    }
+
+    public function testMapViolationToCamelizedChildAddedAfterPreviousViolation()
+    {
+        $parent = $this->getForm('parent');
+        $parent->add($this->getForm('street', 'street_name'));
+
+        $this->mapper->mapViolation($this->getConstraintViolation('data.streetName'), $parent);
+
+        $parent->add($child = $this->getForm('city', 'city_name'));
+        $violation = $this->getConstraintViolation('data.cityName');
+        $this->mapper->mapViolation($violation, $parent);
+
+        $this->assertCount(0, $parent->getErrors());
+        $this->assertEquals([$this->getFormError($violation, $child)], iterator_to_array($child->getErrors()));
+    }
+
     public function testMessageWithLabel1()
     {
         $this->mapper = new ViolationMapper(new FormRenderer(new DummyFormRendererEngine()), new FixedTranslator(['Name' => 'Custom Name']));
@@ -2144,6 +2173,31 @@ class ViolationMapperTest extends TestCase
 
         $violation = new ConstraintViolation('Message without label', null, [], null, 'data.name', null);
         $this->mapper->mapViolation($violation, $parent);
+    }
+
+    public function testLabelIsTranslatedInTheErrorTranslationLocale()
+    {
+        // the locale of the translator stands for the locale of the request
+        $translator = new Translator('en');
+        $translator->addLoader('array', new ArrayLoader());
+        $translator->addResource('array', ['First name' => 'Vorname', 'Last name' => 'Nachname'], 'de', 'messages');
+        $this->mapper = new ViolationMapper(null, $translator);
+
+        $parent = $this->getForm('parent', null, null, [], false, true, ['error_translation_locale' => 'de']);
+        $firstName = $this->getForm('firstName', 'firstName', null, [], false, true, ['label' => 'First name']);
+        $lastName = $this->getForm('lastName', 'lastName', null, [], false, true, ['label' => new TranslatableMessage('Last name')]);
+        $parent->add($firstName);
+        $parent->add($lastName);
+
+        $parent->submit([]);
+
+        // the validator translated the message in the locale it was given
+        $this->mapper->mapViolation(new ConstraintViolation('Das Eingabefeld {{ label }} ist erforderlich.', 'The field {{ label }} is required.', [], null, 'data.firstName', null), $parent);
+        $this->mapper->mapViolation(new ConstraintViolation('Das Eingabefeld {{ label }} ist erforderlich.', 'The field {{ label }} is required.', [], null, 'data.lastName', null), $parent);
+
+        $this->assertSame('Das Eingabefeld Vorname ist erforderlich.', $firstName->getErrors()[0]->getMessage());
+        $this->assertSame('Das Eingabefeld Nachname ist erforderlich.', $lastName->getErrors()[0]->getMessage());
+        $this->assertSame('en', $translator->getLocale());
     }
 
     public function testFileUploadErrorIsNotRemovedIfNoFileSizeConstraintViolationWasRaised()

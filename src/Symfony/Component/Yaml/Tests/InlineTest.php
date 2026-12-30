@@ -12,6 +12,7 @@
 namespace Symfony\Component\Yaml\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Yaml\Exception\ParseException;
 use Symfony\Component\Yaml\Inline;
@@ -208,6 +209,22 @@ class InlineTest extends TestCase
         $this->expectException(ParseException::class);
         $this->expectExceptionMessage('Found unknown escape character "\V".');
         Inline::parse('"Foo\Var"');
+    }
+
+    #[TestWith(['"\ud800"', '\ud800'])]
+    #[TestWith(['"\udfff"', '\udfff'])]
+    #[TestWith(['"\ude00\ud83d"', '\ude00'])]
+    #[TestWith(['"\ud83d\u0041"', '\ud83d'])]
+    #[TestWith(['"\ud83d\\\\ude00"', '\ud83d'])]
+    #[TestWith(['"\U0000D800"', '\U0000D800'])]
+    #[TestWith(['"\U00110000"', '\U00110000'])]
+    #[TestWith(['"\U00200041"', '\U00200041'])]
+    #[TestWith(['"\UFFFFFFFF"', '\UFFFFFFFF'])]
+    public function testParseScalarWithInvalidUnicodeEscapeShouldThrowException(string $value, string $escape)
+    {
+        $this->expectException(ParseException::class);
+        $this->expectExceptionMessage(\sprintf('Found invalid Unicode escape "%s".', $escape));
+        Inline::parse($value);
     }
 
     public function testParseScalarWithNonEscapedBlackslashAtTheEndShouldThrowException()
@@ -441,6 +458,9 @@ class InlineTest extends TestCase
             ['0o2333', 0o2333],
             ['0o_2_3_3_3', 0o2333],
             ['.Inf', -log(0)],
+            ['+.inf', \INF],
+            ['+.Inf', \INF],
+            ['+.INF', \INF],
             ['-.Inf', log(0)],
             ["'686e444'", '686e444'],
             ['686e444', 646e444],
@@ -653,6 +673,10 @@ class InlineTest extends TestCase
             ["'.inf'", '.inf'],
             ["'.Inf'", '.Inf'],
             ["'.INF'", '.INF'],
+            ["'+.inf'", '+.inf'],
+            ["'+.Inf'", '+.Inf'],
+            ["'+.INF'", '+.INF'],
+            ['+.iNf', '+.iNf'],
             ["'.nan'", '.nan'],
             ["'.NaN'", '.NaN'],
             ["'.NAN'", '.NAN'],
@@ -764,6 +788,9 @@ class InlineTest extends TestCase
             'canonical' => ['2001-12-15T02:59:43.1Z', 2001, 12, 15, 2, 59, 43, 100000, '+0000'],
             'ISO-8601' => ['2001-12-15t21:59:43.10-05:00', 2001, 12, 16, 2, 59, 43, 100000, '-0500'],
             'spaced' => ['2001-12-15 21:59:43.10 -5', 2001, 12, 16, 2, 59, 43, 100000, '-0500'],
+            'positive half hour' => ['2024-03-01T00:15:00+05:30', 2024, 2, 29, 18, 45, 0, 0, '+0530'],
+            'negative half hour' => ['2023-12-31T23:45:00-03:30', 2024, 1, 1, 3, 15, 0, 0, '-0330'],
+            'quarter hour' => ['2024-01-01T05:30:00+05:45', 2023, 12, 31, 23, 45, 0, 0, '+0545'],
             'date' => ['2001-12-15', 2001, 12, 15, 0, 0, 0, 0, '+0000'],
         ];
     }
@@ -1222,6 +1249,21 @@ class InlineTest extends TestCase
         $this->assertSame('', $value['foo']->getValue());
     }
 
+    #[DataProvider('provideNonSpecificTagInMappingCases')]
+    public function testNonSpecificTagInMappingIsNotWrappedInTaggedValue(string $yaml, array $expected, int $flags = 0)
+    {
+        $this->assertSame($expected, Inline::parse($yaml, $flags));
+    }
+
+    public static function provideNonSpecificTagInMappingCases(): iterable
+    {
+        yield 'scalar' => ['{ a: ! 123 }', ['a' => '123']];
+        yield 'scalar with custom tags enabled' => ['{ a: ! 123 }', ['a' => '123'], Yaml::PARSE_CUSTOM_TAGS];
+        yield 'nested sequence' => ['{ a: ! [1, 2] }', ['a' => [1, 2]]];
+        yield 'nested mapping' => ['{ a: ! { b: 1 } }', ['a' => ['b' => 1]]];
+        yield 'anchored null' => ['{ a: ! &ref }', ['a' => null]];
+    }
+
     public function testTagWithEmptyValueInMapping()
     {
         $value = Inline::parse('{foo: !bar ""}', Yaml::PARSE_CUSTOM_TAGS);
@@ -1247,6 +1289,27 @@ class InlineTest extends TestCase
         $this->assertInstanceOf(TaggedValue::class, $value);
         $this->assertSame('number', $value->getTag());
         $this->assertSame(5, $value->getValue());
+    }
+
+    public function testTaggedScalarsInFlowSequence()
+    {
+        $values = Inline::parse('[!number 5, !number "5", !flag false, !empty, !value null]', Yaml::PARSE_CUSTOM_TAGS);
+
+        $this->assertSame(5, $values[0]->getValue());
+        $this->assertSame('5', $values[1]->getValue());
+        $this->assertFalse($values[2]->getValue());
+        $this->assertSame('', $values[3]->getValue());
+        $this->assertNull($values[4]->getValue());
+    }
+
+    public function testTaggedScalarsInFlowMapping()
+    {
+        $values = Inline::parse('{count: !number 0, enabled: !flag false, label: !text "false", other: !value null}', Yaml::PARSE_CUSTOM_TAGS);
+
+        $this->assertSame(0, $values['count']->getValue());
+        $this->assertFalse($values['enabled']->getValue());
+        $this->assertSame('false', $values['label']->getValue());
+        $this->assertNull($values['other']->getValue());
     }
 
     public function testUnfinishedInlineMap()
@@ -1586,6 +1649,10 @@ class InlineTest extends TestCase
 
     public static function getAnchoredInlineValues(): iterable
     {
+        yield 'null in sequence' => ['[&a null, *a]', [null, null]];
+        yield 'false in mapping' => ['{ foo: &a false, bar: *a }', ['foo' => false, 'bar' => false]];
+        yield 'zero in sequence' => ['[&a 0, *a]', [0, 0]];
+        yield 'empty string in mapping' => ['{ foo: &a "", bar: *a }', ['foo' => '', 'bar' => '']];
         yield 'double-quoted value in mapping' => [
             '{ foo: &a "FOO", bar: *a }',
             ['foo' => 'FOO', 'bar' => 'FOO'],

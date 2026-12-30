@@ -97,6 +97,15 @@ class DataUriNormalizerTest extends TestCase
         $this->assertSame(self::TEST_TXT_CONTENT, file_get_contents($data));
     }
 
+    #[RequiresPhpExtension('fileinfo')]
+    public function testNormalizePreservesFileBytesWithLineFlags()
+    {
+        $file = new \SplFileObject(__DIR__.'/../Fixtures/test.txt');
+        $file->setFlags(\SplFileObject::DROP_NEW_LINE | \SplFileObject::READ_AHEAD);
+
+        $this->assertSame(self::TEST_TXT_CONTENT, file_get_contents($this->normalizer->normalize($file)));
+    }
+
     public function testSupportsDenormalization()
     {
         $this->assertFalse($this->normalizer->supportsDenormalization('foo', 'Bar'));
@@ -111,6 +120,20 @@ class DataUriNormalizerTest extends TestCase
 
         $this->assertInstanceOf(\SplFileInfo::class, $file);
         $this->assertSame(file_get_contents(self::TEST_TXT_DATA), $this->getContent($file));
+    }
+
+    public function testDenormalizePreservesPlusSigns()
+    {
+        $file = $this->normalizer->denormalize('data:text/plain,C++%20and%20C%2B%2B', \SplFileObject::class);
+
+        $this->assertSame('C++ and C++', $this->getContent($file));
+    }
+
+    public function testDenormalizePreservesPlusSignsInBase64()
+    {
+        $file = $this->normalizer->denormalize('data:application/octet-stream;base64,+w==', \SplFileObject::class);
+
+        $this->assertSame("\xFB", $this->getContent($file));
     }
 
     public function testDenormalizeSplFileObject()
@@ -160,6 +183,11 @@ class DataUriNormalizerTest extends TestCase
         yield [self::TEST_TXT_DATA, File::class, self::TEST_TXT_DATA];
         yield ['data:application/octet-stream;base64,YWJj////', File::class, 'data:application/octet-stream;base64,YWJj////'];
         yield ['data:,Hello%2C%20World!', \SplFileObject::class, 'data:text/plain,Hello%2C%20World%21'];
+        yield ['data:,a%2520b', \SplFileObject::class, 'data:text/plain,a%2520b'];
+        yield ['data:,a%3Bb%2Cc', \SplFileObject::class, 'data:text/plain,a%3Bb%2Cc'];
+        yield ['data:,caf%C3%A9', \SplFileObject::class, 'data:text/plain,caf%C3%A9'];
+        yield ['data:;charset=utf-8,Bonjour', \SplFileObject::class, 'data:text/plain;charset=utf-8,Bonjour'];
+        yield ['data:;charset=utf-8;base64,SGVsbG8=', \SplFileObject::class, 'data:text/plain;charset=utf-8,Hello'];
         yield ['data:;base64,SGVsbG8gV29ybGQh', \SplFileObject::class, 'data:text/plain,Hello%20World%21'];
         yield ['data:text/plain;charset=utf-8;base64,SGVsbG8gV29ybGQh', \SplFileObject::class, 'data:text/plain;charset=utf-8,Hello%20World%21'];
     }
@@ -305,7 +333,7 @@ class DataUriNormalizerTest extends TestCase
         } catch (PartialDenormalizationException $e) {
             $this->assertNull($e->getData()->file);
             $this->assertSame([], $e->getData()->files);
-            $this->assertSame(['file', 'files[0]'], array_map(static fn (NotNormalizableValueException $error) => $error->getPath(), $e->getNotNormalizableValueErrors()));
+            $this->assertSame(['file', 'files[0]'], \array_map(static fn (NotNormalizableValueException $error) => $error->getPath(), $e->getNotNormalizableValueErrors()));
         }
     }
 

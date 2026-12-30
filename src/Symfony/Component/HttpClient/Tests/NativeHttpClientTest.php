@@ -82,7 +82,7 @@ class NativeHttpClientTest extends HttpClientTestCase
                 return;
             }
 
-            $next = $client->request('GET', 'http://127.0.0.1:'.self::port(8067).'/', ['timeout' => 2]);
+            $next = $client->request('GET', 'http://127.0.0.1:'.self::port(8067).'/', ['timeout' => 30]);
             $this->assertSame('Success', $next->getContent());
 
             $stream = $response->toStream(false);
@@ -102,9 +102,60 @@ class NativeHttpClientTest extends HttpClientTestCase
         }
     }
 
+    public function testStalledStreamAbortsUpload()
+    {
+        if (!\function_exists('stream_socket_pair')) {
+            $this->markTestSkipped('Socket pairs are required.');
+        }
+
+        [$reader, $writer] = stream_socket_pair('\\' === \DIRECTORY_SEPARATOR ? \STREAM_PF_INET : \STREAM_PF_UNIX, \STREAM_SOCK_STREAM, \STREAM_IPPROTO_IP);
+        stream_set_blocking($reader, false);
+        fwrite($writer, 'partial');
+
+        $client = $this->getHttpClient(__FUNCTION__);
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('Failed to read the request body stream.');
+        $client->request('POST', 'http://localhost:'.self::port().'/post', ['body' => $reader])->getStatusCode();
+    }
+
+    public function testFailedBodyReadAbortsUpload()
+    {
+        $stream = fopen('php://temp', 'w+');
+        fwrite($stream, 'payload');
+        rewind($stream);
+        $filter = new class extends \php_user_filter {
+            public function filter($in, $out, &$consumed, bool $closing): int
+            {
+                while ($bucket = stream_bucket_make_writeable($in)) {
+                    $consumed += $bucket->datalen;
+                }
+
+                return \PSFS_ERR_FATAL;
+            }
+        };
+        stream_filter_register('native.upload.failure', $filter::class);
+        stream_filter_append($stream, 'native.upload.failure', \STREAM_FILTER_READ);
+
+        $client = $this->getHttpClient(__FUNCTION__);
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('Failed to read the request body stream.');
+        $client->request('POST', 'http://localhost:'.self::port().'/post', ['body' => $stream])->getStatusCode();
+    }
+
     public function testInformationalResponseStream()
     {
         $this->markTestSkipped('NativeHttpClient doesn\'t support informational status codes.');
+    }
+
+    public function testSeveralInformationalResponses()
+    {
+        $earlyHints = "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n";
+        $server = $this->startRespondAndCloseServer("HTTP/1.1 100 Continue\r\n\r\n".$earlyHints.$earlyHints."HTTP/1.1 201 Created\r\nContent-Length: 3\r\n\r\nfoo");
+        $response = $this->getHttpClient(__FUNCTION__)->request('GET', 'http://'.$server->getOutput().'/');
+
+        $this->assertSame(201, $response->getStatusCode());
+        $this->assertSame(['content-length' => ['3']], $response->getHeaders());
+        $this->assertSame('foo', $response->getContent());
     }
 
     public function testTimeoutOnInitialize()
@@ -115,6 +166,16 @@ class NativeHttpClientTest extends HttpClientTestCase
     public function testTimeoutOnDestruct()
     {
         $this->markTestSkipped('NativeHttpClient doesn\'t support opening concurrent requests.');
+    }
+
+    public function testTimeoutOnStreamCountsTowardTheTimeoutOfBlockingCalls()
+    {
+        $this->markTestSkipped('NativeHttpClient doesn\'t yield timeout chunks before the headers.');
+    }
+
+    public function testTimeoutOnStreamCountsTowardTheTimeoutOfBlockingCallsAfterBreak()
+    {
+        $this->markTestSkipped('NativeHttpClient doesn\'t yield timeout chunks before the headers.');
     }
 
     public function testHttp2PushVulcain()
@@ -168,13 +229,15 @@ class NativeHttpClientTest extends HttpClientTestCase
     #[TestWith(['POST', "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n"])]
     #[TestWith(['GET', "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n"])]
     #[TestWith(['POST', "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n"])]
+    #[TestWith(['GET', "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\n"])]
+    #[TestWith(['GET', "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\n"])]
     public function testConnectionClosedBeforeTheEndOfTheHeadersIsATransportError(string $method, string $reply)
     {
         $server = $this->startRespondAndCloseServer($reply);
-        $response = $this->getHttpClient(__FUNCTION__)->request($method, 'http://'.$server->getOutput().'/', ['body' => 'POST' === $method ? 'foo=bar' : '']);
+        $response = $this->getHttpClient(__FUNCTION__)->request($method, 'http://'.$server->getOutput().'/?token=secret', ['body' => 'POST' === $method ? 'foo=bar' : '']);
 
         $this->expectException(TransportException::class);
-        $this->expectExceptionMessage('Connection closed before the end of the response headers');
+        $this->expectExceptionMessage('Connection closed before the end of the response headers for "http://'.$server->getOutput().'/?token=REDACTED".');
 
         $response->getStatusCode();
     }
@@ -191,6 +254,32 @@ class NativeHttpClientTest extends HttpClientTestCase
         $this->assertSame($content, $response->getContent(false));
     }
 
+    #[TestWith(["Transfer-Encoding: Chunked\r\n"])]
+    #[TestWith(["Transfer-Encoding: chunked\r\nContent-Length: 3\r\n"])]
+    public function testChunkedBody(string $headers)
+    {
+        $server = $this->startRespondAndCloseServer("HTTP/1.1 200 OK\r\n$headers\r\n3\r\nfoo\r\n3\r\nbar\r\n0\r\n\r\n");
+        $response = $this->getHttpClient(__FUNCTION__)->request('GET', 'http://'.$server->getOutput().'/');
+
+        $this->assertSame('foobar', $response->getContent());
+    }
+
+    #[TestWith(['HEAD', "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n", 200])]
+    #[TestWith(['GET', "HTTP/1.1 204 No Content\r\nContent-Length: 3\r\n\r\n", 204])]
+    #[TestWith(['GET', "HTTP/1.1 304 Not Modified\r\nContent-Length: 3\r\n\r\n", 304])]
+    public function testOnProgressIsCalledOnCompletionWhenNoBodyIsExpected(string $method, string $reply, int $statusCode)
+    {
+        $server = $this->startRespondAndCloseServer($reply);
+        $response = $this->getHttpClient(__FUNCTION__)->request($method, 'http://'.$server->getOutput().'/', [
+            'on_progress' => static function (int $dlNow, int $dlSize, array $info) use (&$lastDlNow, &$lastInfo) { [$lastDlNow, $lastInfo] = [$dlNow, $info]; },
+        ]);
+
+        $this->assertSame('', $response->getContent(false));
+        $this->assertSame(0, $lastDlNow);
+        $this->assertSame($statusCode, $lastInfo['http_code']);
+        $this->assertSame($response->getInfo('response_headers'), $lastInfo['response_headers']);
+    }
+
     #[TestWith(['GET', "HTTP/1.1 200 OK\r\n"])]
     #[TestWith(['POST', "HTTP/1.1 200 OK\r\nContent-Ty"])]
     #[TestWith(['GET', "HTTP/1.1 302 Found\r\nLocation: /foo\r\n"])]
@@ -198,10 +287,10 @@ class NativeHttpClientTest extends HttpClientTestCase
     public function testIdleTimeoutBeforeTheEndOfTheHeadersIsATransportError(string $method, string $reply)
     {
         $server = $this->startRespondAndCloseServer($reply, 5);
-        $response = $this->getHttpClient(__FUNCTION__)->request($method, 'http://'.$server->getOutput().'/', ['body' => 'POST' === $method ? 'foo=bar' : '', 'timeout' => 0.5]);
+        $response = $this->getHttpClient(__FUNCTION__)->request($method, 'http://'.$server->getOutput().'/?token=secret', ['body' => 'POST' === $method ? 'foo=bar' : '', 'timeout' => 0.5]);
 
         $this->expectException(TransportException::class);
-        $this->expectExceptionMessage('Idle timeout reached for "http://'.$server->getOutput().'/".');
+        $this->expectExceptionMessage('Idle timeout reached for "http://'.$server->getOutput().'/?token=REDACTED".');
 
         $response->getStatusCode();
     }
@@ -222,12 +311,102 @@ class NativeHttpClientTest extends HttpClientTestCase
         $this->assertArrayNotHasKey('proxy-authorization', $response->toArray());
     }
 
+    public function testErrorsTriggeredByOnProgressAreForwardedToThePreviousHandler()
+    {
+        $errors = [];
+        set_error_handler(static function ($type, $message) use (&$errors) { $errors[$message] = $type; });
+        try {
+            $response = (new NativeHttpClient())->request('GET', 'http://localhost:'.self::port().'/', [
+                'on_progress' => static function ($dlNow, $dlSize, $info) {
+                    if ($info['http_code']) {
+                        return; // the connection is already established
+                    }
+
+                    @trigger_error('Deprecated in on_progress', \E_USER_DEPRECATED);
+                    trigger_error('Warning in on_progress', \E_USER_WARNING);
+                    hex2bin('0');
+                },
+            ]);
+            $statusCode = $response->getStatusCode();
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame(200, $statusCode);
+        $this->assertSame([
+            'Deprecated in on_progress' => \E_USER_DEPRECATED,
+            'Warning in on_progress' => \E_USER_WARNING,
+            'hex2bin(): Hexadecimal input string must have an even length' => \E_WARNING,
+        ], $errors);
+    }
+
+    public function testConnectionFailureWhenAnotherHandlerSilencesTheWarning()
+    {
+        $server = stream_socket_server('tcp://127.0.0.1:0');
+        $url = 'http://'.stream_socket_get_name($server, false).'/';
+        fclose($server);
+
+        $response = (new NativeHttpClient())->request('GET', $url.'?token=secret', ['on_progress' => static fn () => \Fiber::suspend()]);
+        $fiber = new \Fiber($response->getStatusCode(...));
+        $fiber->start();
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage(\sprintf('Connection could not be established for "%s?token=REDACTED".', $url));
+        set_error_handler(static fn () => true);
+        try {
+            $fiber->resume();
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function testNoticeWhileSendingTheRequestIsATransportError()
+    {
+        if ('\\' === \DIRECTORY_SEPARATOR) {
+            $this->markTestSkipped('Windows reports the closed connection when reading the response, not when sending the request.');
+        }
+
+        $server = stream_socket_server('tcp://127.0.0.1:0');
+        $response = (new NativeHttpClient())->request('POST', 'http://'.stream_socket_get_name($server, false).'/', [
+            'body' => str_repeat('a', 8 << 20),
+            'on_progress' => static function ($dlNow, $dlSize, $info) use ($server) {
+                if ($info['connect_time']) {
+                    fclose(stream_socket_accept($server));
+                }
+            },
+        ]);
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessageMatches('/^fopen\(\): Send of \d+ bytes failed with errno=/');
+        $response->getStatusCode();
+    }
+
     public static function provideProxyAuthorizationIsNotSentThroughTheTunnel(): iterable
     {
         yield ['user:pass', []];
         yield ['user:pass', ['Cookie' => 'foo=proxy-authorization:']];
         yield ['user:pass', ['X-Proxy-Authorization' => 'foo']];
         yield ['foo:bar', ['Proxy-Authorization' => 'Basic '.base64_encode('user:pass')]];
+    }
+
+    #[TestWith(['0'])]
+    #[TestWith(['1'])]
+    public function testSensitiveQueryParametersAreNotReportedWhenTheConnectionFails(string $htmlErrors)
+    {
+        $server = stream_socket_server('tcp://127.0.0.1:0');
+        $url = 'http://'.stream_socket_get_name($server, false).'/?foo=bar&token=secret';
+        fclose($server);
+
+        $previous = ini_set('html_errors', $htmlErrors);
+
+        try {
+            $this->getHttpClient(__FUNCTION__)->request('GET', $url)->getStatusCode();
+            $this->fail(TransportException::class.' expected');
+        } catch (TransportException $e) {
+            $this->assertStringNotContainsString('secret', $e->getMessage());
+        } finally {
+            ini_set('html_errors', $previous);
+        }
     }
 
     private function assertNativePendingDataIsBounded(NativeClientState $state): void

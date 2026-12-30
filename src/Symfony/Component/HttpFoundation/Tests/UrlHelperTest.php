@@ -12,6 +12,7 @@
 namespace Symfony\Component\HttpFoundation\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
@@ -38,6 +39,8 @@ class UrlHelperTest extends TestCase
             ['http://localhost/foo/foo.png', 'foo.png', '/foo/bar.html'],
             ['http://localhost/foo/foo.png', 'foo.png', '/foo/bar'],
             ['http://localhost/foo/bar/foo.png', 'foo.png', '/foo/bar/'],
+            ['http://localhost/login?next=https://example.com/baz', '/login?next=https://example.com/baz', '/foo/bar'],
+            ['http://localhost/foo/login?next=https://example.com/baz', 'login?next=https://example.com/baz', '/foo/bar'],
 
             ['http://example.com/baz', 'http://example.com/baz', '/'],
             ['https://example.com/baz', 'https://example.com/baz', '/'],
@@ -104,22 +107,23 @@ class UrlHelperTest extends TestCase
         $this->assertEquals($expected, $helper->getAbsoluteUrl($path));
     }
 
-    #[DataProvider('getGenerateAbsoluteUrlRequestContextData')]
-    public function testGenerateAbsoluteUrlWithoutRequestAndRequestContext($path, $baseUrl, $host, $scheme, $httpPort, $httpsPort, $expected)
+    #[TestWith(['/foo.png'])]
+    #[TestWith(['foo.png'])]
+    #[TestWith(['/login?next=https://example.com/baz'])]
+    public function testGenerateAbsoluteUrlWithoutRequestAndRequestContext(string $path)
     {
-        if (!class_exists(RequestContext::class)) {
-            $this->markTestSkipped('The Routing component is needed to run tests that depend on its request context.');
-        }
-
         $helper = new UrlHelper(new RequestStack());
 
-        $this->assertEquals($path, $helper->getAbsoluteUrl($path));
+        $this->assertSame($path, $helper->getAbsoluteUrl($path));
     }
 
     public static function getGenerateAbsoluteUrlRequestContextData()
     {
         return [
             ['/foo.png', '/foo', 'localhost', 'http', 80, 443, 'http://localhost/foo.png'],
+            ['foo.png', '/app', '', 'http', 8080, 443, 'foo.png'],
+            ['/foo.png', '/app', '', 'https', 80, 8443, '/foo.png'],
+            ['items?page=2#top', '/app', '', 'https', 80, 443, 'items?page=2#top'],
             ['foo.png', '/foo', 'localhost', 'http', 80, 443, 'http://localhost/foo/foo.png'],
             ['foo.png', '/foo/bar/', 'localhost', 'http', 80, 443, 'http://localhost/foo/bar/foo.png'],
             ['/foo.png', '/foo', 'localhost', 'https', 80, 443, 'https://localhost/foo.png'],
@@ -127,6 +131,7 @@ class UrlHelperTest extends TestCase
             ['foo.png', '/foo/bar/', 'localhost', 'https', 80, 443, 'https://localhost/foo/bar/foo.png'],
             ['/foo.png', '/foo', 'localhost', 'http', 443, 80, 'http://localhost:443/foo.png'],
             ['/foo.png', '/foo', 'localhost', 'https', 443, 80, 'https://localhost:80/foo.png'],
+            ['/login?next=https://example.com/baz', '/foo', 'localhost', 'https', 80, 443, 'https://localhost/login?next=https://example.com/baz'],
         ];
     }
 
@@ -226,6 +231,7 @@ class UrlHelperTest extends TestCase
             ['../baz/foo.png', '/baz/foo.png', '/foo/bar.html'],
             ['baz/foo.png', 'baz/foo.png', '/foo/bar.html'],
             ['./\\\\example.com', '/foo/\\\\example.com', '/foo/bar.html'],
+            ['../login?next=https://example.com/baz', '/login?next=https://example.com/baz', '/foo/bar.html'],
 
             ['http://example.com/baz', 'http://example.com/baz', '/'],
             ['https://example.com/baz', 'https://example.com/baz', '/'],

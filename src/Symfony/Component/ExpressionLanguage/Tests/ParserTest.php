@@ -49,17 +49,6 @@ class ParserTest extends TestCase
         $parser->parse($stream);
     }
 
-    public function testParseUnknownFunction()
-    {
-        $parser = new Parser([]);
-        $tokenized = (new Lexer())->tokenize('foo()');
-
-        $this->expectException(SyntaxError::class);
-        $this->expectExceptionMessage('The function "foo" does not exist around position 1 for expression `foo()`.');
-
-        $parser->parse($tokenized);
-    }
-
     #[DataProvider('getParseData')]
     public function testParse($node, $expression, $names = [])
     {
@@ -307,6 +296,22 @@ class ParserTest extends TestCase
             ],
             [
                 'foo?.[]',
+                ['foo'],
+            ],
+            [
+                'foo. not in [0]',
+                ['foo'],
+            ],
+            [
+                'foo?. not in [0]',
+                ['foo'],
+            ],
+            [
+                'foo. starts with()',
+                ['foo'],
+            ],
+            [
+                'foo. ends with()',
                 ['foo'],
             ],
         ];

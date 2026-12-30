@@ -111,7 +111,7 @@ trait KernelTrait
             }
         }
 
-        $this->bundles = [];
+        $this->bundles = $this->bundleClasses = [];
         $registered = [];
         foreach ($this->registerBundles() as $bundle) {
             $this->registerBundle($bundle, $registered);
@@ -440,6 +440,17 @@ trait KernelTrait
 
         $cache->write($rootCode, $container->getResources());
 
+        $bundlesCachePath = $this->getEffectiveBuildDir().'/'.$class.'.bundles.php';
+
+        foreach ($this->bundleClasses as $bundleClass) {
+            if ((new \ReflectionClass($bundleClass))->getConstructor()?->getNumberOfParameters()) {
+                // The arguments given in registerBundles() are unknown here, so the list cannot be cached
+                $fs->remove($bundlesCachePath);
+
+                return;
+            }
+        }
+
         // Dump resolved bundle list so initializeBundles() can skip reflection on next boot,
         // instantiating only the bundles that have something to do at runtime
         $code = "<?php\n\nreturn [[\n";
@@ -452,7 +463,7 @@ trait KernelTrait
             }
         }
         $code .= "], [\n".$runtimeBundles."]];\n";
-        $fs->dumpFile($this->getEffectiveBuildDir().'/'.$class.'.bundles.php', $code);
+        $fs->dumpFile($bundlesCachePath, $code);
     }
 
     protected function getContainerLoader(ContainerInterface $container): DelegatingLoader
@@ -737,7 +748,13 @@ trait KernelTrait
         }
         $registered[$class] = true;
 
-        foreach ((new \ReflectionClass($class))->getAttributes(RequiredBundle::class) as $attribute) {
+        $r = new \ReflectionClass($class);
+
+        if ($r->getConstructor()?->getNumberOfParameters()) {
+            trigger_deprecation('symfony/dependency-injection', '8.3', 'Registering bundles that have constructor parameters is deprecated, remove the parameters of "%s::__construct()" and use the configuration of the bundle or container parameters instead.', $class);
+        }
+
+        foreach ($r->getAttributes(RequiredBundle::class) as $attribute) {
             $required = $attribute->newInstance();
             if (isset($registered[$required->class])) {
                 continue;

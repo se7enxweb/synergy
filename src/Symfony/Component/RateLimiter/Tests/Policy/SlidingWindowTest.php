@@ -36,7 +36,6 @@ class SlidingWindowTest extends TestCase
     {
         $window = new SlidingWindow('foo', 10);
         $this->assertSame(2 * 10, $window->getExpirationTime());
-        $this->assertSame(2 * 10, $window->getExpirationTime());
 
         $data = serialize($window);
         sleep(10);
@@ -169,6 +168,21 @@ class SlidingWindowTest extends TestCase
 
         // 2 hits left from the previous window + 8: getting 3 tokens takes the end of the current window
         $this->assertEqualsWithDelta(10, $window->calculateTimeForTokens(10, 3), 0.01);
+    }
+
+    public function testGetHitCountIncreasesByExactHitsAdded()
+    {
+        ClockMock::register(SlidingWindow::class);
+        $window = new SlidingWindow('foo', 10);
+        $window->add(10);
+
+        sleep(19);
+        $window = SlidingWindow::createFromPreviousWindow($window, 10);
+
+        $before = $window->getHitCount();
+        $window->add(10);
+
+        $this->assertSame($before + 10, $window->getHitCount());
     }
 
     public function testUnserializeRejectsObjectInTypedIdProperty()

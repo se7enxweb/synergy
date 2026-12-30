@@ -23,8 +23,10 @@ use PHPStan\PhpDocParser\ParserConfig;
 use Symfony\Component\TypeInfo\Exception\ExceptionInterface;
 use Symfony\Component\TypeInfo\Exception\UnsupportedException;
 use Symfony\Component\TypeInfo\Type;
+use Symfony\Component\TypeInfo\Type\UnionType;
 use Symfony\Component\TypeInfo\TypeContext\TypeContext;
 use Symfony\Component\TypeInfo\TypeContext\TypeContextFactory;
+use Symfony\Component\TypeInfo\TypeIdentifier;
 
 /**
  * Resolves type on reflection prioriziting PHP documentation.
@@ -67,49 +69,56 @@ final class PhpDocAwareReflectionTypeResolver implements TypeResolverInterface
 
         $typeContext ??= $this->typeContextFactory->createFromReflection($subject);
 
-        if (null !== $tagValue = $this->getTagValue($subject)) {
-            return $this->stringTypeResolver->resolve($tagValue, $typeContext);
+        foreach ($this->getTagValues($subject) as $prefix => $tagValue) {
+            try {
+                return $this->addNativeNull($this->stringTypeResolver->resolve($tagValue, $typeContext), $subject);
+            } catch (ExceptionInterface $e) {
+                if ('@' === $prefix) {
+                    throw $e;
+                }
+            }
         }
 
-        return $this->resolveInheritedType($subject, $typeContext) ?? $this->reflectionTypeResolver->resolve($subject);
+        if ($type = $this->resolveInheritedType($subject, $typeContext)) {
+            return $this->addNativeNull($type, $subject);
+        }
+
+        return $this->reflectionTypeResolver->resolve($subject);
     }
 
-    private function getTagValue(\ReflectionProperty|\ReflectionParameter|\ReflectionFunctionAbstract $subject): ?string
+    /**
+     * Yields the types given by the tags of a subject, starting with the "@phpstan-" and "@psalm-" variants of "@param", "@var" and "@return".
+     *
+     * These variants are more precise, but they can contain types that only these tools know, so the next tag should be used when a type cannot be resolved.
+     *
+     * @return iterable<'@phpstan-'|'@psalm-'|'@', string> The types, indexed by the prefix of their tag
+     */
+    private function getTagValues(\ReflectionProperty|\ReflectionParameter|\ReflectionFunctionAbstract $subject): iterable
     {
         $docComments = match (true) {
             $subject instanceof \ReflectionProperty => $subject->isPromoted()
-                ? ['@var' => $subject->getDocComment(), '@param' => $subject->getDeclaringClass()?->getConstructor()?->getDocComment()]
-                : ['@var' => $subject->getDocComment()],
-            $subject instanceof \ReflectionParameter => ['@param' => $subject->getDeclaringFunction()->getDocComment()],
-            $subject instanceof \ReflectionFunctionAbstract => ['@return' => $subject->getDocComment()],
+                ? ['var' => $subject->getDocComment(), 'param' => $subject->getDeclaringClass()?->getConstructor()?->getDocComment()]
+                : ['var' => $subject->getDocComment()],
+            $subject instanceof \ReflectionParameter => ['param' => $subject->getDeclaringFunction()->getDocComment()],
+            $subject instanceof \ReflectionFunctionAbstract => ['return' => $subject->getDocComment()],
         };
 
-        foreach ($docComments as $tagName => $docComment) {
-            if (!$docComment) {
-                continue;
-            }
+        $docNodes = [];
+        foreach (['@phpstan-', '@psalm-', '@'] as $prefix) {
+            foreach (array_filter($docComments) as $name => $docComment) {
+                $docNodes[$name] ??= $this->phpDocParser->parse(new TokenIterator($this->lexer->tokenize($docComment)));
 
-            $tokens = new TokenIterator($this->lexer->tokenize($docComment));
-            $docNode = $this->phpDocParser->parse($tokens);
+                foreach ($docNodes[$name]->getTagsByName($prefix.$name) as $tag) {
+                    $tagValue = $tag->value;
 
-            foreach ($docNode->getTagsByName($tagName) as $tag) {
-                $tagValue = $tag->value;
+                    if ($tagValue instanceof VarTagValueNode || $tagValue instanceof ReturnTagValueNode || ($tagValue instanceof ParamTagValueNode && '$'.$subject->getName() === $tagValue->parameterName)) {
+                        yield $prefix => (string) $tagValue->type;
 
-                if ('@var' === $tagName && $tagValue instanceof VarTagValueNode) {
-                    return (string) $tagValue;
-                }
-
-                if ('@param' === $tagName && $tagValue instanceof ParamTagValueNode && '$'.$subject->getName() === $tagValue->parameterName) {
-                    return (string) $tagValue;
-                }
-
-                if ('@return' === $tagName && $tagValue instanceof ReturnTagValueNode) {
-                    return (string) $tagValue;
+                        break;
+                    }
                 }
             }
         }
-
-        return null;
     }
 
     /**
@@ -124,24 +133,33 @@ final class PhpDocAwareReflectionTypeResolver implements TypeResolverInterface
         }
 
         foreach ($this->getOverriddenMembers($subject) as [$source, $docClass, $selfClass]) {
-            if (null === $tagValue = $this->getTagValue($source)) {
-                continue;
-            }
+            foreach ($this->getTagValues($source) as $prefix => $tagValue) {
+                if (!$this->hasSameNativeType($subject, $source, $selfClass)) {
+                    if ('@' === $prefix) {
+                        return null;
+                    }
 
-            if (!$this->hasSameNativeType($subject, $source, $selfClass)) {
-                return null;
-            }
+                    continue;
+                }
 
-            $calledClass = $typeContext->calledClassName ?? $subject->getDeclaringClass()->name;
+                $calledClass = $typeContext->calledClassName ?? $subject->getDeclaringClass()->name;
 
-            try {
-                $sourceTypeContext = $this->typeContextFactory->createFromReflection($source);
-                $sourceTypeContext = new TypeContext($calledClass, $selfClass, $sourceTypeContext->namespace, $sourceTypeContext->uses, $sourceTypeContext->templates, $sourceTypeContext->typeAliases, $this->typeContextFactory->createFromClassName($calledClass, $docClass->name)->inheritedTemplateTypes);
+                try {
+                    $sourceTypeContext = $this->typeContextFactory->createFromReflection($source);
+                    $sourceTypeContext = new TypeContext($calledClass, $selfClass, $sourceTypeContext->namespace, $sourceTypeContext->uses, $sourceTypeContext->templates, $sourceTypeContext->typeAliases, $this->typeContextFactory->createFromClassName($calledClass, $docClass->name)->inheritedTemplateTypes);
 
-                return $this->stringTypeResolver->resolve($tagValue, $sourceTypeContext);
-            } catch (ExceptionInterface) {
-                // unlike an own tag, an inherited tag that cannot be resolved falls back to the native type
-                return null;
+                    $type = $this->stringTypeResolver->resolve($tagValue, $sourceTypeContext);
+
+                    if ($this->fitsAddedNativeType($type, $subject, $source)) {
+                        return $type;
+                    }
+                } catch (ExceptionInterface) {
+                    // unlike an own tag, an inherited tag that cannot be resolved falls back to the native type
+                }
+
+                if ('@' === $prefix) {
+                    return null;
+                }
             }
         }
 
@@ -257,9 +275,50 @@ final class PhpDocAwareReflectionTypeResolver implements TypeResolverInterface
             return false;
         }
 
-        // PHP resolves "self" and "parent" in the members of classes since 8.5, but not in the members of traits
-        $resolve = static fn (\ReflectionType $type, string $selfClass): string => preg_replace_callback('/(?<![\w\\\\])(?:self|parent)(?![\w\\\\])/i', static fn (array $m): string => 'self' === strtolower($m[0]) ? $selfClass : (get_parent_class($selfClass) ?: $m[0]), (string) $type);
+        return $this->resolveNativeType($type, $member->getDeclaringClass()->name) === $this->resolveNativeType($sourceType, $sourceSelfClass);
+    }
 
-        return $resolve($type, $member->getDeclaringClass()->name) === $resolve($sourceType, $sourceSelfClass);
+    /**
+     * Tells whether an inherited PHPDoc type fits in the native type that a member adds to the member that it overrides.
+     */
+    private function fitsAddedNativeType(Type $type, \ReflectionMethod|\ReflectionParameter|\ReflectionProperty $member, \ReflectionMethod|\ReflectionParameter|\ReflectionProperty $source): bool
+    {
+        if ($source instanceof \ReflectionMethod ? $source->hasReturnType() : $source->hasType()) {
+            return true;
+        }
+
+        if (!$nativeType = $member instanceof \ReflectionMethod ? $member->getReturnType() : $member->getType()) {
+            return true;
+        }
+
+        $class = $member->getDeclaringClass()->name;
+        $nativeTypes = explode('|', preg_replace(['/^\?/', '/\bstatic\b/'], ['null|', addcslashes($class, '\\')], $this->resolveNativeType($nativeType, $class)));
+
+        return array_all($type instanceof UnionType ? $type->getTypes() : [$type], static fn (Type $t): bool => array_any($nativeTypes, static fn (string $nativeType): bool => match ($nativeType) {
+            'mixed' => true,
+            'bool' => $t->isIdentifiedBy(TypeIdentifier::BOOL, TypeIdentifier::FALSE, TypeIdentifier::TRUE),
+            'iterable' => $t->isIdentifiedBy(TypeIdentifier::ITERABLE, TypeIdentifier::ARRAY, \Traversable::class),
+            'callable' => $t->isIdentifiedBy(TypeIdentifier::CALLABLE, \Closure::class),
+            default => $t->isIdentifiedBy($nativeType),
+        }));
+    }
+
+    /**
+     * Replaces "self" and "parent" with the classes they refer to, as PHP does since 8.5 for the members of classes, but not for the members of traits.
+     */
+    private function resolveNativeType(\ReflectionType $type, string $selfClass): string
+    {
+        return preg_replace_callback('/(?<![\w\\\\])(?:self|parent)(?![\w\\\\])/i', static fn (array $m): string => 'self' === strtolower($m[0]) ? $selfClass : (get_parent_class($selfClass) ?: $m[0]), (string) $type);
+    }
+
+    private function addNativeNull(Type $type, \ReflectionProperty|\ReflectionParameter|\ReflectionFunctionAbstract $subject): Type
+    {
+        $nativeType = $subject instanceof \ReflectionFunctionAbstract ? $subject->getReturnType() : $subject->getType();
+
+        if (!$nativeType?->allowsNull() || 'mixed' === (string) $nativeType || $type->isIdentifiedBy(TypeIdentifier::NEVER, TypeIdentifier::VOID)) {
+            return $type;
+        }
+
+        return Type::nullable($type);
     }
 }

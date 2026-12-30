@@ -2328,6 +2328,30 @@ class TableTest extends TestCase
         $this->assertEquals($expected, $this->getOutputContent($output));
     }
 
+    public function testMixedLineEndingsInTableCell()
+    {
+        $cell = new TableCell("a\nb\r\nc", ['rowspan' => 3]);
+        $table = new Table($output = $this->getOutputStream());
+        $table->setRows([[$cell, 'x'], ['y'], ['z']])->render();
+        $table->setVertical()->setHeaders(['Name'])->setRows([[$cell]])->render();
+
+        $expected = <<<'TABLE'
+            +---+---+
+            | a | x |
+            | b | y |
+            | c | z |
+            +---+---+
+            +---------+
+            | Name: a |
+            |       b |
+            |       c |
+            +---------+
+
+            TABLE;
+
+        $this->assertSame($expected, $this->getOutputContent($output));
+    }
+
     public function testColumnMaxWidthsWithWindowsLineEndings()
     {
         (new Table($output = $this->getOutputStream()))
@@ -3740,5 +3764,45 @@ class TableTest extends TestCase
             TABLE,
             $this->getOutputContent($output)
         );
+    }
+
+    #[DataProvider('provideTableCellsWithGraphemes')]
+    public function testWidthOfTableCellWithGraphemes(array $rows, string $expected)
+    {
+        $table = (new Table($output = $this->getOutputStream()))->setRows($rows);
+        $table->render();
+
+        $this->assertSame($expected, $this->getOutputContent($output));
+    }
+
+    public static function provideTableCellsWithGraphemes()
+    {
+        yield 'decomposed accents' => [
+            [
+                [new TableCell("re\u{301}sume\u{301}.pdf", ['rowspan' => 2]), 'a'],
+                ['b'],
+            ],
+            <<<TABLE
+                +------------+---+
+                | re\u{301}sume\u{301}.pdf | a |
+                |            | b |
+                +------------+---+
+
+                TABLE,
+        ];
+
+        yield 'wide characters in a cell that spans columns' => [
+            [
+                [new TableCell('日本語日本語日本語', ['colspan' => 3])],
+                ['a', 'b', 'c'],
+            ],
+            <<<TABLE
+                +--------------------------+
+                | 日本語日本語日本語       |
+                | a      | b      | c      |
+                +--------+--------+--------+
+
+                TABLE,
+        ];
     }
 }

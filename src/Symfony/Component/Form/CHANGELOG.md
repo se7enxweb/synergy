@@ -13,6 +13,9 @@ CHANGELOG
  * Keep the numbers that a float cannot hold in `NumberType` and `MoneyType` when the `input` option is `string`; their normalized data is now a numeric string
  * Add `FormDataCollectorInterface::collectRenderingTrace()` to store the form theme blocks rendered for a view
  * Deprecate not implementing `collectRenderingTrace()` in a custom form data collector
+ * Guess the `accept` attribute of `FileType` from the `extensions` option of the `File` and `Image` constraints
+ * Guess `FileType` with the `multiple` option for an `All` constraint that contains a `File` or `Image` constraint
+ * Add the `error_translation_locale` option to `FormType` to translate the error messages of a form in another locale than the one of the translator
 
 8.2
 ---

@@ -11,6 +11,8 @@
 
 namespace Symfony\Component\Mailer\Tests\Transport;
 
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Mailer\DelayedEnvelope;
 use Symfony\Component\Mailer\Envelope;
@@ -23,6 +25,9 @@ use Symfony\Component\Mailer\Transport\Smtp\Stream\ProcessStream;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\RawMessage;
+use Symfony\Component\RateLimiter\Exception\RateLimitExceededException;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
 
 class SendmailTransportTest extends TestCase
 {
@@ -83,6 +88,70 @@ class SendmailTransportTest extends TestCase
         $sendmailTransport->send($mail, $envelope);
 
         $this->assertStringEqualsFile($this->argsPath, __DIR__.'/Fixtures/fake-sendmail.php -ffrom@mail.com -- recipient@mail.com');
+    }
+
+    public function testNonInteractiveProcessCanWriteOutputBeforeReadingTheMessage()
+    {
+        $this->skipOnWindows();
+
+        $code = <<<'PHP'
+            stream_set_blocking(STDOUT, false);
+            $written = fwrite(STDOUT, str_repeat('x', 2097152));
+            stream_get_contents(STDIN);
+            if (2097152 !== $written) {
+                exit(1);
+            }
+            fwrite(STDOUT, 'end of diagnostics');
+            exit(42);
+            PHP;
+        $stream = new ProcessStream();
+        $stream->setCommand(escapeshellarg(\PHP_BINARY).' -r '.escapeshellarg($code));
+        $stream->initialize();
+        $stream->write(str_repeat('a', 2097152));
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('end of diagnostics');
+        $stream->terminate();
+    }
+
+    public function testLargeStandardErrorIsFullyCaptured()
+    {
+        $this->skipOnWindows();
+
+        $code = <<<'PHP'
+            stream_get_contents(STDIN);
+            stream_set_blocking(STDERR, false);
+            for ($i = 0; $i < 256; ++$i) {
+                if (8192 !== fwrite(STDERR, str_repeat('x', 8192))) {
+                    exit(1);
+                }
+            }
+            fwrite(STDERR, 'end of diagnostics');
+            exit(42);
+            PHP;
+        $stream = new ProcessStream();
+        $stream->setCommand(escapeshellarg(\PHP_BINARY).' -r '.escapeshellarg($code));
+        $stream->initialize();
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('end of diagnostics');
+        $stream->terminate();
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testStandardErrorIsCapturedWithoutTemporaryFile()
+    {
+        $this->skipOnWindows();
+
+        eval('namespace Symfony\\Component\\Mailer\\Transport\\Smtp\\Stream; function tmpfile() { return false; }');
+
+        $stream = new ProcessStream();
+        $stream->setCommand(escapeshellarg(\PHP_BINARY).' -r '.escapeshellarg('stream_get_contents(STDIN); fwrite(STDERR, "diagnostics"); exit(42);'));
+        $stream->initialize();
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('Process failed with exit code 42: diagnostics');
+        $stream->terminate();
     }
 
     public function testThrowsTransportExceptionOnFailure()
@@ -168,6 +237,19 @@ class SendmailTransportTest extends TestCase
 
         $sendmailTransport->send($mail, $envelope);
         $this->assertFalse($stream->isClosed());
+    }
+
+    public function testRateLimiterAppliesToTheInteractiveTransport()
+    {
+        [$mail, $envelope] = $this->defaultMailAndEnvelope();
+
+        $sendmailTransport = new SendmailTransport(self::FAKE_INTERACTIVE_SENDMAIL);
+        new \ReflectionProperty(SendmailTransport::class, 'transport')->setValue($sendmailTransport, new SmtpTransport(new DummyStream()));
+        $sendmailTransport->setRateLimiterFactory(new RateLimiterFactory(['id' => 'sendmail', 'policy' => 'fixed_window', 'limit' => 1, 'interval' => '1 hour'], new InMemoryStorage()));
+        $sendmailTransport->send($mail, $envelope);
+
+        $this->expectException(RateLimitExceededException::class);
+        $sendmailTransport->send($mail, $envelope);
     }
 
     private function skipOnWindows()

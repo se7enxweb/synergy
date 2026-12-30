@@ -242,8 +242,14 @@ abstract class FrameworkExtensionTestCase extends TestCase
         }
 
         $expressionProperties = [];
+        $localAttributes = __DIR__.'/../../../../Component/HttpKernel/Attribute';
         $r = new \ReflectionClass(Lock::class);
         foreach (glob(\dirname($r->getFileName()).'/*.php') as $file) {
+            // A newer HttpKernel can provide attributes unknown to this version of FrameworkBundle.
+            if (is_dir($localAttributes) && !is_file($localAttributes.'/'.basename($file))) {
+                continue;
+            }
+
             $class = $r->getNamespaceName().'\\'.basename($file, '.php');
 
             foreach ((new \ReflectionClass($class))->getProperties(\ReflectionProperty::IS_PUBLIC) as $property) {
@@ -1148,7 +1154,7 @@ abstract class FrameworkExtensionTestCase extends TestCase
         $this->assertArrayHasKey('cache_dir', $options);
         $this->assertSame($container->getParameter('kernel.cache_dir').'/translations', $options['cache_dir']);
 
-        $files = array_map('realpath', $options['resource_files']['en']);
+        $files = \array_map('realpath', $options['resource_files']['en']);
         $ref = new \ReflectionClass(Validation::class);
         $this->assertContains(
             strtr(\dirname($ref->getFileName()).'/Resources/translations/validators.en.xlf', '/', \DIRECTORY_SEPARATOR),
@@ -1391,6 +1397,23 @@ abstract class FrameworkExtensionTestCase extends TestCase
         $container = $this->createContainerFromFile('form_no_csrf');
 
         $this->assertFalse($container->getParameter('form.type_extension.csrf.enabled'));
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function testFormsCanBeEnabledWithoutValidation(bool $validation)
+    {
+        $container = $this->createContainerFromClosure(static function (ContainerBuilder $container) use ($validation) {
+            $container->registerExtension(new ValidationBundle()->getContainerExtension());
+            $container->loadFromExtension('framework', [
+                'form' => ['csrf_protection' => false],
+                'validation' => $validation,
+            ]);
+        });
+
+        $this->assertTrue($container->hasDefinition('form.factory'));
+        $this->assertSame($validation, $container->hasDefinition('form.type_extension.form.validator'));
+        $this->assertSame($validation, $container->hasDefinition('form.type_guesser.validator'));
     }
 
     public function testFormCsrfFieldAttr()
@@ -2624,7 +2647,7 @@ abstract class FrameworkExtensionTestCase extends TestCase
      */
     protected function createContainerFromFile(string $file, array $data = [], bool $resetCompilerPasses = true, bool $compile = true, ?FrameworkExtension $extension = null, array $extraExtensions = []): ContainerBuilder
     {
-        $cacheKey = md5(static::class.$file.serialize($data).serialize(array_map(get_class(...), $extraExtensions)));
+        $cacheKey = md5(static::class.$file.serialize($data).serialize(\array_map(\get_class(...), $extraExtensions)));
         if ($compile && isset(self::$containerCache[$cacheKey])) {
             return self::$containerCache[$cacheKey];
         }

@@ -95,11 +95,25 @@ class AttributeBagTest extends TestCase
         $this->assertEquals('default', $this->bag->get('user2.login', 'default'));
     }
 
-    #[DataProvider('attributesProvider')]
-    public function testSet($key, $value, $expected)
+    public function testSet()
     {
-        $this->bag->set($key, $value);
-        $this->assertEquals($value, $this->bag->get($key));
+        $this->bag->set('user.login', 'fabien');
+
+        $this->assertSame('fabien', $this->bag->get('user.login'));
+        $this->assertSame('fabien', $this->array['user.login']);
+    }
+
+    public function testNullAttribute()
+    {
+        $this->bag->set('new', null);
+
+        $this->assertTrue($this->bag->has('new'));
+        $this->assertNull($this->bag->get('new', 'default'));
+
+        $this->bag->remove('new');
+
+        $this->assertFalse($this->bag->has('new'));
+        $this->assertSame('default', $this->bag->get('new', 'default'));
     }
 
     public function testAll()
@@ -126,23 +140,18 @@ class AttributeBagTest extends TestCase
 
     public function testRemove()
     {
-        $this->assertEquals('world', $this->bag->get('hello'));
-        $this->bag->remove('hello');
-        $this->assertNull($this->bag->get('hello'));
-
-        $this->assertEquals('be happy', $this->bag->get('always'));
-        $this->bag->remove('always');
-        $this->assertNull($this->bag->get('always'));
-
-        $this->assertEquals('drak', $this->bag->get('user.login'));
-        $this->bag->remove('user.login');
-        $this->assertNull($this->bag->get('user.login'));
+        $this->assertSame('drak', $this->bag->remove('user.login'));
+        $this->assertFalse($this->bag->has('user.login'));
+        $this->assertNull($this->bag->remove('user.login'));
+        $this->assertSame('world', $this->bag->get('hello'));
     }
 
     public function testClear()
     {
-        $this->bag->clear();
-        $this->assertEquals([], $this->bag->all());
+        $attributes = $this->array;
+
+        $this->assertSame($attributes, $this->bag->clear());
+        $this->assertSame([], $this->bag->all());
     }
 
     public static function attributesProvider()
@@ -261,9 +270,10 @@ class AttributeBagTest extends TestCase
         $this->assertSame($copy, $bag->remove('obj'));
         $this->assertSame(['scalar' => 'value'], $array);
 
-        $bag->set('obj', $object);
-        $this->assertSame(['scalar' => 'value', 'obj' => $object], $bag->clear());
+        $bag->set('other', $object);
+        $this->assertSame(['scalar' => 'value', 'other' => $object], $bag->clear());
         $this->assertSame([], $array);
+        $this->assertSame([], $bag->clear());
     }
 
     public function testIsolatedAllCopiesValuesNotReadYet()
@@ -278,7 +288,20 @@ class AttributeBagTest extends TestCase
         $this->assertSame($all['obj'], $bag->get('obj'));
     }
 
-    public function testIsolatedReplaceAndInitializeDropPreviousValues()
+    public function testSettingAScalarReplacesTheIsolatedCopy()
+    {
+        $array = ['key' => new \stdClass()];
+        $bag = new AttributeBag('_sf2_attributes', true);
+        $bag->initialize($array);
+        $this->assertNotSame($array['key'], $bag->get('key'));
+
+        $bag->set('key', 'replacement');
+
+        $this->assertSame('replacement', $bag->get('key'));
+        $this->assertSame('replacement', $array['key']);
+    }
+
+    public function testIsolatedReplaceDropsPreviousValues()
     {
         $array = [];
         $bag = new AttributeBag('_sf2_attributes', true);
@@ -289,9 +312,28 @@ class AttributeBagTest extends TestCase
         $bag->replace(['other' => $object]);
         $this->assertNull($bag->get('obj'));
         $this->assertSame($object, $bag->get('other'));
+        $this->assertNotSame($object, $array['other']);
+        $this->assertSame(['other' => $object], $bag->clear());
+    }
 
-        $newArray = ['other' => $object];
+    public function testIsolatedInitializeDropsPreviousValues()
+    {
+        $object = new \stdClass();
+        $array = ['obj' => $object];
+        $bag = new AttributeBag('_sf2_attributes', true);
+        $bag->initialize($array);
+        $copy = $bag->get('obj');
+
+        $newArray = ['obj' => $object];
         $bag->initialize($newArray);
-        $this->assertNotSame($object, $bag->get('other'));
+
+        $newCopy = $bag->get('obj');
+        $this->assertInstanceOf(\stdClass::class, $newCopy);
+        $this->assertNotSame($copy, $newCopy);
+        $this->assertNotSame($object, $newCopy);
+
+        $bag->remove('obj');
+        $this->assertSame([], $newArray);
+        $this->assertSame(['obj' => $object], $array);
     }
 }

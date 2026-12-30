@@ -40,18 +40,18 @@ class ResponseHeaderBag extends HeaderBag
      */
     private array $tokenCacheControl = [[], ''];
 
+    /**
+     * The Date header value for the current second, as [timestamp, value].
+     *
+     * @var array{int, string}
+     */
+    private static array $dateHeader = [0, ''];
+
     public function __construct(array $headers = [])
     {
         parent::__construct($headers);
 
-        if (!isset($this->headers['cache-control'])) {
-            $this->set('Cache-Control', '');
-        }
-
-        /* RFC2616 - 14.18 says all Responses need to have a Date */
-        if (!isset($this->headers['date'])) {
-            $this->initDate();
-        }
+        $this->initDefaults();
     }
 
     /**
@@ -69,9 +69,21 @@ class ResponseHeaderBag extends HeaderBag
 
     public function allPreserveCaseWithoutCookies(): array
     {
-        $headers = $this->allPreserveCase();
-        if (isset($this->headerNames['set-cookie'])) {
-            unset($headers[$this->headerNames['set-cookie']]);
+        // Subclasses may override all() or getCookies().
+        if (self::class !== static::class) {
+            $headers = $this->allPreserveCase();
+            if (isset($this->headerNames['set-cookie'])) {
+                unset($headers[$this->headerNames['set-cookie']]);
+            }
+
+            return $headers;
+        }
+
+        // Cookies are not stored in $this->headers, so they don't need to be
+        // stringified by all() only to be removed from the result again.
+        $headers = [];
+        foreach ($this->headers as $name => $value) {
+            $headers[$this->headerNames[$name] ?? $name] = $value;
         }
 
         return $headers;
@@ -85,13 +97,7 @@ class ResponseHeaderBag extends HeaderBag
 
         parent::replace($headers);
 
-        if (!isset($this->headers['cache-control'])) {
-            $this->set('Cache-Control', '');
-        }
-
-        if (!isset($this->headers['date'])) {
-            $this->initDate();
-        }
+        $this->initDefaults();
     }
 
     public function all(?string $key = null): array
@@ -101,7 +107,7 @@ class ResponseHeaderBag extends HeaderBag
         if (null !== $key) {
             $key = strtr($key, self::UPPER, self::LOWER);
 
-            return 'set-cookie' !== $key ? $headers[$key] ?? [] : array_map('strval', $this->getCookies());
+            return 'set-cookie' !== $key ? $headers[$key] ?? [] : \array_map('strval', $this->getCookies());
         }
 
         foreach ($this->getCookies() as $cookie) {
@@ -327,8 +333,46 @@ class ResponseHeaderBag extends HeaderBag
         return self::DEFAULT_CACHE_CONTROL[$header] ?? parent::parseCacheControl($header);
     }
 
+    private function initDefaults(): void
+    {
+        if (!isset($this->headers['cache-control'])) {
+            // Subclasses may override set() or computeCacheControlValue().
+            // Without any cache related header, the computed value is the
+            // conservative default and $this->cacheControl stays empty.
+            if (self::class === static::class
+                && !isset($this->headers['etag'])
+                && !isset($this->headers['last-modified'])
+                && !isset($this->headers['expires'])) {
+                $this->headers['cache-control'] = ['no-cache, private'];
+                $this->computedCacheControl = self::DEFAULT_CACHE_CONTROL['no-cache, private'];
+                $this->headerNames['cache-control'] = 'Cache-Control';
+            } else {
+                $this->set('Cache-Control', '');
+            }
+        }
+
+        /* RFC2616 - 14.18 says all Responses need to have a Date */
+        if (!isset($this->headers['date'])) {
+            $this->initDate();
+        }
+    }
+
     private function initDate(): void
     {
+        // The Date header has a one second granularity, so its value can be
+        // shared by every response created within the same second.
+        if (self::class === static::class) {
+            $time = time();
+            if ($time !== self::$dateHeader[0]) {
+                self::$dateHeader = [$time, gmdate('D, d M Y H:i:s', $time).' GMT'];
+            }
+
+            $this->headers['date'] = [self::$dateHeader[1]];
+            $this->headerNames['date'] = 'Date';
+
+            return;
+        }
+
         $this->set('Date', gmdate('D, d M Y H:i:s').' GMT');
     }
 }

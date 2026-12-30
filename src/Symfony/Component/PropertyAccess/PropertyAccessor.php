@@ -61,6 +61,7 @@ class PropertyAccessor implements PropertyAccessorInterface
 
     private static array $dynamicPropertiesCache = [];
     private static array $readonlyPropertiesCache = [];
+    private static array $untypedPropertiesCache = [];
 
     private bool $ignoreInvalidIndices;
     private bool $ignoreInvalidProperty;
@@ -105,20 +106,42 @@ class PropertyAccessor implements PropertyAccessorInterface
 
         $propertyPath = $this->getPropertyPath($propertyPath);
 
-        if (\is_array($objectOrArray) && PropertyPath::class === $propertyPath::class && 1 === $propertyPath->getLength() && $propertyPath->isIndex(0)) {
-            $index = $propertyPath->getElement(0);
-            if (!$this->wildcardReads || '*' !== $index) {
-                if ($this->wildcardReads) {
-                    $index = $this->unescapeWildcard($index);
-                }
+        $start = 0;
+        if (\is_array($objectOrArray) && PropertyPath::class === $propertyPath::class && $propertyPath->isIndex(0)) {
+            $indices = $propertyPath->getElements();
+            if (!isset($indices[1])) {
+                $index = $indices[0];
+                if (!$this->wildcardReads || '*' !== $index) {
+                    if ($this->wildcardReads) {
+                        $index = $this->unescapeWildcard($index);
+                    }
 
-                if ($this->ignoreInvalidIndices || isset($objectOrArray[$index])) {
-                    return $objectOrArray[$index] ?? null;
+                    if ($this->ignoreInvalidIndices || isset($objectOrArray[$index])) {
+                        return $objectOrArray[$index] ?? null;
+                    }
+                }
+            } elseif (!$this->wildcardReads) {
+                // Walk nested arrays directly and resume the regular traversal at the first other step
+                foreach ($indices as $i => $index) {
+                    if (($i && !$propertyPath->isIndex($i)) || !isset($objectOrArray[$index])) {
+                        break;
+                    }
+                    if (!isset($indices[$i + 1])) {
+                        return $objectOrArray[$index];
+                    }
+                    if (!\is_array($objectOrArray[$index]) && !\is_object($objectOrArray[$index])) {
+                        break;
+                    }
+                    $objectOrArray = $objectOrArray[$index];
+                    ++$start;
+                    if (\is_object($objectOrArray)) {
+                        break;
+                    }
                 }
             }
         }
 
-        $propertyValues = $this->readPropertiesUntil([self::VALUE => $objectOrArray], $propertyPath, $propertyPath->getLength(), $this->ignoreInvalidIndices, true);
+        $propertyValues = $this->readPropertiesUntil([self::VALUE => $objectOrArray], $propertyPath, $propertyPath->getLength(), $this->ignoreInvalidIndices, true, $start);
 
         return $propertyValues[\count($propertyValues) - 1][self::VALUE];
     }
@@ -351,7 +374,8 @@ class PropertyAccessor implements PropertyAccessorInterface
                             throw new NoSuchIndexException(\sprintf('Cannot read index "%s" while trying to traverse path "%s". Available indices are "%s".', $property, (string) $propertyPath, print_r(array_keys($zval[self::VALUE]), true)));
                         }
 
-                        if ($i + 1 < $propertyPath->getLength()) {
+                        // Reading stops at a missing null-safe index, but writing creates the nested array
+                        if ($i + 1 < $propertyPath->getLength() && (!$isNullSafe || $lastIndex < $propertyPath->getLength())) {
                             if (isset($zval[self::REF])) {
                                 $zval[self::VALUE][$property] = [];
                                 $zval[self::REF] = $zval[self::VALUE];
@@ -424,7 +448,7 @@ class PropertyAccessor implements PropertyAccessorInterface
                 $value = $value[$index];
             } elseif (null !== $property && \is_object($value)) {
                 $value = $this->readProperty($value, $property, $this->ignoreInvalidProperty, $nullSafe, false, true);
-            } elseif ($nextIndex < $lastIndex) {
+            } elseif ($nextIndex < $lastIndex && (null !== $value || !$propertyPath->isNullSafe($nextIndex - 1))) {
                 $branch = $this->readPropertiesUntil([self::VALUE => $value], $propertyPath, $lastIndex, $ignoreInvalidIndices, true, $nextIndex);
                 $value = $branch[\count($branch) - 1][self::VALUE];
             }
@@ -482,6 +506,24 @@ class PropertyAccessor implements PropertyAccessorInterface
     }
 
     /**
+     * Returns whether an array held by a property can be modified through a reference from outside the class.
+     */
+    private static function isReferenceable(object $object, string $name): bool
+    {
+        if (!property_exists($object, $name)) {
+            return true;
+        }
+
+        $r = new \ReflectionProperty($object, $name);
+
+        if ($r->hasHooks()) {
+            return $r->getHook(\PropertyHookType::Get)?->returnsReference() ?? false;
+        }
+
+        return !$r->isReadOnly() && !$r->isPrivateSet() && !$r->isProtectedSet();
+    }
+
+    /**
      * Reads the value of a property from an object.
      *
      * @return ($valueOnly is true ? mixed : array)
@@ -530,7 +572,12 @@ class PropertyAccessor implements PropertyAccessorInterface
                         return $valueOnly ? null : $result;
                     }
 
-                    if (!isset($object->$name) && !\array_key_exists($name, get_mangled_object_vars($object))) {
+                    // get_mangled_object_vars() copies every property of the object, and it only
+                    // tells an initialized null apart from an unset property for untyped public
+                    // properties: reading an uninitialized typed property throws below anyway
+                    if (!isset($object->$name)
+                        && (self::$untypedPropertiesCache[$class][$name] ??= self::isUntypedPublicProperty($class, $name))
+                        && !\array_key_exists($name, get_mangled_object_vars($object))) {
                         try {
                             $r = new \ReflectionProperty($class, $name);
 
@@ -546,7 +593,7 @@ class PropertyAccessor implements PropertyAccessorInterface
 
                     $value = $object->$name;
 
-                    if ($byRef && $access->canBeReference()) {
+                    if ($byRef && $access->canBeReference() && (\is_object($result[self::VALUE]) || self::isReferenceable($object, $name))) {
                         $result[self::REF] = &$object->$name;
                     }
                 }
@@ -681,7 +728,7 @@ class PropertyAccessor implements PropertyAccessorInterface
                 $object->$property = $value;
             } elseif (!$this->ignoreInvalidProperty) {
                 if ($mutator->hasErrors()) {
-                    throw new NoSuchPropertyException(implode('. ', array_map(static fn (string $error): string => rtrim($error, '.'), $mutator->getErrors())).'.');
+                    throw new NoSuchPropertyException(implode('. ', \array_map(static fn (string $error): string => rtrim($error, '.'), $mutator->getErrors())).'.');
                 }
 
                 throw new NoSuchPropertyException(\sprintf('Could not determine access type for property "%s" in class "%s".', $property, get_debug_type($object)));
@@ -950,5 +997,17 @@ class PropertyAccessor implements PropertyAccessorInterface
         }
 
         return true;
+    }
+
+    private static function isUntypedPublicProperty(string $class, string $name): bool
+    {
+        try {
+            $r = new \ReflectionProperty($class, $name);
+        } catch (\ReflectionException) {
+            // keep the current behavior for properties reflection cannot describe
+            return true;
+        }
+
+        return $r->isPublic() && !$r->isStatic() && !$r->hasType() && !$r->isVirtual();
     }
 }

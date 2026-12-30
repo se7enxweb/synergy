@@ -15,12 +15,14 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\IgnoreDeprecations;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\PropertyAccess\Exception\InvalidArgumentException;
 use Symfony\Component\PropertyAccess\Exception\InvalidPropertyPathException;
 use Symfony\Component\PropertyAccess\Exception\NoSuchIndexException;
 use Symfony\Component\PropertyAccess\Exception\NoSuchPropertyException;
+use Symfony\Component\PropertyAccess\Exception\UnexpectedTypeException;
 use Symfony\Component\PropertyAccess\Exception\UninitializedPropertyException;
 use Symfony\Component\PropertyAccess\PropertyAccess;
 use Symfony\Component\PropertyAccess\PropertyAccessor;
@@ -54,6 +56,7 @@ use Symfony\Component\PropertyAccess\Tests\Fixtures\TypeHinted;
 use Symfony\Component\PropertyAccess\Tests\Fixtures\UninitializedObjectProperty;
 use Symfony\Component\PropertyAccess\Tests\Fixtures\UninitializedPrivateProperty;
 use Symfony\Component\PropertyAccess\Tests\Fixtures\UninitializedProperty;
+use Symfony\Component\PropertyAccess\Tests\Fixtures\UnreferenceableArrays;
 use Symfony\Component\PropertyAccess\Tests\Fixtures\UntypedVirtualProperty;
 use Symfony\Component\PropertyInfo\PropertyReadInfo;
 use Symfony\Component\PropertyInfo\PropertyReadInfoExtractorInterface;
@@ -284,6 +287,24 @@ class PropertyAccessorTest extends TestCase
     {
         $this->expectException(NoSuchIndexException::class);
         $this->propertyAccessor->getValue(new \stdClass(), '[index]');
+    }
+
+    public function testGetValueThrowsExceptionIfNestedValueIsNotArrayAccess()
+    {
+        $this->expectException(NoSuchIndexException::class);
+        $this->propertyAccessor->getValue(['product' => new \stdClass()], '[product][name]');
+    }
+
+    public function testGetValueThrowsExceptionIfPropertyIsReadFromNestedArray()
+    {
+        $this->expectException(NoSuchPropertyException::class);
+        $this->propertyAccessor->getValue(['product' => ['name' => 'Symfony']], '[product].name');
+    }
+
+    public function testGetValueThrowsExceptionIfIndexIsReadFromNestedString()
+    {
+        $this->expectException(UnexpectedTypeException::class);
+        $this->propertyAccessor->getValue(['product' => ['name' => 'Symfony']], '[product][name][0]');
     }
 
     public function testGetValueReadsMagicGet()
@@ -660,10 +681,26 @@ class PropertyAccessorTest extends TestCase
         yield from self::getNullSafeIndexPaths();
     }
 
+    #[TestWith([[]])]
+    #[TestWith([new \ArrayObject()])]
+    public function testWritingCreatesTheArrayOfAMissingNullSafeIndex(array|\ArrayObject $objectOrArray)
+    {
+        $this->assertTrue($this->propertyAccessor->isWritable($objectOrArray, '[foo?][bar]'));
+
+        $this->propertyAccessor->setValue($objectOrArray, '[foo?][bar]', 'baz');
+
+        $this->assertSame(['bar' => 'baz'], $objectOrArray['foo']);
+    }
+
     public static function getNullSafeIndexPaths(): iterable
     {
         yield [(object) ['foo' => ['bar' => null]], 'foo[bar?].baz', null];
+        yield [(object) ['foo' => []], 'foo[bar?].baz', null];
         yield [[], '[foo?]', null];
+        yield [[], '[foo?].bar', null];
+        yield [[], '[foo?][bar]', null];
+        yield [new \ArrayObject(), '[foo?].bar', null];
+        yield [new \ArrayObject(), '[foo?][bar]', null];
         yield [['foo' => ['firstName' => 'Bernhard']], '[foo][bar?]', null];
         yield [['foo' => ['firstName' => 'Bernhard']], '[foo][bar?][baz?]', null];
     }
@@ -1609,6 +1646,28 @@ class PropertyAccessorTest extends TestCase
 
         $this->assertTrue($this->propertyAccessor->isReadable($object, 'virtualNull'));
         $this->assertNull($this->propertyAccessor->getValue($object, 'virtualNull'));
+    }
+
+    public function testSetNestedValueOfArraysThatCannotBeReferenced()
+    {
+        $object = new UnreferenceableArrays();
+
+        $this->propertyAccessor->setValue($object, 'withSetter[foo][bar]', 2);
+        $this->propertyAccessor->setValue($object, 'withSetter[baz]', 3);
+        $this->assertSame(['foo' => ['bar' => 2], 'baz' => 3], $object->withSetter);
+
+        $this->propertyAccessor->setValue($object, 'withSetHook[foo][bar]', 2);
+        $this->propertyAccessor->setValue($object, 'withSetHook[BAZ]', 3);
+        $this->assertSame(['foo' => ['bar' => 2], 'baz' => 3], $object->withSetHook);
+
+        $this->propertyAccessor->setValue($object, 'withReferenceHook[foo][bar]', 2);
+        $this->assertSame(['foo' => ['bar' => 2]], $object->withReferenceHook);
+
+        $this->assertFalse($this->propertyAccessor->isWritable($object, 'notWritable[foo][bar]'));
+
+        $this->expectException(NoSuchPropertyException::class);
+
+        $this->propertyAccessor->setValue($object, 'notWritable[foo][bar]', 2);
     }
 
     public function testGetValueOnStaticPropertyThrows()

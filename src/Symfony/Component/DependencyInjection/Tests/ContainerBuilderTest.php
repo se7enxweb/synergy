@@ -23,6 +23,7 @@ use Symfony\Bridge\PhpUnit\Attribute\TimeSensitive;
 use Symfony\Component\Config\FileLocator;
 use Symfony\Component\Config\Resource\DirectoryResource;
 use Symfony\Component\Config\Resource\FileResource;
+use Symfony\Component\Config\Resource\ReflectionClassResource;
 use Symfony\Component\Config\Resource\ResourceInterface;
 use Symfony\Component\DependencyInjection\Alias;
 use Symfony\Component\DependencyInjection\Argument\AbstractArgument;
@@ -1691,6 +1692,70 @@ class ContainerBuilderTest extends TestCase
         $this->assertEquals([], $container->getResources());
     }
 
+    public function testCompileDoesNotTrackExcludedClasses()
+    {
+        $container = new ContainerBuilder();
+        $container->register(CaseSensitiveClass::class, CaseSensitiveClass::class)
+            ->setAbstract(true)
+            ->addTag('container.excluded');
+        $container->register('foo', ScalarFactory::class);
+        $container->getReflectionClass(CaseSensitiveClass::class);
+        $container->getReflectionClass(ScalarFactory::class);
+
+        $container->compile();
+
+        $this->assertSame(['reflection.'.ScalarFactory::class], $this->getReflectionResources($container));
+    }
+
+    public function testCompileTracksExcludedClassesReadByCompilerPasses()
+    {
+        $container = new ContainerBuilder();
+        $container->register(CaseSensitiveClass::class, CaseSensitiveClass::class)
+            ->setAbstract(true)
+            ->addTag('container.excluded');
+        $container->getReflectionClass(CaseSensitiveClass::class);
+        $container->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                $container->getReflectionClass(CaseSensitiveClass::class);
+            }
+        });
+
+        $container->compile();
+
+        $this->assertSame(['reflection.'.CaseSensitiveClass::class], $this->getReflectionResources($container));
+    }
+
+    public function testCompileTracksExcludedClassesUsedByServices()
+    {
+        $container = new ContainerBuilder();
+        $container->register(CaseSensitiveClass::class, CaseSensitiveClass::class)
+            ->setAbstract(true)
+            ->addTag('container.excluded');
+        $container->register('foo', CaseSensitiveClass::class);
+        $container->getReflectionClass(CaseSensitiveClass::class);
+
+        $container->compile();
+
+        $this->assertSame(['reflection.'.CaseSensitiveClass::class], $this->getReflectionResources($container));
+    }
+
+    public function testMergeDoesNotTrackExcludedClasses()
+    {
+        $config = new ContainerBuilder();
+        $config->register(CaseSensitiveClass::class, CaseSensitiveClass::class)
+            ->setAbstract(true)
+            ->addTag('container.excluded');
+        $config->register('foo', ScalarFactory::class);
+        $config->getReflectionClass(CaseSensitiveClass::class);
+        $config->getReflectionClass(ScalarFactory::class);
+
+        $container = new ContainerBuilder();
+        $container->merge($config);
+
+        $this->assertSame(['reflection.'.ScalarFactory::class], $this->getReflectionResources($container));
+    }
+
     public function testFileExists()
     {
         $container = new ContainerBuilder();
@@ -2100,11 +2165,30 @@ class ContainerBuilderTest extends TestCase
         $this->assertInstanceOf(EnvClosure::class, $consumer->getMissingWithDefault);
         $this->assertSame('fallback', (string) $consumer->getMissingWithDefault);
 
+        $this->assertInstanceOf(EnvClosure::class, $consumer->getMissingWithNullDefault);
+        $this->assertSame('', (string) $consumer->getMissingWithNullDefault);
+
         $this->assertInstanceOf(EnvClosure::class, $consumer->getDsn);
         $this->assertSame('redis://example.com:6379', (string) $consumer->getDsn);
 
         $this->assertInstanceOf(EnvClosure::class, $consumer->getDsnFromParam);
         $this->assertSame('redis://example.com:6379', (string) $consumer->getDsnFromParam);
+    }
+
+    public function testEnvClosureUnescapesPercentSigns()
+    {
+        $container = new ContainerBuilder(new EnvPlaceholderParameterBag());
+        $container->setParameter('env(FOO)', 'p%%ss');
+        $container->register('consumer', EnvClosurePercentSignConsumer::class)
+            ->setPublic(true)
+            ->setAutowired(true)
+        ;
+        $container->compile();
+
+        $consumer = $container->get('consumer');
+
+        $this->assertSame('p%ss', ($consumer->getFoo)());
+        $this->assertSame('100%-p%ss', (string) $consumer->getTemplate);
     }
 
     public function testEnvClosureAutowireRefreshesAcrossEnvCacheReset()
@@ -2650,6 +2734,13 @@ class ContainerBuilderTest extends TestCase
         $foo = $container->get(ProxyAndInheritance\Foo::class);
         $this->assertSame('my-app', $foo->getApplicationName());
     }
+
+    private function getReflectionResources(ContainerBuilder $container): array
+    {
+        $resources = array_filter($container->getResources(), static fn ($resource) => $resource instanceof ReflectionClassResource);
+
+        return array_values(array_map('strval', $resources));
+    }
 }
 
 class FooClass
@@ -2700,10 +2791,23 @@ class EnvClosureAutowireConsumer
         public \Stringable $getFooStringable,
         #[Autowire(env: 'MISSING')]
         public string|\Stringable $getMissingWithDefault = 'fallback',
+        #[Autowire(env: 'MISSING')]
+        public ?\Stringable $getMissingWithNullDefault = null,
         #[Autowire('redis://%env(HOST)%:%env(PORT)%')]
         public ?\Stringable $getDsn = null,
         #[Autowire('%dsn_template%')]
         public ?\Stringable $getDsnFromParam = null,
+    ) {
+    }
+}
+
+class EnvClosurePercentSignConsumer
+{
+    public function __construct(
+        #[Autowire(env: 'FOO')]
+        public \Closure $getFoo,
+        #[Autowire('100%%-%env(FOO)%')]
+        public \Stringable $getTemplate,
     ) {
     }
 }

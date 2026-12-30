@@ -44,6 +44,7 @@ class DotenvTest extends TestCase
             ['FOO="foo', "Missing quote to end the value in \".env\" at line 1.\n...FOO=\"foo...\n          ^ line 1 offset 8"],
             ['FOO=\'foo', "Missing quote to end the value in \".env\" at line 1.\n...FOO='foo...\n          ^ line 1 offset 8"],
             ["FOO=\"foo\nBAR=\"bar\"", "Missing quote to end the value in \".env\" at line 2.\n...FOO=\"foo\\nBAR=\"bar\"...\n                     ^ line 2 offset 18"],
+            ["FOO=\"a\\\\\\\"b\nBAR=\"c\"", "Missing quote to end the value in \".env\" at line 2.\n...FOO=\"a\\\\\\\"b\\nBAR=\"c\"...\n                      ^ line 2 offset 19"],
             ['FOO=\'foo'."\n", "Missing quote to end the value in \".env\" at line 1.\n...FOO='foo\\n...\n            ^ line 1 offset 9"],
             ["FOO='foo\nbar'\nBAR=baz qux", "A value containing spaces must be surrounded by quotes in \".env\" at line 3.\n...foo\\nbar'\\nBAR=baz qux...\n                        ^ line 3 offset 25"],
             ["FOO=\"foo\nbar\"\nBAR=baz qux", "A value containing spaces must be surrounded by quotes in \".env\" at line 3.\n...foo\\nbar\"\\nBAR=baz qux...\n                        ^ line 3 offset 25"],
@@ -95,6 +96,9 @@ class DotenvTest extends TestCase
             ['FOO=foo\\\\bar', ['FOO' => 'foo\\bar']],
             ["FOO='foo\\\\bar'", ['FOO' => 'foo\\\\bar']],
             ['FOO="foo\\\\bar"', ['FOO' => 'foo\\bar']],
+            ['FOO="foo\\\\nbar"', ['FOO' => 'foo\\nbar']],
+            ['FOO="foo\\\\rbar"', ['FOO' => 'foo\\rbar']],
+            ['FOO="foo\\\\\\nbar"', ['FOO' => "foo\\\nbar"]],
 
             // escaped backslash in front of variable
             ["BAR=bar\nFOO=foo\\\\\$BAR", ['BAR' => 'bar', 'FOO' => 'foo\\bar']],
@@ -125,6 +129,8 @@ class DotenvTest extends TestCase
             ["FOO='bar'\n", ['FOO' => 'bar']],
             ["FOO='bar\"foo'\n", ['FOO' => 'bar"foo']],
             ["FOO=\"bar\\\"foo\"\n", ['FOO' => 'bar"foo']],
+            ['FOO="foo\\\\\\"bar"', ['FOO' => 'foo\\"bar']],
+            ['FOO="foo\\\\\\\\"', ['FOO' => 'foo\\\\']],
             ['FOO="bar\nfoo"', ['FOO' => "bar\nfoo"]],
             ['FOO="bar\rfoo"', ['FOO' => "bar\rfoo"]],
             ['FOO=\'bar\nfoo\'', ['FOO' => 'bar\nfoo']],
@@ -137,6 +143,9 @@ class DotenvTest extends TestCase
             ['FOO=BAR\\"', ['FOO' => 'BAR"']],
             ["FOO=BAR\\'BAZ", ['FOO' => "BAR'BAZ"]],
             ['FOO=\\"BAR', ['FOO' => '"BAR']],
+            ['FOO=c:\\\\"foo bar"', ['FOO' => 'c:\\foo bar']],
+            ["FOO=c:\\\\'foo bar'", ['FOO' => 'c:\\foo bar']],
+            ['FOO=foo\\\\\\"bar', ['FOO' => 'foo\\"bar']],
 
             // concatenated values
             ["FOO='bar''foo'\n", ['FOO' => 'barfoo']],
@@ -154,6 +163,12 @@ class DotenvTest extends TestCase
             ["FOO=\n\n# comment\nBAR=bar", ['FOO' => '', 'BAR' => 'bar']],
             ['FOO=NOT#COMMENT', ['FOO' => 'NOT#COMMENT']],
             ['FOO=  # Comment', ['FOO' => '']],
+            ["FOO=# Comment\nBAR=foo", ['FOO' => '', 'BAR' => 'foo']],
+            ['FOO=#Several words', ['FOO' => '']],
+            ["FOO=#Don't\nBAR=foo", ['FOO' => '', 'BAR' => 'foo']],
+            ["FOO=#336699\nBAR=foo", ['FOO' => '#336699', 'BAR' => 'foo']],
+            ["FOO=#336699 # Comment\nBAR=foo", ['FOO' => '#336699', 'BAR' => 'foo']],
+            ["FOO=#\nBAR=foo", ['FOO' => '#', 'BAR' => 'foo']],
 
             // edge cases (no conversions, only strings as values)
             ['FOO=0', ['FOO' => '0']],
@@ -170,6 +185,21 @@ class DotenvTest extends TestCase
             ["FOO=BAR\nBAR='\$FOO'", ['FOO' => 'BAR', 'BAR' => '$FOO']],
             ["FOO_BAR9=BAR\nBAR=\$FOO_BAR9", ['FOO_BAR9' => 'BAR', 'BAR' => 'BAR']],
             ["FOO=BAR\nBAR=\${FOO}Z", ['FOO' => 'BAR', 'BAR' => 'BARZ']],
+            ["FOO=BAR\nBAR=\"\$FOO\"_Z", ['FOO' => 'BAR', 'BAR' => 'BAR_Z']],
+            ["FOO=BAR\nBAR=\$FOO\"_Z\"", ['FOO' => 'BAR', 'BAR' => 'BAR_Z']],
+            ["FOO=BAR\nBAR=\$FOO'_Z'", ['FOO' => 'BAR', 'BAR' => 'BAR_Z']],
+            ["FOO=BAR\nBAR=\"\$FOO\"''_Z", ['FOO' => 'BAR', 'BAR' => 'BAR_Z']],
+            ["FOO=BAR\nBAR=\"\$FOO\"_Z\"\$FOO\"9", ['FOO' => 'BAR', 'BAR' => 'BAR_ZBAR9']],
+            ["FOO=BAR\nBAR=\"\\\\\$FOO\"_Z", ['FOO' => 'BAR', 'BAR' => '\\BAR_Z']],
+            ["FOO=BAR\nBAR=\"\\\$FOO\"_Z", ['FOO' => 'BAR', 'BAR' => '$FOO_Z']],
+            ["FOO=BAR\nBAR='\$FOO'_Z", ['FOO' => 'BAR', 'BAR' => '$FOO_Z']],
+            ["FOO=\nBAR=\"\$FOO\":-Z", ['FOO' => '', 'BAR' => ':-Z']],
+            ["FOO=\nBAR=\${FOO:-\"Z\"}", ['FOO' => '', 'BAR' => 'Z']],
+            ["FOO=BAR\nBAR=\${FOO:-\"pa$\"\"{Z}\"}", ['FOO' => 'BAR', 'BAR' => 'BAR']],
+            ["FOO=BAR\nBAR=\"\${FOO}\$FOO\"_Z", ['FOO' => 'BAR', 'BAR' => 'BARBAR_Z']],
+            ["FOO=BAR\nBAR=\"pa$\"FOO", ['FOO' => 'BAR', 'BAR' => 'pa$FOO']],
+            ["FOO=BAR\nBAR=\"pa$\"'{FOO}'", ['FOO' => 'BAR', 'BAR' => 'pa${FOO}']],
+            ["FOO=BAR\nBAR=\"pa$\"\"\$FOO\"", ['FOO' => 'BAR', 'BAR' => 'pa$BAR']],
             ["FOO=BAR\nBAR=\$FOO}", ['FOO' => 'BAR', 'BAR' => 'BAR}']],
             ["FOO=BAR\nBAR=\\\$FOO", ['FOO' => 'BAR', 'BAR' => '$FOO']],
             ['FOO=" \\$ "', ['FOO' => ' $ ']],
@@ -197,6 +227,9 @@ class DotenvTest extends TestCase
             ["FOO=BAR\nBAR=\${NOTDEFINED:=}", ['FOO' => 'BAR', 'NOTDEFINED' => '', 'BAR' => '']],
             ["FOO=\nBAR=\${FOO:=}", ['FOO' => '', 'BAR' => '']],
             ["FOO=\nBAR=\$FOO:=}", ['FOO' => '', 'BAR' => '}']],
+            ["FOO='foo\\\\bar'\nBAR=\${FOO}", ['FOO' => 'foo\\\\bar', 'BAR' => 'foo\\\\bar']],
+            ["BAR=\${NOTDEFINED:=foo\\\\bar}\nFOO=\${NOTDEFINED}", ['NOTDEFINED' => 'foo\\bar', 'BAR' => 'foo\\bar', 'FOO' => 'foo\\bar']],
+            ["BAR=\"\${NOTDEFINED:=foo\\\$bar}\"\nFOO=\${NOTDEFINED}", ['NOTDEFINED' => 'foo$bar', 'BAR' => 'foo$bar', 'FOO' => 'foo$bar']],
             ["FOO=foo\nFOOBAR=\${FOO}\${BAR}", ['FOO' => 'foo', 'FOOBAR' => 'foo']],
             ['FOO=pa$}ss', ['FOO' => 'pa$}ss']],
             ['FOO="pa$}ss"', ['FOO' => 'pa$}ss']],
@@ -218,9 +251,17 @@ class DotenvTest extends TestCase
                 ['FOO=$(echo foo)', ['FOO' => 'foo']],
                 ['FOO=$((1+2))', ['FOO' => '3']],
                 ['FOO=FOO$((1+2))BAR', ['FOO' => 'FOO3BAR']],
+                ["FOO=BAR\nBAR=\"\$(echo \"$\"FOO)\"", ['FOO' => 'BAR', 'BAR' => 'BAR']],
+                ["BAR=\"\$(echo '\$FOO\"\"' | tr '\${' 'xy')\"", ['BAR' => 'xFOO']],
+                ["FOO=BAR\nBAR=\"\$(echo \$FOO)\$FOO\"_Z", ['FOO' => 'BAR', 'BAR' => 'BARBAR_Z']],
                 ['FOO=$(echo "$(echo "$(echo "$(echo foo)")")")', ['FOO' => 'foo']],
                 ["FOO=$(echo \"Quotes won't be a problem\")", ['FOO' => 'Quotes won\'t be a problem']],
                 ["FOO=bar\nBAR=$(echo \"FOO is \$FOO\")", ['FOO' => 'bar', 'BAR' => 'FOO is bar']],
+                ['FOO="\\\\$(echo hi)"', ['FOO' => '\hi']],
+                ['FOO="\\\\\\\\$(echo hi)"', ['FOO' => '\\\\hi']],
+                ['FOO="\\\\\\$(echo hi)"', ['FOO' => '\$(echo hi)']],
+                ['FOO=\\\\$(echo hi)', ['FOO' => '\hi']],
+                ['FOO="\\\\$((1+2))"', ['FOO' => '\3']],
             ]);
         }
 
@@ -259,6 +300,37 @@ class DotenvTest extends TestCase
         $this->assertSame('BAZ', $bar);
     }
 
+    public function testLoadDefinesVarsAssignedWithADefaultValue()
+    {
+        $vars = ['FOO', 'BAR', 'BAZ', 'QUX', 'SYMFONY_DOTENV_VARS'];
+        foreach ($vars as $var) {
+            unset($_ENV[$var], $_SERVER[$var]);
+            putenv($var);
+        }
+
+        @mkdir($tmpdir = sys_get_temp_dir().'/dotenv');
+        $path = tempnam($tmpdir, 'sf-');
+        file_put_contents($path, "FOO=\nBAR=\${FOO:=foo}\nBAZ=\${QUX:=a\\\\b}\n");
+
+        try {
+            (new Dotenv())->usePutenv()->load($path);
+
+            $this->assertSame('foo', $_ENV['FOO']);
+            $this->assertSame('foo', $_ENV['BAR']);
+            $this->assertSame('a\\b', $_ENV['BAZ']);
+            $this->assertSame('a\\b', $_ENV['QUX']);
+            $this->assertSame('a\\b', $_SERVER['QUX']);
+            $this->assertSame('a\\b', getenv('QUX'));
+        } finally {
+            foreach ($vars as $var) {
+                unset($_ENV[$var], $_SERVER[$var]);
+                putenv($var);
+            }
+            unlink($path);
+            rmdir($tmpdir);
+        }
+    }
+
     public function testLoadDoesNotReResolveAlreadyLoadedVars()
     {
         unset($_ENV['FOO'], $_ENV['BAR'], $_ENV['SYMFONY_DOTENV_VARS']);
@@ -291,6 +363,104 @@ class DotenvTest extends TestCase
             unlink($path1);
             unlink($path2);
             rmdir($tmpdir);
+        }
+    }
+
+    public function testReferencingAlreadyLoadedVarDoesNotReExpandOrExecuteCommands()
+    {
+        $vars = ['OTHER', 'FOO', 'BS', 'CMD', 'BAR', 'BAR_BS', 'BAR_CMD', 'TEST_ENV_KEY', 'LEAKED_FILE', 'SYMFONY_DOTENV_VARS'];
+        foreach ($vars as $var) {
+            unset($_ENV[$var], $_SERVER[$var]);
+            putenv($var);
+        }
+
+        @mkdir($tmpdir = sys_get_temp_dir().'/dotenv');
+        $path1 = tempnam($tmpdir, 'sf-');
+        $path2 = tempnam($tmpdir, 'sf-');
+        $path3 = tempnam($tmpdir, 'sf-');
+        $leakedPath = $path3.'.secretleaked';
+
+        file_put_contents($path1, "OTHER=leaked\nFOO='secret\$OTHER'\nBS='a\\\\b'\nCMD='\$(echo PWNED)'\n");
+        file_put_contents($path2, "BAR=\${FOO}\nBAR_BS=\${BS}\nBAR_CMD=\${CMD}\n");
+        file_put_contents($path3, "TEST_ENV_KEY=\${FOO}\n");
+        file_put_contents($leakedPath, "LEAKED_FILE=1\n");
+
+        try {
+            (new Dotenv())->load($path1);
+            (new Dotenv())->load($path2);
+
+            $this->assertSame('secret$OTHER', $_ENV['BAR']);
+            $this->assertSame('a\\\\b', $_ENV['BAR_BS']);
+            $this->assertSame('$(echo PWNED)', $_ENV['BAR_CMD']);
+
+            $parsed = (new Dotenv())->parse('BAR_BS=${BS}');
+            $this->assertSame('a\\\\b', $parsed['BAR_BS']);
+
+            (new Dotenv())->loadEnv($path3, 'TEST_ENV_KEY');
+            $this->assertSame('secret$OTHER', $_ENV['TEST_ENV_KEY']);
+            $this->assertArrayNotHasKey('LEAKED_FILE', $_ENV);
+        } finally {
+            foreach ($vars as $var) {
+                unset($_ENV[$var], $_SERVER[$var]);
+                putenv($var);
+            }
+            unlink($path1);
+            unlink($path2);
+            unlink($path3);
+            unlink($leakedPath);
+            rmdir($tmpdir);
+        }
+    }
+
+    public function testParseKeepsTheBackslashesOfALoadedVarItRedefines()
+    {
+        $_SERVER['SYMFONY_DOTENV_VARS'] = $_ENV['SYMFONY_DOTENV_VARS'] = 'FOO';
+
+        try {
+            $values = (new Dotenv())->parse("FOO='foo\\\\bar'\nBAR=\${FOO}");
+
+            $this->assertSame('foo\\\\bar', $values['BAR']);
+        } finally {
+            unset($_SERVER['SYMFONY_DOTENV_VARS'], $_ENV['SYMFONY_DOTENV_VARS']);
+        }
+    }
+
+    public function testLoadEnvKeepsBackslashesOfReferencedVarsInTheEnvKey()
+    {
+        if ('\\' === \DIRECTORY_SEPARATOR) {
+            $this->markTestSkipped('File names cannot contain backslashes on Windows.');
+        }
+
+        $vars = ['FOO', 'BAR', 'TEST_APP_ENV', 'PICKED', 'SYMFONY_DOTENV_VARS'];
+        foreach ($vars as $var) {
+            unset($_ENV[$var], $_SERVER[$var]);
+            putenv($var);
+        }
+
+        @mkdir($tmpdir = sys_get_temp_dir().'/dotenv');
+        $path1 = tempnam($tmpdir, 'sf-');
+        $path2 = tempnam($tmpdir, 'sf-');
+        $envPath = $path2.'.a\\\\bc\\\\d';
+
+        file_put_contents($path1, "FOO='a\\\\b'\n");
+        file_put_contents($path2, "BAR='c\\\\d'\nTEST_APP_ENV=\${FOO}\${BAR}\n");
+        file_put_contents($envPath, "PICKED=1\n");
+
+        try {
+            (new Dotenv())->load($path1);
+            (new Dotenv())->loadEnv($path2, 'TEST_APP_ENV');
+
+            $this->assertSame('a\\\\bc\\\\d', $_ENV['TEST_APP_ENV']);
+            $this->assertSame('1', $_ENV['PICKED'] ?? null);
+        } finally {
+            foreach ($vars as $var) {
+                unset($_ENV[$var], $_SERVER[$var]);
+                putenv($var);
+            }
+            unlink($path1);
+            unlink($path2);
+            unlink($envPath);
+            @rmdir($tmpdir);
         }
     }
 
@@ -880,6 +1050,53 @@ class DotenvTest extends TestCase
         rmdir($tmpdir);
     }
 
+    #[DataProvider('getVariablesReferencingVariables')]
+    public function testLoadDoesNotMixReferencedValuesWithTheTextAroundThem(string $data, string $expected)
+    {
+        $resetContext = static function (): void {
+            foreach (['SYMFONY_DOTENV_VARS', 'FOO', 'BAR', 'BAZ'] as $name) {
+                unset($_ENV[$name], $_SERVER[$name]);
+                putenv($name);
+            }
+        };
+
+        @mkdir($tmpdir = sys_get_temp_dir().'/dotenv');
+        $path = tempnam($tmpdir, 'sf-');
+        file_put_contents($path, $data);
+
+        try {
+            $resetContext();
+            $this->assertSame($expected, (new Dotenv())->parse($data)['BAZ']);
+
+            (new Dotenv())->usePutenv()->load($path);
+
+            $this->assertSame($expected, $_ENV['BAZ']);
+            $this->assertSame($expected, $_SERVER['BAZ']);
+            $this->assertSame($expected, getenv('BAZ'));
+        } finally {
+            $resetContext();
+            unlink($path);
+            @rmdir($tmpdir);
+        }
+    }
+
+    public static function getVariablesReferencingVariables(): iterable
+    {
+        yield 'text after a var that ends with a var' => ["FOO=app\nBAR=\$FOO\nBAZ=\${BAR}_test", 'app_test'];
+        yield 'text after a var that ends with a prefixed var' => ["FOO=app\nBAR=my-\$FOO\nBAZ=\${BAR}2", 'my-app2'];
+        yield 'text after a var that ends with a var in braces' => ["FOO=app\nBAR=\${FOO}\nBAZ=\${BAR}_test", 'app_test'];
+        yield 'text after a var that ends with a quoted $' => ["FOO=app\nBAR='\$FOO'\nBAZ=\${BAR}_test", '$FOO_test'];
+        yield 'text after a var that ends with a backslash and a var' => ["FOO=app\nBAR=\"\\\\\\\\\$FOO\"\nBAZ=\${BAR}_test", '\\\\app_test'];
+        yield 'text after a var that ends with a literal $' => ["FOO=app\nBAR=\$\nBAZ=\${BAR}FOO", '$FOO'];
+        yield 'literal $ before a var' => ["FOO=app\nBAZ=\$\$FOO", '$app'];
+        yield 'literal $ before a var in braces' => ["FOO=app\nBAZ=\$\${FOO}", '$app'];
+        yield 'several literal $ before a var' => ["FOO=app\nBAZ=\$\$\$FOO", '$$app'];
+        yield 'literal ${ before a var' => ["FOO=app\nBAZ=\"\${\$FOO}\"", '${app}'];
+        yield 'literal $ before a var that has the name of a var' => ["FOO=BAR\nBAR=app\nBAZ=\$\$FOO", '$BAR'];
+        yield 'literal ${ before a var in an unused default value' => ["FOO=app\nBAR=test\nBAZ=\"\${FOO:-\${\$BAR}}\"", 'app'];
+        yield 'literal $ before a digit' => ["FOO=\$5\nBAR=\$FOO\nBAZ=\${BAR}0", '$50'];
+    }
+
     public function testLoadEnvSelfReferencingVariableWithDefault()
     {
         $resetContext = static function (): void {
@@ -947,6 +1164,16 @@ class DotenvTest extends TestCase
 
         $this->assertSame('original_suffix', getenv('MY_VAR'));
 
+        // Test with the suffix out of the quotes
+        file_put_contents($overridePath, 'MY_VAR="$MY_VAR"_suffix');
+
+        $resetContext();
+        $dotenv = (new Dotenv())->usePutenv();
+        $dotenv->load($basePath);
+        $dotenv->load($overridePath);
+
+        $this->assertSame('original_suffix', getenv('MY_VAR'));
+
         // Test with prefix instead of suffix
         file_put_contents($overridePath, 'MY_VAR="prefix_${MY_VAR}"');
 
@@ -975,6 +1202,55 @@ class DotenvTest extends TestCase
         unlink($overridePath);
         unlink($thirdPath);
         @rmdir($tmpdir);
+    }
+
+    #[DataProvider('getVariablesReferencingSelfReferencingVariables')]
+    public function testLoadVariableReferencingSelfReferencingVariable(string $data, array $expected, array $env = [])
+    {
+        $resetContext = static function (): void {
+            foreach (['SYMFONY_DOTENV_VARS', 'FOO', 'BAR', 'BAZ'] as $name) {
+                unset($_ENV[$name], $_SERVER[$name]);
+                putenv($name);
+            }
+        };
+
+        @mkdir($tmpdir = sys_get_temp_dir().'/dotenv');
+        $path = tempnam($tmpdir, 'sf-');
+
+        try {
+            foreach ([$data, implode("\n", array_reverse(explode("\n", $data)))] as $content) {
+                file_put_contents($path, $content);
+
+                $resetContext();
+                foreach ($env as $name => $value) {
+                    $_ENV[$name] = $_SERVER[$name] = $value;
+                }
+                (new Dotenv())->usePutenv()->overload($path);
+
+                foreach ($expected as $name => $value) {
+                    $this->assertSame($value, $_ENV[$name]);
+                    $this->assertSame($value, $_SERVER[$name]);
+                    $this->assertSame($value, getenv($name));
+                }
+            }
+        } finally {
+            $resetContext();
+            unlink($path);
+            @rmdir($tmpdir);
+        }
+    }
+
+    public static function getVariablesReferencingSelfReferencingVariables(): iterable
+    {
+        yield 'default value' => ["FOO=\${FOO:-app}_test\nBAR=db/\${FOO}", ['FOO' => 'app_test', 'BAR' => 'db/app_test']];
+        yield 'external value' => ["FOO=\${FOO}_test\nBAR=db/\${FOO}", ['FOO' => 'app_test', 'BAR' => 'db/app_test'], ['FOO' => 'app']];
+        yield 'external value with a $' => ["FOO=\${FOO}_test\nBAR=db/\${FOO}", ['FOO' => 'a$BAZ_test', 'BAR' => 'db/a$BAZ_test'], ['FOO' => 'a$BAZ']];
+        yield 'no value' => ["FOO=\$FOO:a\nBAR=\$FOO", ['FOO' => ':a', 'BAR' => ':a']];
+        yield 'without braces' => ["FOO=\${FOO:-a}b\nBAZ=c\nBAR=\$FOO\$BAZ", ['FOO' => 'ab', 'BAR' => 'abc']];
+        yield 'with a closing brace' => ["FOO=\${FOO:-a}b\nBAR=\"{\$FOO}\"", ['FOO' => 'ab', 'BAR' => '{ab}']];
+        yield 'with an unused default value' => ["FOO=\${FOO:-a}b\nBAR=\${FOO:-c}", ['FOO' => 'ab', 'BAR' => 'ab']];
+        yield 'with a used default value' => ["FOO=\${FOO}\nBAR=\${FOO:-c}", ['FOO' => '', 'BAR' => 'c']];
+        yield 'several self-references' => ["FOO=\${FOO:-a}b\nBAR=\${BAR:-c}\$FOO\nBAZ=\$BAR", ['FOO' => 'ab', 'BAR' => 'cab', 'BAZ' => 'cab']];
     }
 
     public function testLoadEnvSelfReferencingEnvKeyControlsFileLoading()

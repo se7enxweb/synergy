@@ -125,9 +125,9 @@ class MemcachedAdapterTest extends AdapterTestCase
         ];
 
         $f = static fn ($s) => ['host' => $s['host'], 'port' => $s['port']];
-        $this->assertSame([$expect], array_map($f, $client1->getServerList()));
-        $this->assertSame([$expect], array_map($f, $client2->getServerList()));
-        $this->assertSame([$expect], array_map($f, $client3->getServerList()));
+        $this->assertSame([$expect], \array_map($f, $client1->getServerList()));
+        $this->assertSame([$expect], \array_map($f, $client2->getServerList()));
+        $this->assertSame([$expect], \array_map($f, $client3->getServerList()));
     }
 
     public static function provideServersSetting(): iterable
@@ -239,6 +239,22 @@ class MemcachedAdapterTest extends AdapterTestCase
         }
     }
 
+    public function testClearWithClientPrefixPreservesUnrelatedKeys()
+    {
+        $client = MemcachedAdapter::createConnection('memcached://'.getenv('MEMCACHED_HOST'), ['binary_protocol' => false]);
+        $client->setOption(\Memcached::OPT_PREFIX_KEY, uniqid('pool', true));
+        $pool = new MemcachedAdapter($client);
+        $key = uniqid('unrelated', true);
+        $this->assertTrue(self::$client->set($key, 'saved', 60));
+
+        try {
+            $this->assertTrue($pool->clear());
+            $this->assertSame('saved', self::$client->get($key));
+        } finally {
+            self::$client->delete($key);
+        }
+    }
+
     public function testClear()
     {
         $this->assertTrue($this->createCachePool()->clear());
@@ -284,6 +300,26 @@ class MemcachedAdapterTest extends AdapterTestCase
             ],
         ];
         $this->assertSame($expected, $client->getServerList());
+    }
+
+    public function testMultiServerDsnWithOptions()
+    {
+        $client = MemcachedAdapter::createConnection('memcached:?host[localhost]&host[localhost:12345]&retry_timeout=10&prefix_key=app_', [
+            \Memcached::OPT_RETRY_TIMEOUT => 8,
+            \Memcached::OPT_CONNECT_TIMEOUT => 500,
+        ]);
+
+        $this->assertCount(2, $client->getServerList());
+        $this->assertSame(10, $client->getOption(\Memcached::OPT_RETRY_TIMEOUT));
+        $this->assertSame('app_', $client->getOption(\Memcached::OPT_PREFIX_KEY));
+        $this->assertSame(500, $client->getOption(\Memcached::OPT_CONNECT_TIMEOUT));
+    }
+
+    public function testMultiServerDsnFollowedByAnotherDsn()
+    {
+        $client = MemcachedAdapter::createConnection(['memcached:?host[localhost]&host[localhost:12345]', 'memcached://127.0.0.1']);
+
+        $this->assertSame(['127.0.0.1:11211', 'localhost:11211', 'localhost:12345'], \array_map(static fn ($server) => $server['host'].':'.$server['port'], $client->getServerList()));
     }
 
     public function testKeyEncoding()

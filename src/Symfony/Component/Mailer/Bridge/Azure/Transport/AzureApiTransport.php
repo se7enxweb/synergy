@@ -78,6 +78,11 @@ final class AzureApiTransport extends AbstractApiTransport
         if (202 !== $statusCode) {
             try {
                 $result = $response->toArray(false);
+
+                if (!isset($result['error']['code'], $result['error']['message'])) {
+                    throw new HttpTransportException('Unable to send an email: '.$response->getContent(false).\sprintf(' (code %d).', $statusCode), $response, $statusCode);
+                }
+
                 throw new HttpTransportException('Unable to send an email (.'.$result['error']['code'].'): '.$result['error']['message'], $response, $statusCode);
             } catch (DecodingExceptionInterface $e) {
                 throw new HttpTransportException('Unable to send an email: '.$response->getContent(false).\sprintf(' (code %d).', $statusCode), $response, 0, $e);
@@ -97,7 +102,7 @@ final class AzureApiTransport extends AbstractApiTransport
         $addressStringifier = static function (Address $address) {
             $stringified = ['address' => $address->getAddress()];
 
-            if ($address->getName()) {
+            if ('' !== $address->getName()) {
                 $stringified['displayName'] = $address->getName();
             }
 
@@ -111,7 +116,7 @@ final class AzureApiTransport extends AbstractApiTransport
                 'subject' => $email->getSubject(),
             ],
             'recipients' => [
-                'to' => array_map($addressStringifier, $this->getRecipients($email, $envelope)),
+                'to' => \array_map($addressStringifier, $this->getRecipients($email, $envelope)),
             ],
             'senderAddress' => $envelope->getSender()->getAddress(),
             'attachments' => $this->getMessageAttachments($email),
@@ -120,15 +125,15 @@ final class AzureApiTransport extends AbstractApiTransport
             'importance' => $this->getPriorityLevel($email->getPriority()),
         ];
 
-        if ($emails = array_map($addressStringifier, $email->getCc())) {
+        if ($emails = \array_map($addressStringifier, $email->getCc())) {
             $data['recipients']['cc'] = $emails;
         }
 
-        if ($emails = array_map($addressStringifier, $email->getBcc())) {
+        if ($emails = \array_map($addressStringifier, $email->getBcc())) {
             $data['recipients']['bcc'] = $emails;
         }
 
-        if ($emails = array_map($addressStringifier, $email->getReplyTo())) {
+        if ($emails = \array_map($addressStringifier, $email->getReplyTo())) {
             $data['replyTo'] = $emails;
         }
 
@@ -154,7 +159,7 @@ final class AzureApiTransport extends AbstractApiTransport
             ];
 
             if ('inline' === $disposition) {
-                $att['contentId'] = $attachment->getContentId();
+                $att['contentId'] = !$attachment->hasContentId() && preg_match('/^[\w-]+([.@][\w-]+)*$/D', $filename) ? $filename : $attachment->getContentId();
             }
 
             $attachments[] = $att;
@@ -168,7 +173,10 @@ final class AzureApiTransport extends AbstractApiTransport
      */
     private function getAzureCSEndpoint(): string
     {
-        return $this->host ?: \sprintf(self::HOST, $this->resourceName);
+        // the endpoint is part of the signature and HTTP clients leave the default port out of the "Host" header
+        $port = $this->port && 443 !== $this->port ? ':'.$this->port : '';
+
+        return ($this->host ?: \sprintf(self::HOST, $this->resourceName)).$port;
     }
 
     private function generateContentHash(string $content): string

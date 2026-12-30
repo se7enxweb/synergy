@@ -12,6 +12,7 @@
 namespace Symfony\Component\PropertyAccess\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\PropertyAccess\PropertyPath;
 use Symfony\Component\PropertyAccess\PropertyPathBuilder;
@@ -49,6 +50,48 @@ class PropertyPathBuilderTest extends TestCase
         $path = new PropertyPath(self::PREFIX.'[new1]');
 
         $this->assertEquals($path, $this->builder->getPropertyPath());
+    }
+
+    public function testAppendNullSafeElements()
+    {
+        $builder = new PropertyPathBuilder('customer?.orders');
+        $builder->append('[first?].address?.city');
+
+        $this->assertEquals(new PropertyPath('customer?.orders[first?].address?.city'), $builder->getPropertyPath());
+    }
+
+    public function testReplaceWithNullSafeElements()
+    {
+        $builder = new PropertyPathBuilder('order.item.name');
+        $builder->replace(1, 1, 'root.items?[first?].id', 1, 2);
+
+        $this->assertEquals(new PropertyPath('order.items?[first?].name'), $builder->getPropertyPath());
+    }
+
+    #[DataProvider('provideEscapedPaths')]
+    public function testAppendEscapedElements(string $path)
+    {
+        $builder = new PropertyPathBuilder($path);
+
+        $this->assertEquals(new PropertyPath($path), $builder->getPropertyPath());
+    }
+
+    #[DataProvider('provideEscapedPaths')]
+    public function testReplaceWithEscapedElements(string $path)
+    {
+        $builder = new PropertyPathBuilder('root.old');
+        $builder->replace(1, 1, $path);
+
+        $this->assertEquals(new PropertyPath('root.'.$path), $builder->getPropertyPath());
+    }
+
+    public static function provideEscapedPaths(): iterable
+    {
+        yield ['first\.name.child'];
+        yield ['first\[name].child'];
+        yield ['first\.name?.child'];
+        yield ['parent\\\\.child'];
+        yield ['parent[key].first\.name'];
     }
 
     public function testAppendProperty()
@@ -133,6 +176,23 @@ class PropertyPathBuilderTest extends TestCase
         $path = new PropertyPath('old1.new1.old3[old4][old5].old6');
 
         $this->assertEquals($path, $this->builder->getPropertyPath());
+    }
+
+    public function testReplaceByPropertyEscapesIndexName()
+    {
+        $builder = new PropertyPathBuilder('data[unit.price]');
+        $builder->replaceByProperty(1);
+
+        $this->assertSame(['data', 'unit.price'], $builder->getPropertyPath()->getElements());
+        $this->assertFalse($builder->getPropertyPath()->isIndex(1));
+    }
+
+    public function testReplaceByPropertyWithEscapedName()
+    {
+        $builder = new PropertyPathBuilder('data[old]');
+        $builder->replaceByProperty(1, 'unit\\.price');
+
+        $this->assertSame(['data', 'unit.price'], $builder->getPropertyPath()->getElements());
     }
 
     public function testReplaceByPropertyWithoutName()
@@ -256,6 +316,18 @@ class PropertyPathBuilderTest extends TestCase
         $path = new PropertyPath('old1[old2].old3[old5].old6');
 
         $this->assertEquals($path, $this->builder->getPropertyPath());
+    }
+
+    #[TestWith([0, 2, 'name?[id]'])]
+    #[TestWith([1, 2, 'root?[id]'])]
+    #[TestWith([2, 2, 'root?[key]'])]
+    #[TestWith([0, 4, null])]
+    public function testRemoveRange(int $offset, int $length, ?string $expected)
+    {
+        $builder = new PropertyPathBuilder(new PropertyPath('root?[key].name?[id]'));
+        $builder->remove($offset, $length);
+
+        $this->assertEquals(null === $expected ? null : new PropertyPath($expected), $builder->getPropertyPath());
     }
 
     public function testRemoveDoesNotAllowInvalidOffsets()

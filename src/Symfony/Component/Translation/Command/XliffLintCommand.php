@@ -13,6 +13,7 @@ namespace Symfony\Component\Translation\Command;
 
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\CI\GithubActionReporter;
+use Symfony\Component\Console\CI\GitlabCiReporter;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Completion\CompletionInput;
 use Symfony\Component\Console\Completion\CompletionSuggestions;
@@ -58,6 +59,7 @@ class XliffLintCommand extends Command
         $this
             ->addArgument('filename', InputArgument::IS_ARRAY, 'A file, a directory or "-" for reading from STDIN')
             ->addOption('format', null, InputOption::VALUE_REQUIRED, \sprintf('The output format ("%s")', implode('", "', $this->getAvailableFormatOptions())))
+            ->addOption('exclude', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Path(s) or directory name(s) to exclude')
             ->setHelp(<<<EOF
                 The <info>%command.name%</info> command lints an XLIFF file and outputs to STDOUT
                 the first encountered syntax error.
@@ -77,6 +79,10 @@ class XliffLintCommand extends Command
                 The <info>--format</info> option specifies the format of the command output:
 
                   <info>%command.invocation% dirname --format=json</info>
+
+                You can also exclude files and directories by path, or directories by name:
+
+                  <info>%command.invocation% dirname --exclude=dirname/foo.en.xlf --exclude=vendor</info>
 
                 EOF
             )
@@ -98,13 +104,22 @@ class XliffLintCommand extends Command
             throw new RuntimeException('Please provide a filename or pipe file content to STDIN.');
         }
 
+        $excludes = [];
+        foreach ($input->getOption('exclude') as $exclude) {
+            $excludes[] = rtrim($exclude, '/\\');
+
+            if (false !== $path = realpath($exclude)) {
+                $excludes[] = $path;
+            }
+        }
+
         $filesInfo = [];
         foreach ($filenames as $filename) {
             if (!$this->isReadable($filename)) {
                 throw new RuntimeException(\sprintf('File or directory "%s" is not readable.', $filename));
             }
 
-            foreach ($this->getFiles($filename) as $file) {
+            foreach ($this->getFiles($filename, $excludes) as $file) {
                 $filesInfo[] = $this->validate(file_get_contents($file), $file);
             }
         }
@@ -163,6 +178,7 @@ class XliffLintCommand extends Command
             'txt' => $this->displayTxt($io, $files),
             'json' => $this->displayJson($io, $files),
             'github' => $this->displayTxt($io, $files, true),
+            'gitlab' => $this->displayGitlab($io, $files),
             default => throw new InvalidArgumentException(\sprintf('Supported formats are "%s".', implode('", "', $this->getAvailableFormatOptions()))),
         };
     }
@@ -179,7 +195,7 @@ class XliffLintCommand extends Command
             } elseif (!$info['valid']) {
                 ++$erroredFiles;
                 $io->text('<error> ERROR </error>'.($info['file'] ? \sprintf(' in %s', OutputFormatter::escape($info['file'])) : ''));
-                $io->listing(array_map(static function ($error) use ($info, $githubReporter) {
+                $io->listing(\array_map(static function ($error) use ($info, $githubReporter) {
                     // general document errors have a '-1' line number
                     $line = -1 === $error['line'] ? null : $error['line'];
 
@@ -195,6 +211,29 @@ class XliffLintCommand extends Command
         } else {
             $io->warning(\sprintf('%d XLIFF files have valid syntax and %d contain errors.', $countFiles - $erroredFiles, $erroredFiles));
         }
+
+        return min($erroredFiles, 1);
+    }
+
+    private function displayGitlab(SymfonyStyle $io, array $filesInfo): int
+    {
+        $reporter = new GitlabCiReporter($io, 'xliff-lint');
+        $erroredFiles = 0;
+
+        foreach ($filesInfo as $info) {
+            if ($info['valid']) {
+                continue;
+            }
+
+            ++$erroredFiles;
+
+            foreach ($info['messages'] as $error) {
+                // general document errors have a '-1' line number
+                $reporter->error($error['message'], $info['file'] ?? 'php://stdin', -1 === $error['line'] ? null : $error['line']);
+            }
+        }
+
+        $reporter->write();
 
         return min($erroredFiles, 1);
     }
@@ -216,17 +255,21 @@ class XliffLintCommand extends Command
     }
 
     /**
+     * @param string[] $excludes
+     *
      * @return iterable<\SplFileInfo>
      */
-    private function getFiles(string $fileOrDirectory): iterable
+    private function getFiles(string $fileOrDirectory, array $excludes): iterable
     {
         if (is_file($fileOrDirectory)) {
-            yield new \SplFileInfo($fileOrDirectory);
+            if (!\in_array(realpath($fileOrDirectory), $excludes, true)) {
+                yield new \SplFileInfo($fileOrDirectory);
+            }
 
             return;
         }
 
-        foreach ($this->getDirectoryIterator($fileOrDirectory) as $file) {
+        foreach ($this->getDirectoryIterator($fileOrDirectory, $excludes) as $file) {
             if (!\in_array($file->getExtension(), ['xlf', 'xliff'], true)) {
                 continue;
             }
@@ -236,12 +279,17 @@ class XliffLintCommand extends Command
     }
 
     /**
+     * @param string[] $excludes
+     *
      * @return iterable<\SplFileInfo>
      */
-    private function getDirectoryIterator(string $directory): iterable
+    private function getDirectoryIterator(string $directory, array $excludes): iterable
     {
         $default = static fn ($directory) => new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::FOLLOW_SYMLINKS),
+            new \RecursiveCallbackFilterIterator(
+                new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::FOLLOW_SYMLINKS),
+                static fn (\SplFileInfo $file) => !\in_array($file->getRealPath(), $excludes, true) && !($file->isDir() && \in_array($file->getFilename(), $excludes, true))
+            ),
             \RecursiveIteratorIterator::LEAVES_ONLY
         );
 
@@ -279,7 +327,7 @@ class XliffLintCommand extends Command
     {
         if ($input->mustSuggestOptionValuesFor('format')) {
             $suggestions->suggestValues($this->getAvailableFormatOptions());
-        } elseif ($input->mustSuggestArgumentValuesFor('filename') && method_exists($suggestions, 'suggestPaths')) {
+        } elseif (($input->mustSuggestArgumentValuesFor('filename') || $input->mustSuggestOptionValuesFor('exclude')) && method_exists($suggestions, 'suggestPaths')) {
             $suggestions->suggestPaths();
         }
     }
@@ -287,6 +335,6 @@ class XliffLintCommand extends Command
     /** @return string[] */
     private function getAvailableFormatOptions(): array
     {
-        return ['txt', 'json', 'github'];
+        return ['txt', 'json', 'github', 'gitlab'];
     }
 }

@@ -11,6 +11,7 @@
 
 namespace Symfony\Component\Form\Tests\Extension\Core\DataTransformer;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Form\Exception\TransformationFailedException;
 use Symfony\Component\Form\Extension\Core\DataTransformer\BaseDateTimeTransformer;
 use Symfony\Component\Form\Extension\Core\DataTransformer\DateTimeToTimestampTransformer;
@@ -88,6 +89,19 @@ class DateTimeToTimestampTransformerTest extends BaseDateTimeTransformerTestCase
         $this->assertEquals($output, $reverseTransformer->reverseTransform($input));
     }
 
+    #[TestWith(['0', 0])]
+    #[TestWith(['-1', -1])]
+    #[TestWith(['0010', 10])]
+    public function testReverseTransformNumericString(string $input, int $timestamp)
+    {
+        $transformer = new DateTimeToTimestampTransformer('Asia/Hong_Kong', 'UTC');
+
+        $date = $transformer->reverseTransform($input);
+
+        $this->assertSame($timestamp, $date->getTimestamp());
+        $this->assertSame('Asia/Hong_Kong', $date->getTimezone()->getName());
+    }
+
     public function testReverseTransformEmpty()
     {
         $reverseTransformer = new DateTimeToTimestampTransformer();
@@ -113,6 +127,15 @@ class DateTimeToTimestampTransformerTest extends BaseDateTimeTransformerTestCase
         $this->expectException(TransformationFailedException::class);
 
         $reverseTransformer->reverseTransform('2010-2010-2010');
+    }
+
+    public function testReverseTransformWithOutOfRangeTimestamp()
+    {
+        $transformer = new DateTimeToTimestampTransformer();
+
+        $this->expectException(TransformationFailedException::class);
+
+        $transformer->reverseTransform('999999999999999999999999');
     }
 
     protected function createDateTimeTransformer(?string $inputTimezone = null, ?string $outputTimezone = null): BaseDateTimeTransformer

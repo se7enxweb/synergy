@@ -56,6 +56,11 @@ abstract class AbstractNormalizer implements NormalizerInterface, DenormalizerIn
     public const OBJECT_TO_POPULATE = 'object_to_populate';
 
     /**
+     * The name of a sibling property holding the discriminator for this attribute.
+     */
+    public const EXTERNAL_DISCRIMINATOR = 'external_discriminator';
+
+    /**
      * Only (de)normalize attributes that are in the specified groups.
      */
     public const GROUPS = 'groups';
@@ -394,6 +399,8 @@ abstract class AbstractNormalizer implements NormalizerInterface, DenormalizerIn
             $collectedErrorCountBeforeConstructor = \count($context['not_normalizable_value_exceptions'] ?? []);
             $skipInvalidAttributes = $context[self::SKIP_INVALID_ATTRIBUTES] ?? $this->defaultContext[self::SKIP_INVALID_ATTRIBUTES] ?? false;
             $denormalizedArguments = [];
+            $failedArguments = [];
+            $hasInvalidArgument = false;
 
             foreach ($constructorParameters as $constructorParameter) {
                 if (isset($context['_max_collected_denormalization_errors']) && \count($context['not_normalizable_value_exceptions'] ?? []) + \count($context['extra_attributes_exceptions'] ?? []) >= $context['_max_collected_denormalization_errors']) {
@@ -407,6 +414,10 @@ abstract class AbstractNormalizer implements NormalizerInterface, DenormalizerIn
                 $allowed = false === $allowedAttributes || \in_array($paramName, $allowedAttributes, true);
                 $ignored = !$this->isAllowedAttribute($class, $paramName, $format, $context);
                 $provided = $allowed && !$ignored && (isset($data[$key]) || \array_key_exists($key, $data));
+
+                if ($provided) {
+                    $attributeContext = $this->withExternalDiscriminator($attributeContext, $data, $class, $format, $context);
+                }
 
                 if ($constructorParameter->isVariadic()) {
                     if ($provided) {
@@ -433,7 +444,7 @@ abstract class AbstractNormalizer implements NormalizerInterface, DenormalizerIn
                                 }
 
                                 $context['not_normalizable_value_exceptions'][] = $exception;
-                                $params[$paramName] = $parameterData;
+                                $hasInvalidArgument = true;
                             }
                         }
 
@@ -460,13 +471,15 @@ abstract class AbstractNormalizer implements NormalizerInterface, DenormalizerIn
                     try {
                         $denormalizedArguments[$key] = $params[$paramName] = $this->denormalizeParameter($reflectionClass, $constructorParameter, $paramName, $parameterData, $attributeContext, $format);
                     } catch (NotNormalizableValueException $exception) {
+                        $failedArguments[] = $key;
+
                         if ($skipInvalidAttributes) {
                             $skipped = true;
                         } elseif (!isset($context['not_normalizable_value_exceptions'])) {
                             throw $exception;
                         } else {
                             $context['not_normalizable_value_exceptions'][] = $exception;
-                            $params[$paramName] = $parameterData;
+                            $hasInvalidArgument = true;
                         }
                     }
 
@@ -516,6 +529,19 @@ abstract class AbstractNormalizer implements NormalizerInterface, DenormalizerIn
                 throw new MissingConstructorArgumentsException(\sprintf('Cannot create an instance of "%s" from serialized data because its constructor requires the following parameters to be present : "$%s".', $class, implode('", "$', $missingConstructorArguments)), 0, null, $missingConstructorArguments, $class);
             }
 
+            if ($hasInvalidArgument) {
+                // the raw value of an invalid argument must not reach the constructor, where PHP could coerce it
+                // the object normalizer sets the valid arguments without denormalizing them again
+                $context['_denormalized_constructor_arguments'] = $denormalizedArguments;
+
+                // the errors of these values are collected already
+                foreach ($failedArguments as $key) {
+                    unset($data[$key]);
+                }
+
+                return $reflectionClass->newInstanceWithoutConstructor();
+            }
+
             if (!$constructor->isConstructor()) {
                 $instance = $constructor->invokeArgs(null, $params);
 
@@ -560,6 +586,11 @@ abstract class AbstractNormalizer implements NormalizerInterface, DenormalizerIn
                 // the object normalizer sets these values without denormalizing them again
                 $context['_denormalized_constructor_arguments'] = $denormalizedArguments;
 
+                // the errors of these values are collected already
+                foreach ($failedArguments as $key) {
+                    unset($data[$key]);
+                }
+
                 return $reflectionClass->newInstanceWithoutConstructor();
             }
         }
@@ -583,6 +614,10 @@ abstract class AbstractNormalizer implements NormalizerInterface, DenormalizerIn
 
                 if (!$this->serializer instanceof DenormalizerInterface) {
                     throw new LogicException(\sprintf('Cannot create an instance of "%s" from serialized data because the serializer inject in "%s" is not a denormalizer.', $parameterClass, static::class));
+                }
+
+                if (isset($context['_external_discriminator'])) {
+                    $context['_external_discriminator']['class'] = $parameterClass;
                 }
 
                 $parameterData = $this->serializer->denormalize($parameterData, $parameterClass, $format, $this->createChildContext($context, $parameterName, $format));
@@ -616,6 +651,39 @@ abstract class AbstractNormalizer implements NormalizerInterface, DenormalizerIn
         }
 
         return $parentContext;
+    }
+
+    /**
+     * @internal
+     */
+    final protected function withExternalDiscriminator(array $context, array $data, string $class, ?string $format, array $parentContext): array
+    {
+        if (null !== $name = $this->getExternalDiscriminatorName($context)) {
+            $key = $this->nameConverter?->normalize($name, $class, $format, $parentContext) ?? $name;
+            $context['_external_discriminator'] = [
+                'key' => $key,
+                'path' => PropertyPath::append($parentContext['deserialization_path'] ?? '', $key),
+                'present' => \array_key_exists($key, $data),
+                'value' => $data[$key] ?? null,
+            ];
+            unset($context[self::EXTERNAL_DISCRIMINATOR]);
+        }
+
+        return $context;
+    }
+
+    /**
+     * @internal
+     */
+    final protected function getExternalDiscriminatorName(array $context): ?string
+    {
+        if (null !== $name = $context[self::EXTERNAL_DISCRIMINATOR] ?? null) {
+            if (!\is_string($name) || '' === $name) {
+                throw new InvalidArgumentException(\sprintf('The "%s" context option must be a non-empty string.', self::EXTERNAL_DISCRIMINATOR));
+            }
+        }
+
+        return $name;
     }
 
     /**
