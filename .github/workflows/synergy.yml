@@ -1,0 +1,32 @@
+name: Synergy check of existing projects
+on:
+  push:
+    branches: ['check-existing-projects']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {line: '8.2', php: '8.4', new: release-8.2.6, old: v8.2.5}
+          - {line: '7.4', php: '8.4', new: mail-address-checker-7.4, old: v7.4.29}
+          - {line: '7.4', php: '8.2', new: mail-address-checker-7.4, old: v7.4.29}
+          - {line: '5.4', php: '8.2', new: mail-address-checker-5.4, old: v5.4.61}
+          - {line: '5.4', php: '7.4', new: mail-address-checker-5.4, old: v5.4.61}
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - uses: actions/checkout@v4
+        with: {ref: '${{ matrix.new }}', path: 'src/${{ matrix.line }}'}
+      - uses: actions/checkout@v4
+        with: {ref: '${{ matrix.old }}', path: old}
+      - uses: shivammathur/setup-php@v2
+        with: {php-version: '${{ matrix.php }}', extensions: 'intl, mbstring', coverage: none, tools: 'composer:v2'}
+      - run: |
+          mkdir -p "${{ matrix.line }}"
+          cp old/composer.json "${{ matrix.line }}/before.json"
+          cp "src/${{ matrix.line }}/composer.json" "${{ matrix.line }}/after.json"
+          bash check/check.sh "${{ matrix.line }}" before after ours both pinned pinnedours existing
