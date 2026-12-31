@@ -21,15 +21,19 @@ array_shift($dirs);
 $base = trim(shell_exec(sprintf('git rev-parse --verify "%s"', array_shift($dirs))));
 $version = array_shift($dirs);
 
-$packages = [];
+// In high-deps mode every component comes from this tree: packages of a later upstream version would be tested otherwise
+$wholeTree = 'high-deps' === getenv('MODE');
+
+$packages = $patched = [];
 $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
 $preferredInstall = json_decode(file_get_contents(__DIR__.'/composer-config.json'), true)['config']['preferred-install'];
 
 foreach ($dirs as $k => $dir) {
-    if (!system("git diff --name-only $base -- $dir", $exitStatus)) {
-        if ($exitStatus) {
-            exit($exitStatus);
-        }
+    if (system("git diff --name-only $base -- $dir", $exitStatus)) {
+        $patched[] = $dir;
+    } elseif ($exitStatus) {
+        exit($exitStatus);
+    } elseif (!$wholeTree) {
         unset($dirs[$k]);
         continue;
     }
@@ -65,6 +69,10 @@ foreach ($dirs as $k => $dir) {
 
     $packages[$package->name][$package->version] = $package;
 
+    if ($wholeTree) {
+        continue;
+    }
+
     foreach (['.json', '~dev.json'] as $ext) {
         $versions = @file_get_contents('https://repo.packagist.org/p2/'.$package->name.$ext) ?: '[]';
         $versions = json_decode($versions, true)['packages'][$package->name] ?? [];
@@ -75,6 +83,7 @@ foreach ($dirs as $k => $dir) {
     }
 }
 
+file_put_contents('patched-components', implode("\n", $patched));
 file_put_contents('packages.json', json_encode(compact('packages'), $flags));
 
 if ($dirs) {
