@@ -78,11 +78,11 @@ abstract class Kernel implements KernelInterface, RebootableInterface, Terminabl
      */
     private static $freshCache = [];
 
-    public const VERSION = '5.4.61';
-    public const VERSION_ID = 50461;
+    public const VERSION = '5.4.62';
+    public const VERSION_ID = 50462;
     public const MAJOR_VERSION = 5;
     public const MINOR_VERSION = 4;
-    public const RELEASE_VERSION = 61;
+    public const RELEASE_VERSION = 62;
     public const EXTRA_VERSION = '';
 
     public const END_OF_MAINTENANCE = '12/2036';
