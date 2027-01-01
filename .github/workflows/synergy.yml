@@ -10,7 +10,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.4', '8.5']
+        include:
+          - {php: '8.2', new: '7.4.30', old: '7.4.29', ref: 371c2264f5dd0fbadb02a98ddb7f14f5fdb02df2}
+          - {php: '8.4', new: '7.4.30', old: '7.4.29', ref: 371c2264f5dd0fbadb02a98ddb7f14f5fdb02df2}
+          - {php: '8.4', new: '8.2.7', old: '8.2.6', ref: 2ce9ad7715e5559cbb65380248f7a1727e53576b}
+          - {php: '8.5', new: '8.2.7', old: '8.2.6', ref: 2ce9ad7715e5559cbb65380248f7a1727e53576b}
     steps:
       - uses: shivammathur/setup-php@v2
         with: {php-version: '${{ matrix.php }}', extensions: 'intl, mbstring', coverage: none, tools: 'composer:v2'}
@@ -23,18 +27,21 @@ jobs:
       - name: New project
         run: |
           mkdir new && cd new && composer init -n --name acme/app
-          composer require --no-interaction --no-progress 'se7enxweb/synergy:^8.2.6'
+          composer require --no-interaction --no-progress 'se7enxweb/synergy:^${{ matrix.new }}'
           jq -r '.packages[]|[.name,.version,.source.reference]|@tsv' composer.lock | grep -E 'synergy|email-validator|lexer|twig'
-          test "$(jq -r '.packages[]|select(.name=="se7enxweb/synergy")|.version+" "+.source.reference' composer.lock)" = "v8.2.6 57a5186946e863fee59e6ea1cce5d27ded69a107"
+          test "$(jq -r '.packages[]|select(.name=="se7enxweb/synergy")|.version+" "+.source.reference' composer.lock)" = "v${{ matrix.new }} ${{ matrix.ref }}"
           jq -e '.packages[]|select(.name=="egulias/email-validator")' composer.lock > /dev/null
           echo '<?php require "vendor/autoload.php"; $m = (new Symfony\Component\Mime\Email())->from(new Symfony\Component\Mime\Address("a@example.com", "A"))->to("b@example.com")->subject("s")->text("t"); (new Symfony\Component\Mailer\Mailer(Symfony\Component\Mailer\Transport::fromDsn("null://null")))->send($m); try { new Symfony\Component\Mime\Address("not an address"); exit(1); } catch (Symfony\Component\Mime\Exception\RfcComplianceException $e) { echo "mail sent, wrong address refused\n"; }' > t.php
           php t.php
+          php -r 'require "vendor/autoload.php"; $v = Symfony\Component\HttpKernel\Kernel::VERSION; echo "Kernel::VERSION $v\n"; exit($v === $argv[1] ? 0 : 1);' '${{ matrix.new }}'
           composer audit --no-interaction || echo "audit exit $?"
-      - name: Project at v8.2.5, updated
+      - name: Project at the previous version, updated
         run: |
           mkdir old && cd old && composer init -n --name acme/old
-          composer require --no-interaction --no-progress 'se7enxweb/synergy:8.2.5'
-          composer require --no-interaction --no-progress --no-update 'se7enxweb/synergy:^8.2.6'
+          composer require --no-interaction --no-progress 'se7enxweb/synergy:${{ matrix.old }}'
+          composer require --no-interaction --no-progress --no-update 'se7enxweb/synergy:^${{ matrix.new }}'
           composer update --no-interaction --no-progress se7enxweb/synergy --with-all-dependencies
           jq -r '.packages[]|[.name,.version]|@tsv' composer.lock | grep -E 'synergy|email-validator|lexer'
+          test "$(jq -r '.packages[]|select(.name=="se7enxweb/synergy")|.version' composer.lock)" = 'v${{ matrix.new }}'
           cp ../new/t.php . && php t.php
+          php -r 'require "vendor/autoload.php"; $v = Symfony\Component\HttpKernel\Kernel::VERSION; echo "Kernel::VERSION $v\n"; exit($v === $argv[1] ? 0 : 1);' '${{ matrix.new }}'
