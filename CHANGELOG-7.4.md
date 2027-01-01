@@ -7,6 +7,26 @@ in 7.4 minor versions.
 To get the diff for a specific change, go to https://github.com/symfony/symfony/commit/XXX where XXX is the change hash
 To get the diff between two versions, go to https://github.com/symfony/symfony/compare/v7.4.0...v7.4.1
 
+## 7.4.30 (se7enxweb/synergy, 2027-01-01)
+
+### Mailer and Mime
+ * Require egulias/email-validator, which Symfony\Component\Mime\Address uses to check every address:
+   an application that requires only se7enxweb/synergy did not get it
+
+### Cache
+ * The lazy Redis and Redis Cluster proxies know the new commands of phpredis 6.4 and mark its options and
+   context parameters as sensitive
+
+### DependencyInjection
+ * ContainerBuilder::willBeAvailable() knows se7enxweb/synergy as the root package of the framework
+
+### Synergy
+ * The support dates in Kernel.php are 12/2036, and CI checks them
+ * suggest names the packages that only one component uses
+ * CI builds and sends an email in an application that requires only se7enxweb/synergy
+ * CI checks that everything a replaced component requires is provided for
+ * CI tests the components of this tree with the highest versions of all other packages
+
 ## 7.4.29 (se7enxweb/synergy, 2026-12-19)
 
 ### FrameworkBundle

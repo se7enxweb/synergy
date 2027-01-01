@@ -75,15 +75,15 @@ abstract class Kernel implements KernelInterface, RebootableInterface, Terminabl
      */
     private static array $freshCache = [];
 
-    public const VERSION = '7.4.29';
-    public const VERSION_ID = 70429;
+    public const VERSION = '7.4.30';
+    public const VERSION_ID = 70430;
     public const MAJOR_VERSION = 7;
     public const MINOR_VERSION = 4;
-    public const RELEASE_VERSION = 29;
+    public const RELEASE_VERSION = 30;
     public const EXTRA_VERSION = '';
 
-    public const END_OF_MAINTENANCE = '11/2028';
-    public const END_OF_LIFE = '11/2029';
+    public const END_OF_MAINTENANCE = '12/2036';
+    public const END_OF_LIFE = '12/2036';
 
     public function __construct(
         protected string $environment,
