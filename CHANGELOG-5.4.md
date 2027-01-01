@@ -7,6 +7,27 @@ in 5.4 minor versions.
 To get the diff for a specific change, go to https://github.com/symfony/symfony/commit/XXX where XXX is the change hash
 To get the diff between two versions, go to https://github.com/symfony/symfony/compare/v5.4.0...v5.4.1
 
+## 5.4.62 (se7enxweb/synergy, 2027-01-01)
+
+### Twig
+ * Require se7enxweb/twig by name instead of twig/twig, in 2.16.9, 3.11.9, 3.19.6 or 3.32.2. Update with
+   "composer update se7enxweb/synergy --with-all-dependencies"
+
+### Mailer and Mime
+ * Require se7enxweb/email-validator, which Symfony\Component\Mime\Address uses to check every address:
+   an application that requires only se7enxweb/synergy did not get an address checker
+
+### DependencyInjection
+ * ContainerBuilder::willBeAvailable() knows se7enxweb/synergy as the root package of the framework
+
+### Synergy
+ * The support dates in Kernel.php are 12/2036, and CI checks them
+ * suggest names the packages that only one component uses
+ * CI builds and sends an email in an application that requires only se7enxweb/synergy
+ * CI checks that everything a replaced component requires is provided for
+ * CI tests the components of this tree with the highest versions of all other packages
+ * CI checks the version in Kernel.php and the changelog
+
 ## 5.4.61 (se7enxweb/synergy, 2026-12-19)
 
 ### FrameworkBundle

@@ -26,8 +26,8 @@ EXCEPTIONS = {
     "symfony/redis-messenger": "its code is in this tree",
 }
 
-# our own package that stands in for another one, which it provides
-STAND_INS = {"egulias/email-validator": "se7enxweb/email-validator"}
+# our own packages that stand in for others, which they provide
+STAND_INS = {"egulias/email-validator": "se7enxweb/email-validator", "twig/twig": "se7enxweb/twig"}
 
 root_dir = pathlib.Path(__file__).resolve().parent.parent
 root = json.loads((root_dir / "composer.json").read_text())
