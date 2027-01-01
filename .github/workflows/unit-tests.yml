@@ -96,14 +96,15 @@ jobs:
             rm -rf .phpunit
           fi
 
-          # Create local composer packages for each patched components and reference them in composer.json files when cross-testing components
+          # Create local composer packages for each patched components and reference them in composer.json files when cross-testing components;
+          # high-deps creates them for all components, so that the tests run with the components of this tree and the highest versions of everything else
           if [[ ! "${{ matrix.mode }}" = *-deps ]]; then
             php .github/build-packages.php HEAD^ $SYMFONY_VERSION src/Symfony/Bridge/PhpUnit
           else
             echo SYMFONY_DEPRECATIONS_HELPER=weak >> $GITHUB_ENV
             cp composer.json composer.json.orig
             echo -e '{\n"require":{'"$(grep phpunit-bridge composer.json)"'"php":"*"},"minimum-stability":"dev"}' > composer.json
-            php .github/build-packages.php HEAD^ $SYMFONY_VERSION $(find src/Symfony -mindepth 2 -type f -name composer.json -printf '%h\n' | grep -v src/Symfony/Component/Emoji/Resources/bin)
+            MODE=${{ matrix.mode }} php .github/build-packages.php HEAD^ $SYMFONY_VERSION $(find src/Symfony -mindepth 2 -type f -name composer.json -printf '%h\n' | grep -v src/Symfony/Component/Emoji/Resources/bin)
             mv composer.json composer.json.phpunit
             mv composer.json.orig composer.json
           fi
@@ -203,7 +204,7 @@ jobs:
           echo "$COMPONENTS" | xargs -n1 | parallel -j +3 "_run_tests {} 'cd {} && $COMPOSER_UP && $PHPUNIT$LEGACY'" || X=1
 
           # get a list of the patched components (relies on .github/build-packages.php being called in the previous step)
-          PATCHED_COMPONENTS=$(git diff --name-only src/ | grep composer.json || true)
+          PATCHED_COMPONENTS=$(cat patched-components)
 
           # for 6.4 LTS, checkout and test previous major with the patched components (only for patched components)
           if [[ $PATCHED_COMPONENTS && $SYMFONY_VERSION = 6.4 ]]; then
@@ -213,8 +214,10 @@ jobs:
               export COMPOSER_ROOT_VERSION=$SYMFONY_VERSION.x-dev
               export SYMFONY_REQUIRE=">=$SYMFONY_VERSION"
               git fetch --depth=2 origin $SYMFONY_VERSION
+              # only the patched components keep their changed composer.json
+              git diff --name-only src/ | grep '/composer\.json$' | grep -vxF "$(echo "$PATCHED_COMPONENTS" | sed 's#$#/composer.json#')" | xargs -r git checkout -q -- || true
               git checkout -m FETCH_HEAD
-              PATCHED_COMPONENTS=$(echo "$PATCHED_COMPONENTS" | xargs dirname | xargs -I{} bash -c "[ -e '{}/phpunit.xml.dist' ] && echo '{}'" | sort || true)
+              PATCHED_COMPONENTS=$(echo "$PATCHED_COMPONENTS" | xargs -I{} bash -c "[ -e '{}/phpunit.xml.dist' ] && echo '{}'" | sort || true)
               if [[ $PATCHED_COMPONENTS ]]; then
                 echo "::group::install phpunit"
                 ./phpunit install
