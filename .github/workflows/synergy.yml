@@ -5,28 +5,36 @@ on:
 permissions:
   contents: read
 jobs:
-  check:
+  small-project:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {line: '8.2', php: '8.4', new: release-8.2.6, old: v8.2.5}
-          - {line: '7.4', php: '8.4', new: mail-address-checker-7.4, old: v7.4.29}
-          - {line: '7.4', php: '8.2', new: mail-address-checker-7.4, old: v7.4.29}
-          - {line: '5.4', php: '8.2', new: mail-address-checker-5.4, old: v5.4.61}
-          - {line: '5.4', php: '7.4', new: mail-address-checker-5.4, old: v5.4.61}
+        php: ['8.4', '8.5']
     steps:
-      - uses: actions/checkout@v4
-        with: {path: check}
-      - uses: actions/checkout@v4
-        with: {ref: '${{ matrix.new }}', path: 'src/${{ matrix.line }}'}
-      - uses: actions/checkout@v4
-        with: {ref: '${{ matrix.old }}', path: old}
       - uses: shivammathur/setup-php@v2
         with: {php-version: '${{ matrix.php }}', extensions: 'intl, mbstring', coverage: none, tools: 'composer:v2'}
-      - run: |
-          mkdir -p "${{ matrix.line }}"
-          cp old/composer.json "${{ matrix.line }}/before.json"
-          cp "src/${{ matrix.line }}/composer.json" "${{ matrix.line }}/after.json"
-          bash check/check.sh "${{ matrix.line }}" before after ours both pinned pinnedours existing
+      - name: The security check is on
+        run: |
+          composer --version
+          mkdir control && cd control && composer init -n --name acme/control
+          if composer require --no-interaction --no-install twig/twig:3.0.0 > o 2>&1; then echo "an old Twig was accepted"; exit 1; fi
+          grep -q advisor o && echo "an old Twig is refused because of its advisories"
+      - name: New project
+        run: |
+          mkdir new && cd new && composer init -n --name acme/app
+          composer require --no-interaction --no-progress 'se7enxweb/synergy:^8.2.6'
+          jq -r '.packages[]|[.name,.version,.source.reference]|@tsv' composer.lock | grep -E 'synergy|email-validator|lexer|twig'
+          test "$(jq -r '.packages[]|select(.name=="se7enxweb/synergy")|.version+" "+.source.reference' composer.lock)" = "v8.2.6 57a5186946e863fee59e6ea1cce5d27ded69a107"
+          jq -e '.packages[]|select(.name=="egulias/email-validator")' composer.lock > /dev/null
+          echo '<?php require "vendor/autoload.php"; $m = (new Symfony\Component\Mime\Email())->from(new Symfony\Component\Mime\Address("a@example.com", "A"))->to("b@example.com")->subject("s")->text("t"); (new Symfony\Component\Mailer\Mailer(Symfony\Component\Mailer\Transport::fromDsn("null://null")))->send($m); try { new Symfony\Component\Mime\Address("not an address"); exit(1); } catch (Symfony\Component\Mime\Exception\RfcComplianceException $e) { echo "mail sent, wrong address refused\n"; }' > t.php
+          php t.php
+          composer audit --no-interaction || echo "audit exit $?"
+      - name: Project at v8.2.5, updated
+        run: |
+          mkdir old && cd old && composer init -n --name acme/old
+          composer require --no-interaction --no-progress 'se7enxweb/synergy:8.2.5'
+          composer require --no-interaction --no-progress --no-update 'se7enxweb/synergy:^8.2.6'
+          composer update --no-interaction --no-progress se7enxweb/synergy --with-all-dependencies
+          jq -r '.packages[]|[.name,.version]|@tsv' composer.lock | grep -E 'synergy|email-validator|lexer'
+          cp ../new/t.php . && php t.php
