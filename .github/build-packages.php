@@ -13,6 +13,8 @@ $version = array_shift($dirs);
 
 // In high-deps mode every component comes from this tree: packages of a later upstream version would be tested otherwise
 $wholeTree = 'high-deps' === getenv('MODE');
+// except the PHPUnit bridge when it isn't changed: composer.json asks for a later version of it than this branch has
+$bridge = 'src/Symfony/Bridge/PhpUnit';
 
 $packages = $patched = [];
 $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
@@ -23,7 +25,7 @@ foreach ($dirs as $k => $dir) {
         $patched[] = $dir;
     } elseif ($exitStatus) {
         exit($exitStatus);
-    } elseif (!$wholeTree) {
+    } elseif (!$wholeTree || $bridge === $dir) {
         unset($dirs[$k]);
         continue;
     }
@@ -56,7 +58,7 @@ foreach ($dirs as $k => $dir) {
 
     $packages[$package->name][$package->version] = $package;
 
-    if ($wholeTree) {
+    if ($wholeTree && $bridge !== $dir) {
         continue;
     }
 
