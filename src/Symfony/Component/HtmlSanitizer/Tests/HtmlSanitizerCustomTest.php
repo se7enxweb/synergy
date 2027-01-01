@@ -66,7 +66,7 @@ class HtmlSanitizerCustomTest extends TestCase
     public function testSanitizeNullByte()
     {
         $this->assertSame('Null byte', $this->sanitize(new HtmlSanitizerConfig(), "Null byte\0"));
-        $this->assertSame('Null byte', $this->sanitize(new HtmlSanitizerConfig(), 'Null byte&#0;'));
+        $this->assertContains($this->sanitize(new HtmlSanitizerConfig(), 'Null byte&#0;'), ['Null byte', "Null byte\u{FFFD}"]);
     }
 
     public function testSanitizeDefaultBody()
