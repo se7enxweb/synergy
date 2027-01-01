@@ -139,7 +139,7 @@ class TwigRendererEngine extends AbstractRendererEngine
     protected function loadResourcesFromTheme(string $cacheKey, mixed &$theme): void
     {
         if (!$theme instanceof Template) {
-            $theme = $this->environment->load($theme)->unwrap();
+            $theme = $this->environment->load($theme)->unwrap($this->environment);
         }
 
         // Store the first Template instance that we find so that
