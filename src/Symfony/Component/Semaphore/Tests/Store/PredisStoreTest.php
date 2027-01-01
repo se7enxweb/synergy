@@ -18,6 +18,10 @@ class PredisStoreTest extends AbstractRedisStoreTestCase
 {
     public static function setUpBeforeClass(): void
     {
+        if (!class_exists(\Predis\Client::class)) {
+            self::markTestSkipped('The "predis/predis" package is required.');
+        }
+
         $redis = new \Predis\Client(array_combine(['host', 'port'], explode(':', getenv('REDIS_HOST')) + [1 => null]));
         try {
             $redis->connect();
@@ -26,7 +30,7 @@ class PredisStoreTest extends AbstractRedisStoreTestCase
         }
     }
 
-    protected function getRedisConnection(): \Predis\Client
+    protected function getRedisConnection(): \Predis\ClientInterface
     {
         $redis = new \Predis\Client(array_combine(['host', 'port'], explode(':', getenv('REDIS_HOST')) + [1 => null]));
         $redis->connect();
