@@ -21,15 +21,21 @@ array_shift($dirs);
 $mergeBase = trim(shell_exec(sprintf('git merge-base "%s" HEAD', array_shift($dirs))));
 $version = array_shift($dirs);
 
-$packages = [];
+// In high-deps mode every component comes from this tree: packages of a later upstream version would be tested otherwise
+$wholeTree = 'high-deps' === getenv('MODE');
+// except the PHPUnit bridge when it isn't changed: composer.json asks for a later version of it than this branch has
+$bridge = 'src/Symfony/Bridge/PhpUnit';
+
+$packages = $patched = [];
 $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
 $preferredInstall = json_decode(file_get_contents(__DIR__.'/composer-config.json'), true)['config']['preferred-install'];
 
 foreach ($dirs as $k => $dir) {
-    if (!system("git diff --name-only $mergeBase -- $dir", $exitStatus)) {
-        if ($exitStatus) {
-            exit($exitStatus);
-        }
+    if (system("git diff --name-only $mergeBase -- $dir", $exitStatus)) {
+        $patched[] = $dir;
+    } elseif ($exitStatus) {
+        exit($exitStatus);
+    } elseif (!$wholeTree || $bridge === $dir) {
         unset($dirs[$k]);
         continue;
     }
@@ -67,11 +73,16 @@ foreach ($dirs as $k => $dir) {
         $versions = json_decode($versions, true)['packages'][$package->name] ?? [];
 
         foreach (expandComposerMetadata($versions) as $p) {
+            // for a component that does not allow this line yet, high-deps falls back to an earlier line, never to a later one
+            if ($wholeTree && $bridge !== $dir && ('dev-main' === $package->version || !preg_match('/^v?(\d+\.\d+)\./', $p['version'], $m) || version_compare($m[1], $version, '>='))) {
+                continue;
+            }
             $packages[$package->name] += [$p['version'] => $p];
         }
     }
 }
 
+file_put_contents('patched-components', implode("\n", $patched));
 file_put_contents('packages.json', json_encode(compact('packages'), $flags));
 
 if ($dirs) {
