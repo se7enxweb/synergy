@@ -69,15 +69,15 @@ foreach ($dirs as $k => $dir) {
 
     $packages[$package->name][$package->version] = $package;
 
-    if ($wholeTree) {
-        continue;
-    }
-
     foreach (['.json', '~dev.json'] as $ext) {
         $versions = @file_get_contents('https://repo.packagist.org/p2/'.$package->name.$ext) ?: '[]';
         $versions = json_decode($versions, true)['packages'][$package->name] ?? [];
 
         foreach (expandComposerMetadata($versions) as $p) {
+            // for a component that does not allow this line yet, high-deps falls back to an earlier line, never to a later one
+            if ($wholeTree && ('dev-main' === $package->version || !preg_match('/^v?(\d+\.\d+)\./', $p['version'], $m) || version_compare($m[1], $version, '>='))) {
+                continue;
+            }
             $packages[$package->name] += [$p['version'] => $p];
         }
     }
