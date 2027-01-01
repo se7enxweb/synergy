@@ -1,0 +1,73 @@
+name: Synergy 7.1
+
+on:
+  push:
+    branches: ['7.1']
+  pull_request:
+    branches: ['7.1']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: synergy-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: composer validate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer:v2
+      - name: The root package is se7enxweb/synergy and replaces se7enxweb/symfony and symfony/symfony
+        run: |
+          composer validate --no-check-all --no-check-publish --no-check-lock
+          test "$(jq -r .name composer.json)" = se7enxweb/synergy
+          test "$(jq -r '.replace["se7enxweb/symfony"]' composer.json)" = self.version
+          test "$(jq -r '.replace["symfony/symfony"]' composer.json)" != null
+      - name: The support dates in Kernel.php are those of 7x Synergy
+        run: |
+          test "$(grep -cE "const END_OF_(MAINTENANCE|LIFE) = '12/2036';" src/Symfony/Component/HttpKernel/Kernel.php)" = 2
+
+  required-packages:
+    name: Every package a replaced component requires is provided for
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/synergy-check-required-packages.py
+
+  mail-without-dev-packages:
+    name: Mail with only se7enxweb/synergy installed (PHP ${{ matrix.php }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.5']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: intl, mbstring
+          coverage: none
+          tools: composer:v2
+      - name: Install an application that requires only se7enxweb/synergy
+        run: |
+          app="$RUNNER_TEMP/app"
+          mkdir -p "$app"
+          jq -n --arg root "$GITHUB_WORKSPACE" '{
+            name: "acme/app",
+            repositories: [{type: "path", url: $root, options: {symlink: true, versions: {"se7enxweb/synergy": "7.1.x-dev"}}}],
+            require: {"se7enxweb/synergy": "7.1.x-dev"},
+            "minimum-stability": "dev",
+            "prefer-stable": true
+          }' > "$app/composer.json"
+          composer --working-dir="$app" update --no-dev --no-interaction --no-progress
+      - name: Build an address and an email and send it through the null transport
+        run: php .github/synergy-check-mail.php "$RUNNER_TEMP/app"
