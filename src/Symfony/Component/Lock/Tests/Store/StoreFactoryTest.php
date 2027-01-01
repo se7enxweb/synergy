@@ -48,7 +48,9 @@ class StoreFactoryTest extends TestCase
         if (class_exists(\Redis::class)) {
             yield [new \Redis(), RedisStore::class];
         }
-        yield [new \Predis\Client(), RedisStore::class];
+        if (class_exists(\Predis\Client::class)) {
+            yield [new \Predis\Client(), RedisStore::class];
+        }
         if (class_exists(\Memcached::class)) {
             yield [new \Memcached(), MemcachedStore::class];
         }

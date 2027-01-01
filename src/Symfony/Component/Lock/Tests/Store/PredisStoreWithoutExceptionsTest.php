@@ -32,7 +32,7 @@ class PredisStoreWithoutExceptionsTest extends AbstractRedisStoreTestCase
         }
     }
 
-    protected function getRedisConnection(): \Predis\Client
+    protected function getRedisConnection(): \Predis\ClientInterface
     {
         $redis = new \Predis\Client(
             array_combine(['host', 'port'], explode(':', getenv('REDIS_HOST')) + [1 => null]),
