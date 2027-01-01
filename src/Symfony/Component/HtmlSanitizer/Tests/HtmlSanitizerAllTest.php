@@ -66,10 +66,14 @@ class HtmlSanitizerAllTest extends TestCase
     #[DataProvider('provideSanitizeBody')]
     public function testSanitizeBody(string $input, string $expected, ?string $legacyExpected = null)
     {
-        if (\PHP_VERSION_ID < 80400) {
+        $actual = $this->createSanitizer()->sanitize($input);
+
+        // masterminds/html5 2.15 and PHP's native parser give the same result for some of these inputs
+        if (\PHP_VERSION_ID < 80400 && $expected !== $actual) {
             $expected = $legacyExpected ?? $expected;
         }
-        $this->assertSame($expected, $this->createSanitizer()->sanitize($input));
+
+        $this->assertSame($expected, $actual);
     }
 
     public static function provideSanitizeBody()
@@ -633,7 +637,7 @@ class HtmlSanitizerAllTest extends TestCase
         return [
             ['caption', '<b>Lorem</b> ipsum<td>dolor</td>', '<b>Lorem</b> ipsumdolor', '<b>Lorem</b> ipsum<td>dolor</td>'],
             ['col', '<b>Lorem</b> ipsum', '<b>Lorem</b> ipsum'],
-            ['colgroup', '<col span="2" />Lorem ipsum', '<col span="2" />', '<col span="2" />Lorem ipsum'],
+            ['colgroup', '<col span="2" />Lorem', '<col span="2" />', '<col span="2" />Lorem'],
             ['image', '<b>Lorem</b> ipsum', '<b>Lorem</b> ipsum'],
             ['plaintext', '<b>Lorem</b> ipsum', '&lt;b&gt;Lorem&lt;/b&gt; ipsum', '<b>Lorem</b> ipsum'],
             ['tbody', '<tr><td>Lorem ipsum</td></tr>', '<tr><td>Lorem ipsum</td></tr>'],
