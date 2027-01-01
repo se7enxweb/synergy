@@ -31,6 +31,9 @@ jobs:
           test "$(jq -r .name composer.json)" = se7enxweb/synergy
           test "$(jq -r '.replace["se7enxweb/symfony"]' composer.json)" = self.version
           test "$(jq -r '.replace["symfony/symfony"]' composer.json)" != null
+      - name: The support dates in Kernel.php are those of 7x Synergy
+        run: |
+          test "$(grep -cE "const END_OF_(MAINTENANCE|LIFE) = '12/2036';" src/Symfony/Component/HttpKernel/Kernel.php)" = 2
       - name: Every package the tree ships and autoloads is replaced at self.version
         run: python3 .github/synergy-check-replace.py
 
