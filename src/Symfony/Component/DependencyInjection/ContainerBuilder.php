@@ -1651,7 +1651,7 @@ class ContainerBuilder extends Container implements TaggedContainerInterface
 
         $rootPackage = InstalledVersions::getRootPackage()['name'] ?? '';
 
-        if ('symfony/symfony' === $rootPackage) {
+        if (\in_array($rootPackage, ['symfony/symfony', 'se7enxweb/synergy'], true)) {
             return true;
         }
 
