@@ -74,6 +74,10 @@ foreach ($dirs as $k => $dir) {
         $versions = json_decode($versions, true)['packages'][$package->name] ?? [];
 
         foreach (expandComposerMetadata($versions) as $p) {
+            // for a component that does not allow this line yet, high-deps falls back to an earlier line, never to a later one
+            if ($wholeTree && ('dev-main' === $package->version || !preg_match('/^v?(\d+\.\d+)\./', $p['version'], $m) || version_compare($m[1], $version, '>='))) {
+                continue;
+            }
             $packages[$package->name] += [$p['version'] => $p];
         }
     }
