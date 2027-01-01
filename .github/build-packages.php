@@ -21,15 +21,19 @@ array_shift($dirs);
 $mergeBase = trim(shell_exec(sprintf('git merge-base "%s" HEAD', array_shift($dirs))));
 $version = array_shift($dirs);
 
-$packages = [];
+// In high-deps mode every component comes from this tree: packages of a later upstream version would be tested otherwise
+$wholeTree = 'high-deps' === getenv('MODE');
+
+$packages = $patched = [];
 $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
 $preferredInstall = json_decode(file_get_contents(__DIR__.'/composer-config.json'), true)['config']['preferred-install'];
 
 foreach ($dirs as $k => $dir) {
-    if (!system("git diff --name-only $mergeBase -- $dir", $exitStatus)) {
-        if ($exitStatus) {
-            exit($exitStatus);
-        }
+    if (system("git diff --name-only $mergeBase -- $dir", $exitStatus)) {
+        $patched[] = $dir;
+    } elseif ($exitStatus) {
+        exit($exitStatus);
+    } elseif (!$wholeTree) {
         unset($dirs[$k]);
         continue;
     }
@@ -75,6 +79,7 @@ foreach ($dirs as $k => $dir) {
     }
 }
 
+file_put_contents('patched-components', implode("\n", $patched));
 file_put_contents('packages.json', json_encode(compact('packages'), $flags));
 
 if ($dirs) {
