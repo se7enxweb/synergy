@@ -36,6 +36,11 @@ jobs:
           test "$(grep -cE "const END_OF_(MAINTENANCE|LIFE) = '12/2036';" src/Symfony/Component/HttpKernel/Kernel.php)" = 2
       - name: Every package the tree ships and autoloads is replaced at self.version
         run: python3 .github/synergy-check-replace.py
+      - name: Kernel.php, the changelog and the release carry the same version
+        env:
+          BRANCH: ${{ github.head_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: bash .github/synergy-check-version.sh
 
   tests:
     name: ${{ matrix.component }} (PHP ${{ matrix.php }})

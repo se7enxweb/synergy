@@ -7,6 +7,35 @@ in 8.2 minor versions.
 To get the diff for a specific change, go to https://github.com/symfony/symfony/commit/XXX where XXX is the change hash
 To get the diff between two versions, go to https://github.com/symfony/symfony/compare/v8.2.0...v8.2.1
 
+## 8.2.7 (se7enxweb/synergy, 2027-01-01)
+
+v8.2.6 shows its version as 8.2.5; its code is that of 8.2.6. This version shows its own number.
+
+### HttpKernel
+ * The support dates in Kernel.php are 12/2036
+
+### Synergy
+ * CI checks that Kernel.php, the changelog and the release carry the same version
+
+## 8.2.6 (se7enxweb/synergy, 2027-01-01)
+
+### Mailer and Mime
+ * Require egulias/email-validator, which Symfony\Component\Mime\Address uses to check every address:
+   an application that requires only se7enxweb/synergy did not get it
+
+### Cache
+ * The lazy Redis and Redis Cluster proxies know the new commands of phpredis 6.4 and mark its options and
+   context parameters as sensitive
+
+### DependencyInjection
+ * ContainerBuilder::willBeAvailable() knows se7enxweb/synergy as the root package of the framework
+
+### Synergy
+ * suggest names the packages that only one component uses
+ * CI builds and sends an email in an application that requires only se7enxweb/synergy
+ * CI checks that everything a replaced component requires is provided for
+ * CI tests the components of this tree with the highest versions of all other packages
+
 ## 8.2.5 (se7enxweb/synergy, 2026-12-19)
 
 ### FrameworkBundle
