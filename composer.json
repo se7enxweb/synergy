@@ -206,6 +206,9 @@
     "autoload-dev": {
         "files": [
             "src/Symfony/Component/VarDumper/Resources/functions/dump.php"
+        ],
+        "classmap": [
+            ".github/tests/FullStack.php"
         ]
     },
     "repositories": [
