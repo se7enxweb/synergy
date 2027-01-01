@@ -52,7 +52,13 @@ class AbstractSessionHandlerTest extends TestCase
             $result = str_replace("write\ndestroy\nclose\n", "updateTimestamp\ndestroy\nclose\n", $result);
         }
 
-        $this->assertStringEqualsFile(__DIR__.sprintf('/Fixtures/%s.expected', $fixture), $result);
+        $expected = file_get_contents(__DIR__.sprintf('/Fixtures/%s.expected', $fixture));
+        if (\PHP_VERSION_ID < 70300) {
+            // the setting session.cookie_samesite of Fixtures/common.inc exists since PHP 7.3
+            $expected = str_replace('; SameSite=Lax', '', $expected);
+        }
+
+        $this->assertEquals($expected, $result);
     }
 
     public static function provideSession()
