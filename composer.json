@@ -43,6 +43,7 @@
         "ext-xml": "*",
         "doctrine/event-manager": "^2",
         "doctrine/persistence": "^3.1|^4",
+        "egulias/email-validator": "^3.2.7|^4.0.6",
         "league/uri": "^6.5|^7.0",
         "twig/twig": "^3.29|^4.0",
         "psr/cache": "^2.0|^3.0",
@@ -155,7 +156,6 @@
         "doctrine/doctrine-bundle": "^3.0",
         "doctrine/orm": "^3.4",
         "dragonmantank/cron-expression": "^3.1",
-        "egulias/email-validator": "^2.1.10|^3.1|^4",
         "fabpot/amphp-sqlite3": "^1.0",
         "guzzlehttp/guzzle": "^7.10|^8.0",
         "jolicode/jolinotif": "^2.7.2|^3.0",
@@ -190,6 +190,13 @@
         "twig/markdown-extra": "^3",
         "web-token/jwt-library": "^3.3.2|^4.0",
         "yaml/yaml-test-suite": "*"
+    },
+    "suggest": {
+        "ext-dom": "To use the HtmlSanitizer component",
+        "ext-intl": "To use the Emoji component",
+        "ext-ldap": "To use the Ldap component",
+        "monolog/monolog": "To use the Monolog bridge",
+        "revolt/event-loop": "To use the Tui component"
     },
     "conflict": {
         "ext-psr": "<1.1|>=2",
