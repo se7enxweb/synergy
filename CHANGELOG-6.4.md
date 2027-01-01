@@ -7,6 +7,35 @@ in 6.4 minor versions.
 To get the diff for a specific change, go to https://github.com/symfony/symfony/commit/XXX where XXX is the change hash
 To get the diff between two versions, go to https://github.com/symfony/symfony/compare/v6.4.0...v6.4.1
 
+## 6.4.55 (se7enxweb/synergy, 2027-01-01)
+
+### Mailer and Mime
+ * Require egulias/email-validator, which Symfony\Component\Mime\Address uses to check every address:
+   an application that requires only se7enxweb/synergy did not get it
+
+### Cache
+ * The lazy Redis and Redis Cluster proxies know the new commands of phpredis 6.4 and mark its options and
+   context parameters as sensitive
+
+### FrameworkBundle
+ * Register the Monolog bridge's DebugProcessor (debug.log_processor) only when monolog/monolog is installed:
+   Synergy ships the bridge without requiring Monolog, and a debug kernel without Monolog failed with
+   'Class "Monolog\Logger" not found'
+
+### DoctrineBridge
+ * DoctrineOrmTypeGuesser reads association mappings as objects: Doctrine ORM 3.9 deprecates reading them as arrays
+
+### DependencyInjection
+ * ContainerBuilder::willBeAvailable() knows se7enxweb/synergy as the root package of the framework
+
+### Synergy
+ * The support dates in Kernel.php are 12/2036, and CI checks them
+ * suggest names the packages that only one component uses
+ * CI boots a debug kernel with FrameworkBundle on an installation without Monolog
+ * CI builds and sends an email in an application that requires only se7enxweb/synergy
+ * CI checks that everything a replaced component requires is provided for
+ * CI tests the components of this tree with the highest versions of all other packages
+
 ## 6.4.54 (se7enxweb/synergy, 2026-12-19)
 
 The first 7x Synergy release of the 6.4 line: Symfony 6.4 up to upstream's 6.4.53 and the fixes on the 6.4 branch since,
