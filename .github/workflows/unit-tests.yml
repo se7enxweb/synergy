@@ -90,14 +90,15 @@ jobs:
             rm -rf .phpunit
           fi
 
-          # Create local composer packages for each patched components and reference them in composer.json files when cross-testing components
+          # Create local composer packages for each patched components and reference them in composer.json files when cross-testing components;
+          # high-deps creates them for all components, so that the tests run with the components of this tree and the highest versions of everything else
           if [[ ! "${{ matrix.mode }}" = *-deps ]]; then
               php .github/build-packages.php HEAD^ $SYMFONY_VERSION src/Symfony/Bridge/PhpUnit
           else
             echo SYMFONY_DEPRECATIONS_HELPER=weak >> $GITHUB_ENV
             cp composer.json composer.json.orig
             echo -e '{\n"require":{'"$(grep phpunit-bridge composer.json)"'"php":"*"},"minimum-stability":"dev"}' > composer.json
-            php .github/build-packages.php HEAD^ $SYMFONY_VERSION $(find src/Symfony -mindepth 2 -type f -name composer.json -printf '%h\n')
+            MODE=${{ matrix.mode }} php .github/build-packages.php HEAD^ $SYMFONY_VERSION $(find src/Symfony -mindepth 2 -type f -name composer.json -printf '%h\n')
             mv composer.json composer.json.phpunit
             mv composer.json.orig composer.json
           fi
