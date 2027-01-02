@@ -135,8 +135,10 @@
         "symfony/yaml": "self.version"
     },
     "require-dev": {
+        "amphp/dns": "^2.1.2",
         "amphp/http-client": "^5.0",
         "amphp/http-tunnel": "^2.0",
+        "amphp/socket": "^2.3.1",
         "async-aws/dynamo-db": "^3.0",
         "async-aws/ses": "^1.8",
         "async-aws/sqs": "^1.0|^2.0",
@@ -147,7 +149,7 @@
         "doctrine/dbal": "^4.3",
         "doctrine/orm": "^3.4",
         "dragonmantank/cron-expression": "^3.1",
-        "guzzlehttp/promises": "^1.4|^2.0",
+        "guzzlehttp/promises": "^2.0",
         "jolicode/jolinotif": "^2.7.2|^3.0",
         "jsonpath-standard/jsonpath-compliance-test-suite": "*",
         "league/html-to-markdown": "^5.0",
