@@ -143,6 +143,12 @@ final class UrlSanitizer
 
             $parsedUrl = UriString::parse($url);
 
+            // Without a scheme and an authority, RFC 3986 forbids a colon in the first path segment (section 4.2), which would otherwise be read as a scheme.
+            // Older league/uri versions only reject it when a slash follows (":foo/"), so check it here for every version.
+            if (!isset($parsedUrl['scheme']) && !isset($parsedUrl['host']) && preg_match('#^[^/:]*+:#', $parsedUrl['path'])) {
+                return null;
+            }
+
             if (isset($parsedUrl['host']) && self::decodeUnreservedCharacters($parsedUrl['host']) !== $parsedUrl['host']) {
                 return null;
             }

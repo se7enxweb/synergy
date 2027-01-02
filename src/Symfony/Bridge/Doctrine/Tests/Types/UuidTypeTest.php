@@ -30,18 +30,9 @@ final class UuidTypeTest extends TestCase
 
     private UuidType $type;
 
-    public static function setUpBeforeClass(): void
-    {
-        if (Type::hasType('uuid')) {
-            Type::overrideType('uuid', UuidType::class);
-        } else {
-            Type::addType('uuid', UuidType::class);
-        }
-    }
-
     protected function setUp(): void
     {
-        $this->type = Type::getType('uuid');
+        $this->type = new UuidType();
     }
 
     public function testUuidConvertsToDatabaseValue()

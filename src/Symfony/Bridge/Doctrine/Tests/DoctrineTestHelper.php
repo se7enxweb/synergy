@@ -14,6 +14,7 @@ namespace Symfony\Bridge\Doctrine\Tests;
 use Doctrine\Common\EventManager;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Schema\DefaultSchemaManagerFactory;
+use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\Configuration;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\Mapping\Driver\AttributeDriver;
@@ -80,6 +81,32 @@ final class DoctrineTestHelper
         $config->setMetadataDriverImpl($driverChain);
 
         return $config;
+    }
+
+    /**
+     * doctrine/orm looks types up in the global registry, which is also the default type provider
+     * of a configuration on doctrine/dbal versions that deprecate the static methods of Type.
+     *
+     * The global registry outlives the test, so declaring a name there twice has to override it
+     * rather than fail.
+     *
+     * @param array<string, class-string<Type>> $types
+     */
+    public static function registerTypes(Configuration $config, array $types): void
+    {
+        if (!method_exists($config, 'getTypeProvider')) {
+            foreach ($types as $name => $class) {
+                Type::hasType($name) ? Type::overrideType($name, $class) : Type::addType($name, $class);
+            }
+
+            return;
+        }
+
+        $registry = $config->getTypeProvider();
+
+        foreach ($types as $name => $class) {
+            $registry->has($name) ? $registry->override($name, $class) : $registry->register($name, $class);
+        }
     }
 
     /**

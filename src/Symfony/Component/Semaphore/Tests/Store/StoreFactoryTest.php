@@ -31,7 +31,9 @@ class StoreFactoryTest extends TestCase
 
     public static function validConnections(): \Generator
     {
-        yield [new \Predis\Client(), RedisStore::class];
+        if (class_exists(\Predis\Client::class)) {
+            yield [new \Predis\Client(), RedisStore::class];
+        }
 
         if (class_exists(\Redis::class)) {
             yield [new \Redis(), RedisStore::class];

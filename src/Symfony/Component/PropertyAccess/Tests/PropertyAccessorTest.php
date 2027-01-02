@@ -199,6 +199,28 @@ class PropertyAccessorTest extends TestCase
         $this->propertyAccessor->getValue($object, 'uninitialized');
     }
 
+    public function testGetValueThrowsExceptionIfUninitializedPropertyOfAnonymousClassIsReadByReference()
+    {
+        $this->expectException(UninitializedPropertyException::class);
+        $this->expectExceptionMessage('The property "class@anonymous::$uninitialized" is not readable because it is typed "string". You should initialize it or declare a default value instead.');
+
+        $object = new class {
+            public string $uninitialized;
+
+            public function __construct()
+            {
+                unset($this->uninitialized);
+            }
+
+            public function &__get($name)
+            {
+                return $this->$name;
+            }
+        };
+
+        $this->propertyAccessor->getValue($object, 'uninitialized');
+    }
+
     public function testGetValueThrowsExceptionIfUninitializedNotNullableOfParentClass()
     {
         $this->expectException(UninitializedPropertyException::class);
@@ -726,6 +748,39 @@ class PropertyAccessorTest extends TestCase
         $this->expectExceptionMessage('Expected argument of type "Countable", "string" given');
 
         $this->propertyAccessor->setValue($object, 'countable', 'This is a string, \Countable expected.');
+    }
+
+    public function testThrowTypeErrorOnSetterOfAnonymousClass()
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Expected argument of type "int", "string" given at property path "foo".');
+        $object = new class {
+            public function setFoo(int $foo): void
+            {
+            }
+        };
+
+        $this->propertyAccessor->setValue($object, 'foo', 'bar');
+    }
+
+    public function testThrowTypeErrorOnPropertyOfAnonymousClassWithSpacesInItsName()
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Expected argument of type "int", "string" given at property path "foo".');
+        // the name of anonymous classes declared in eval()'d code contains spaces
+        $object = eval('return new class { public int $foo = 0; };');
+
+        $this->propertyAccessor->setValue($object, 'foo', 'bar');
+    }
+
+    public function testThrowTypeErrorOnSetterOfAnonymousClassWithSpacesInItsName()
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Expected argument of type "int", "string" given at property path "foo".');
+        // the name of anonymous classes declared in eval()'d code contains spaces
+        $object = eval('return new class { public function setFoo(int $foo): void {} };');
+
+        $this->propertyAccessor->setValue($object, 'foo', 'bar');
     }
 
     public function testAnonymousClassRead()

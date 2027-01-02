@@ -1,8 +1,10 @@
 name: Unit Tests
 
 on:
-  push: { branches: [ '*.*' ] }
+  # only the lines themselves: a branch of a pull request runs once, for the pull request
+  push: { branches: [ '[0-9]+.[0-9]+' ] }
   pull_request:
+  workflow_dispatch:
 
 defaults:
   run:
@@ -26,10 +28,10 @@ jobs:
     strategy:
       matrix:
         include:
+          # Synergy is always installed as a whole, a component tested alone would meet other versions of the rest.
+          # So the whole tree is tested, here with the lowest versions of everything else, in the other jobs with the newest stable ones.
           - php: '8.4'
-            mode: high-deps
-          - php: '8.4'
-            mode: low-deps
+            mode: lowest
           - php: '8.4'
           - php: '8.5'
           - php: '8.6'
@@ -79,8 +81,13 @@ jobs:
           ([ -d "$COMPOSER_HOME" ] || mkdir "$COMPOSER_HOME") && cp .github/composer-config.json "$COMPOSER_HOME/config.json"
 
           echo COLUMNS=120 >> $GITHUB_ENV
-          echo PHPUNIT="$(pwd)/phpunit --exclude-group tty --exclude-group benchmark --exclude-group intl-data --exclude-group integration --exclude-group transient" >> $GITHUB_ENV
-          echo COMPOSER_UP='composer update --no-progress --ansi'$([[ "${{ matrix.mode }}" != low-deps ]] && echo ' --ignore-platform-req=php+') >> $GITHUB_ENV
+          PHPUNIT_COMMAND="$(pwd)/phpunit --exclude-group tty --exclude-group benchmark --exclude-group intl-data --exclude-group integration --exclude-group transient"
+          echo PHPUNIT="$PHPUNIT_COMMAND" >> $GITHUB_ENV
+          echo COMPOSER_UP='composer update --no-progress --ansi'$([[ "${{ matrix.mode }}" = lowest ]] && echo ' --prefer-lowest --prefer-stable' || echo ' --prefer-stable --ignore-platform-req=php+') >> $GITHUB_ENV
+          if [[ "${{ matrix.mode }}" = lowest ]]; then
+            echo SYMFONY_DEPRECATIONS_HELPER=weak >> $GITHUB_ENV
+            echo PHPUNIT="$PHPUNIT_COMMAND --do-not-fail-on-deprecation --do-not-fail-on-phpunit-notice" >> $GITHUB_ENV
+          fi
 
           SYMFONY_VERSION=$(grep ' VERSION = ' src/Symfony/Component/HttpKernel/Kernel.php | cut -d "'" -f2 | cut -d '.' -f 1-2)
           SYMFONY_FEATURE_BRANCH=$(curl -s https://raw.githubusercontent.com/symfony/recipes/flex/main/index.json | jq -r '.versions."dev-name"')
@@ -101,14 +108,15 @@ jobs:
             rm -rf .phpunit
           fi
 
-          # Create local composer packages for each patched components and reference them in composer.json files when cross-testing components
+          # Create local composer packages for each patched components and reference them in composer.json files when cross-testing components;
+          # high-deps creates them for all components, so that the tests run with the components of this tree and the highest versions of everything else
           if [[ ! "${{ matrix.mode }}" = *-deps ]]; then
             php .github/build-packages.php HEAD^ $SYMFONY_VERSION src/Symfony/Bridge/PhpUnit
           else
             echo SYMFONY_DEPRECATIONS_HELPER=weak >> $GITHUB_ENV
             cp composer.json composer.json.orig
             echo -e '{\n"require":{'"$(grep phpunit-bridge composer.json)"'"php":"*"},"minimum-stability":"dev"}' > composer.json
-            php .github/build-packages.php HEAD^ $SYMFONY_VERSION $(find src/Symfony -mindepth 2 -type f -name composer.json -printf '%h\n' | grep -v src/Symfony/Component/Emoji/Resources/bin)
+            MODE=${{ matrix.mode }} php .github/build-packages.php HEAD^ $SYMFONY_VERSION $(find src/Symfony -mindepth 2 -type f -name composer.json -printf '%h\n' | grep -v src/Symfony/Component/Emoji/Resources/bin)
             mv composer.json composer.json.phpunit
             mv composer.json.orig composer.json
           fi
@@ -147,9 +155,21 @@ jobs:
 
       - name: Install dependencies
         run: |
+          # refused by Composer's security check, not needed to install Synergy; the tests that need a Predis client are skipped, those of Runtime run
+          composer remove --dev --no-update predis/predis symfony/runtime
+          echo "::notice::predis/predis and symfony/runtime are left out: refused by Composer's security check, not needed to install Synergy"
+
           echo "::group::composer update"
           $COMPOSER_UP
           echo "::endgroup::"
+
+          echo "::group::installed versions"
+          composer show
+          echo "::endgroup::"
+
+          # the tests of Runtime look for an autoloader here, which the left out plugin does not write
+          mkdir -p src/Symfony/Component/Runtime/vendor
+          echo '<?php return require __DIR__."/../../../../../vendor/autoload.php";' > src/Symfony/Component/Runtime/vendor/autoload.php
 
           echo "::group::install phpunit"
           ./phpunit install
@@ -214,7 +234,7 @@ jobs:
           echo "$COMPONENTS" | xargs -n1 | parallel -j +3 "_run_tests {} 'cd {} && $COMPOSER_UP && $PHPUNIT$LEGACY --do-not-fail-on-deprecation'" || X=1
 
           # get a list of the patched components (relies on .github/build-packages.php being called in the previous step)
-          PATCHED_COMPONENTS=$(git diff --name-only src/ | grep composer.json || true)
+          PATCHED_COMPONENTS=$(cat patched-components)
 
           # for 7.4 LTS, checkout and test previous major with the patched components (only for patched components)
           if [[ $PATCHED_COMPONENTS && $SYMFONY_VERSION = 7.4 && $FLIP = '' ]]; then
@@ -224,8 +244,10 @@ jobs:
               export COMPOSER_ROOT_VERSION=$SYMFONY_VERSION.x-dev
               export SYMFONY_REQUIRE=">=$SYMFONY_VERSION"
               git fetch --depth=2 "$GIT_REMOTE" $SYMFONY_VERSION
+              # only the patched components keep their changed composer.json
+              git diff --name-only src/ | grep '/composer\.json$' | grep -vxF "$(echo "$PATCHED_COMPONENTS" | sed 's#$#/composer.json#')" | xargs -r git checkout -q -- || true
               git checkout -m FETCH_HEAD
-              PATCHED_COMPONENTS=$(echo "$PATCHED_COMPONENTS" | xargs dirname | xargs -I{} bash -c "[ -e '{}/phpunit.xml.dist' ] && echo '{}'" | sort || true)
+              PATCHED_COMPONENTS=$(echo "$PATCHED_COMPONENTS" | xargs -I{} bash -c "[ -e '{}/phpunit.xml.dist' ] && echo '{}'" | sort || true)
               if [[ $PATCHED_COMPONENTS ]]; then
                 echo "::group::install phpunit"
                 ./phpunit install

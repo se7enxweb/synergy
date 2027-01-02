@@ -75,6 +75,16 @@ class CachingFactoryDecoratorTest extends TestCase
         self::assertEqualsArrayChoiceList(new ArrayChoiceList(['A' => 'a']), $list2);
     }
 
+    public function testCreateFromChoicesDistinguishesObjectsFromNumbers()
+    {
+        $object = new \stdClass();
+        $id = spl_object_id($object);
+
+        $this->assertSame([$object], array_values($this->factory->createListFromChoices(['A' => $object])->getChoices()));
+        $this->assertSame([$id], array_values($this->factory->createListFromChoices(['A' => $id])->getChoices()));
+        $this->assertNotSame(CachingFactoryDecorator::generateHash($object), CachingFactoryDecorator::generateHash($id));
+    }
+
     #[DataProvider('provideSameChoices')]
     public function testCreateFromChoicesSameChoices($choice1, $choice2)
     {

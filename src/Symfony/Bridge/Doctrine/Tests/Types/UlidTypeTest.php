@@ -30,18 +30,9 @@ final class UlidTypeTest extends TestCase
 
     private UlidType $type;
 
-    public static function setUpBeforeClass(): void
-    {
-        if (Type::hasType('ulid')) {
-            Type::overrideType('ulid', UlidType::class);
-        } else {
-            Type::addType('ulid', UlidType::class);
-        }
-    }
-
     protected function setUp(): void
     {
-        $this->type = Type::getType('ulid');
+        $this->type = new UlidType();
     }
 
     public function testUlidConvertsToDatabaseValue()
