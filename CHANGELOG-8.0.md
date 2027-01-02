@@ -15,9 +15,18 @@ To get the diff between two versions, go to https://github.com/symfony/symfony/c
  * [HtmlSanitizer] UrlSanitizer drops a relative URL with a colon in its first path segment with every league/uri version
  * [Form] A choice list with an object is not mixed up with a list of numbers
  * [Cache] The lazy Redis connections know phpredis 6.4
+ * [Cache] The lazy Relay connections know Relay 0.63. 8.0.18 stops with current versions of the relay extension
+   (seen with 0.63.1; by their method signatures, from 0.50.2 on); only applications with that extension are affected
+ * [Cache] ArrayAdapter::deleteItems() checks every key before it deletes any, and numeric keys stay strings
+   in TagAwareAdapter and Psr16Cache
  * [TwigBridge] The form engine passes the Twig environment to unwrap()
  * [DoctrineBridge] DoctrineOrmTypeGuesser reads association mappings as objects
+ * [DoctrineBridge] The types come from the connection when Doctrine DBAL 4.5 or newer is installed
+ * [Security] The OIDC token handler and generator use the current methods of web-token 4.3
  * [HttpFoundation] The session handlers remove an empty session with PHP 8.6
+ * [HttpFoundation] create_sid() of the session handlers declares its return type. If you have a class that extends
+   one of these session handlers and has its own create_sid(), add ": string" to that method before you update:
+   public function create_sid(): string
  * [PropertyAccess] Uninitialized properties and type errors of anonymous classes are read correctly, also with PHP 8.6
  * [BrowserKit][HttpClient][Routing][Translation][VarDumper] No more calls that PHP 8.6 deprecates
  * The support dates in Kernel.php are 12/2036, and CI checks them
