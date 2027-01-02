@@ -46,11 +46,11 @@ abstract class Kernel extends AbstractKernel implements KernelInterface, Reboota
     private bool $handlingHttpCache = false;
     private ?string $remoteAddrTrustedProxy = null;
 
-    public const VERSION = '8.1.17';
-    public const VERSION_ID = 80117;
+    public const VERSION = '8.1.18';
+    public const VERSION_ID = 80118;
     public const MAJOR_VERSION = 8;
     public const MINOR_VERSION = 1;
-    public const RELEASE_VERSION = 17;
+    public const RELEASE_VERSION = 18;
     public const EXTRA_VERSION = '';
 
     public const END_OF_MAINTENANCE = '12/2036';
