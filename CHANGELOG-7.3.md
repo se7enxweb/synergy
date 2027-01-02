@@ -22,6 +22,8 @@ To get the diff between two versions, go to https://github.com/symfony/symfony/c
    (seen with 0.63.1; by their method signatures, from 0.22 on); only applications with that extension are affected
  * [TwigBridge] The form engine passes the Twig environment to unwrap()
  * [DoctrineBridge] DoctrineOrmTypeGuesser reads association mappings as objects
+ * [HttpClient] composer.json refuses amphp/socket older than 1.1, as the HttpClient component does: the "resolve"
+   option of AmpHttpClient needs version 1.1, older versions ignored it
  * [HttpFoundation] The session handlers work with PHP 8.6 and remove an empty session there
  * [PropertyAccess] Uninitialized properties and type errors of anonymous classes are read correctly, also with PHP 8.6
  * [BrowserKit][HttpClient][Routing][Translation][VarDumper] No more calls that PHP 8.6 deprecates

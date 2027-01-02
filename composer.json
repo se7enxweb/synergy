@@ -186,6 +186,7 @@
     "conflict": {
         "ext-psr": "<1.1|>=2",
         "amphp/amp": "<2.5",
+        "amphp/socket": "<1.1",
         "async-aws/core": "<1.5",
         "doctrine/collections": "<1.8",
         "doctrine/dbal": "<3.6",
