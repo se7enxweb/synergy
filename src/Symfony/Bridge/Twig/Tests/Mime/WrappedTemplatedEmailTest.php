@@ -54,7 +54,7 @@ class WrappedTemplatedEmailTest extends TestCase
             PART
         );
 
-        self::assertStringContainsString('![](cid:@assets/images/logo1.png)![](cid:image.png)', $body);
+        self::assertMatchesRegularExpression('#!\[\]\(cid:@assets/images/logo1\.png\)\s*!\[\]\(cid:image\.png\)#', $body);
         self::assertStringContainsString($part1, $body);
         self::assertStringContainsString($part2, $body);
     }

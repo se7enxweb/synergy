@@ -52,37 +52,12 @@ if (version_compare(phpversion('relay'), '0.12.0', '>=')) {
             return $this->initializeLazyObject()->vdim(...\func_get_args());
         }
 
-        public function vemb($key, $element, $raw = false): \Relay\Cluster|array|false
-        {
-            return $this->initializeLazyObject()->vemb(...\func_get_args());
-        }
-
-        public function vgetattr($key, $element, $raw = false): \Relay\Cluster|array|false|string
-        {
-            return $this->initializeLazyObject()->vgetattr(...\func_get_args());
-        }
-
-        public function vinfo($key): \Relay\Cluster|array|false
-        {
-            return $this->initializeLazyObject()->vinfo(...\func_get_args());
-        }
-
         public function vismember($key, $element): \Relay\Cluster|bool
         {
             return $this->initializeLazyObject()->vismember(...\func_get_args());
         }
 
-        public function vlinks($key, $element, $withscores): \Relay\Cluster|array|false
-        {
-            return $this->initializeLazyObject()->vlinks(...\func_get_args());
-        }
-
-        public function vrandmember($key, $count = 0): \Relay\Cluster|array|false|string
-        {
-            return $this->initializeLazyObject()->vrandmember(...\func_get_args());
-        }
-
-        public function vrange($key, $end, $start, $count = -1): \Relay\Cluster|array|bool
+        public function vrange($key, $min, $max, $count = -1): \Relay\Cluster|array|false
         {
             return $this->initializeLazyObject()->vrange(...\func_get_args());
         }

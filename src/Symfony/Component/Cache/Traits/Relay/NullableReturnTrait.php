@@ -11,7 +11,48 @@
 
 namespace Symfony\Component\Cache\Traits\Relay;
 
-if (version_compare(phpversion('relay'), '0.9.0', '>=')) {
+if (version_compare(phpversion('relay'), '0.50.2', '>=')) {
+    /**
+     * @internal
+     */
+    trait NullableReturnTrait
+    {
+        public function dump($key): \Relay\Relay|false|string|null
+        {
+            return $this->initializeLazyObject()->dump(...\func_get_args());
+        }
+
+        public function geodist($key, $src, $dst, $unit = null): \Relay\Relay|false|float|null
+        {
+            return $this->initializeLazyObject()->geodist(...\func_get_args());
+        }
+
+        public function hrandfield($key, $options = null): \Relay\Relay|array|false|string|null
+        {
+            return $this->initializeLazyObject()->hrandfield(...\func_get_args());
+        }
+
+        public function xadd($key, $id, $values, $maxlen = 0, $approx = false, $nomkstream = false): \Relay\Relay|false|string|null
+        {
+            return $this->initializeLazyObject()->xadd(...\func_get_args());
+        }
+
+        public function zrank($key, $rank, $withscore = false): \Relay\Relay|array|false|int|null
+        {
+            return $this->initializeLazyObject()->zrank(...\func_get_args());
+        }
+
+        public function zrevrank($key, $rank, $withscore = false): \Relay\Relay|array|false|int|null
+        {
+            return $this->initializeLazyObject()->zrevrank(...\func_get_args());
+        }
+
+        public function zscore($key, $member): \Relay\Relay|false|float|null
+        {
+            return $this->initializeLazyObject()->zscore(...\func_get_args());
+        }
+    }
+} elseif (version_compare(phpversion('relay'), '0.9.0', '>=')) {
     /**
      * @internal
      */

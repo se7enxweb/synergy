@@ -26,6 +26,7 @@
         <env name="COUCHBASE_HOST" value="localhost" />
         <env name="COUCHBASE_USER" value="Administrator" />
         <env name="COUCHBASE_PASS" value="111111@" />
+        <env name="SYMFONY_DEPRECATIONS_HELPER" value="max[total]=0&amp;ignoreFile=./.github/deprecation-ignore" />
     </php>
 
     <testsuites>

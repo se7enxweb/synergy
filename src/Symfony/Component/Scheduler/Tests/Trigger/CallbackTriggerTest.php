@@ -18,8 +18,8 @@ class CallbackTriggerTest extends TestCase
 {
     public function testToString()
     {
-        $trigger = new CallbackTrigger(fn () => null);
-        $this->assertMatchesRegularExpression('/^[\da-f]{32}$/', (string) $trigger);
+        $trigger = new CallbackTrigger(static fn () => null);
+        $this->assertMatchesRegularExpression('/^\d+$/', (string) $trigger);
 
         $trigger = new CallbackTrigger(fn () => null, '');
         $this->assertSame('', (string) $trigger);

@@ -249,7 +249,7 @@ class FrameworkExtension extends Extension
     {
         $loader = new PhpFileLoader($container, new FileLocator(\dirname(__DIR__).'/Resources/config'));
 
-        if (class_exists(InstalledVersions::class) && InstalledVersions::isInstalled('symfony/symfony') && 'symfony/symfony' !== (InstalledVersions::getRootPackage()['name'] ?? '')) {
+        if (class_exists(InstalledVersions::class) && InstalledVersions::isInstalled('symfony/symfony') && !InstalledVersions::isInstalled('se7enxweb/synergy') && 'symfony/symfony' !== (InstalledVersions::getRootPackage()['name'] ?? '')) {
             throw new \LogicException('Requiring the "symfony/symfony" package is unsupported; replace it with standalone components instead.');
         }
 
@@ -1273,7 +1273,8 @@ class FrameworkExtension extends Extension
             $container->setParameter('debug.error_handler.throw_at', 0);
         }
 
-        if ($debug && class_exists(DebugProcessor::class)) {
+        // Synergy ships the Monolog bridge without monolog/monolog: register the processor only when Monolog is installed
+        if ($debug && interface_exists(\Monolog\ResettableInterface::class) && class_exists(DebugProcessor::class)) {
             $definition = new Definition(DebugProcessor::class);
             $definition->addArgument(new Reference('.virtual_request_stack'));
             $definition->addTag('kernel.reset', ['method' => 'reset']);

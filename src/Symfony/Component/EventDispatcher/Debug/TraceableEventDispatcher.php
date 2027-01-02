@@ -31,12 +31,12 @@ use Symfony\Contracts\Service\ResetInterface;
 class TraceableEventDispatcher implements EventDispatcherInterface, ResetInterface
 {
     /**
-     * @var \SplObjectStorage<WrappedListener, array{string, string}>|null
+     * @var \SplObjectStorage<WrappedListener, array{string, int}>|null
      */
     private ?\SplObjectStorage $callStack = null;
     private array $wrappedListeners = [];
     private array $orphanedEvents = [];
-    private string $currentRequestHash = '';
+    private int $currentRequestHash = 0;
 
     public function __construct(
         private EventDispatcherInterface $dispatcher,
@@ -111,7 +111,7 @@ class TraceableEventDispatcher implements EventDispatcherInterface, ResetInterfa
 
         $this->callStack ??= new \SplObjectStorage();
 
-        $currentRequestHash = $this->currentRequestHash = $this->requestStack && ($request = $this->requestStack->getCurrentRequest()) ? spl_object_hash($request) : '';
+        $currentRequestHash = $this->currentRequestHash = $this->requestStack && ($request = $this->requestStack->getCurrentRequest()) ? spl_object_id($request) : 0;
 
         if (null !== $this->logger && $event instanceof StoppableEventInterface && $event->isPropagationStopped()) {
             $this->logger->debug(\sprintf('The "%s" event is already stopped. No listeners have been called.', $eventName));
@@ -146,7 +146,7 @@ class TraceableEventDispatcher implements EventDispatcherInterface, ResetInterfa
             return [];
         }
 
-        $hash = $request ? spl_object_hash($request) : null;
+        $hash = $request ? spl_object_id($request) : null;
         $called = [];
         foreach ($this->callStack as $listener) {
             [$eventName, $requestHash] = $this->callStack->getInfo();
@@ -169,7 +169,7 @@ class TraceableEventDispatcher implements EventDispatcherInterface, ResetInterfa
             return [];
         }
 
-        $hash = $request ? spl_object_hash($request) : null;
+        $hash = $request ? spl_object_id($request) : null;
         $calledListeners = [];
 
         if (null !== $this->callStack) {
@@ -203,7 +203,7 @@ class TraceableEventDispatcher implements EventDispatcherInterface, ResetInterfa
     public function getOrphanedEvents(?Request $request = null): array
     {
         if ($request) {
-            return $this->orphanedEvents[spl_object_hash($request)] ?? [];
+            return $this->orphanedEvents[spl_object_id($request)] ?? [];
         }
 
         if (!$this->orphanedEvents) {
@@ -217,7 +217,7 @@ class TraceableEventDispatcher implements EventDispatcherInterface, ResetInterfa
     {
         $this->callStack = null;
         $this->orphanedEvents = [];
-        $this->currentRequestHash = '';
+        $this->currentRequestHash = 0;
     }
 
     /**

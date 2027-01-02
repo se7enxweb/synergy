@@ -33,8 +33,9 @@ class DoctrineCasterTest extends TestCase
         $entityManagerClass = $entityManager::class;
         $collection = new PersistentCollection($entityManager, $classMetadata, new ArrayCollection(['test']));
 
-        if (property_exists(PersistentCollection::class, 'isDirty')) {
-            // Collections >= 2
+        $properties = array_map(static fn ($p) => $p->name, (new \ReflectionClass(PersistentCollection::class))->getProperties());
+
+        if (array_search('backRefFieldName', $properties, true) < array_search('em', $properties, true)) {
             $expected = <<<EODUMP
                 Doctrine\ORM\PersistentCollection {
                 %A
@@ -45,7 +46,6 @@ class DoctrineCasterTest extends TestCase
                 %A
                 EODUMP;
         } else {
-            // Collections 1
             $expected = <<<EODUMP
                 Doctrine\ORM\PersistentCollection {
                 %A
