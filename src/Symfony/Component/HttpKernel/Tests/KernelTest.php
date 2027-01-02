@@ -115,6 +115,27 @@ class KernelTest extends TestCase
         $this->assertFileDoesNotExist($legacyContainerDir.'.legacy');
     }
 
+    public function testInitializeContainerOnlyRemovesWarningsFromTheErrorLevel()
+    {
+        $kernel = new CustomProjectDirKernel();
+        $kernel->boot();
+        $file = __DIR__.'/Fixtures/var/cache/custom/Symfony_Component_HttpKernel_Tests_CustomProjectDirKernelCustomDebugContainer.php';
+        file_put_contents($file, substr_replace(file_get_contents($file), '<?php $GLOBALS[\'error_level_of_the_container\'] = error_reporting();', 0, \strlen('<?php')));
+
+        $errorLevel = error_reporting(\E_ALL & ~\E_DEPRECATED);
+
+        try {
+            $kernel = new CustomProjectDirKernel();
+            $kernel->boot();
+
+            $this->assertSame(\E_ALL & ~\E_DEPRECATED & ~\E_WARNING, $GLOBALS['error_level_of_the_container']);
+            $this->assertSame(\E_ALL & ~\E_DEPRECATED, error_reporting());
+        } finally {
+            error_reporting($errorLevel);
+            unset($GLOBALS['error_level_of_the_container']);
+        }
+    }
+
     public function testBootInitializesBundlesAndContainer()
     {
         $kernel = $this->getKernel(['initializeBundles']);
