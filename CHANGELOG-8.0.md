@@ -7,6 +7,23 @@ in 8.0 minor versions.
 To get the diff for a specific change, go to https://github.com/symfony/symfony/commit/XXX where XXX is the change hash
 To get the diff between two versions, go to https://github.com/symfony/symfony/compare/v8.0.0...v8.0.1
 
+* 8.0.19 (se7enxweb/synergy, 2027-01-01)
+
+ * [Mailer][Mime] Require egulias/email-validator, which Symfony\Component\Mime\Address uses to check every address:
+   an application that requires only se7enxweb/synergy did not get an address checker
+ * [DependencyInjection] ContainerBuilder::willBeAvailable() knows se7enxweb/synergy as the root package of the framework
+ * [HtmlSanitizer] UrlSanitizer drops a relative URL with a colon in its first path segment with every league/uri version
+ * [Form] A choice list with an object is not mixed up with a list of numbers
+ * [Cache] The lazy Redis connections know phpredis 6.4
+ * [TwigBridge] The form engine passes the Twig environment to unwrap()
+ * [DoctrineBridge] DoctrineOrmTypeGuesser reads association mappings as objects
+ * [HttpFoundation] The session handlers remove an empty session with PHP 8.6
+ * [PropertyAccess] Uninitialized properties and type errors of anonymous classes are read correctly, also with PHP 8.6
+ * [BrowserKit][HttpClient][Routing][Translation][VarDumper] No more calls that PHP 8.6 deprecates
+ * The support dates in Kernel.php are 12/2036, and CI checks them
+ * CI runs an application that requires only se7enxweb/synergy: one command, one page and one mail, in production
+   and in dev mode
+
 * 8.0.18 (se7enxweb/synergy, 2026-12-19)
 
  * FrameworkBundle: register the Monolog bridge's DebugProcessor (debug.log_processor) only when monolog/monolog is installed:
