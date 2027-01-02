@@ -391,12 +391,12 @@ class RelayClusterProxy extends Cluster implements ResetInterface, LazyObjectInt
         return $this->initializeLazyObject()->lmove(...\func_get_args());
     }
 
-    public function setbit(mixed $key, int $pos, int $value): Cluster|false|int
+    public function setbit($key, $pos, $value): Cluster|false|int
     {
         return $this->initializeLazyObject()->setbit(...\func_get_args());
     }
 
-    public function acl(array|string $key_or_address, string $operation, string ...$args): mixed
+    public function acl($key_or_address, $operation, ...$args): mixed
     {
         return $this->initializeLazyObject()->acl(...\func_get_args());
     }
@@ -976,7 +976,7 @@ class RelayClusterProxy extends Cluster implements ResetInterface, LazyObjectInt
         return $this->initializeLazyObject()->zrandmember(...\func_get_args());
     }
 
-    public function zrange(mixed $key, string $start, string $end, mixed $options = null): Cluster|array|false
+    public function zrange($key, $start, $end, $options = null): Cluster|array|false
     {
         return $this->initializeLazyObject()->zrange(...\func_get_args());
     }
