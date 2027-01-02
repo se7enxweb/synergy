@@ -18,6 +18,8 @@ To get the diff between two versions, go to https://github.com/symfony/symfony/c
  * [Form] A choice list with an object is not mixed up with a list of numbers
  * [Uid] Uuid and Ulid work with version 2 of ext-ds
  * [Cache] The lazy Redis connections know phpredis 6.4
+ * [Cache] The lazy Relay connections know Relay 0.63. 7.3.12 stops with current versions of the relay extension
+   (seen with 0.63.1; by their method signatures, from 0.22 on); only applications with that extension are affected
  * [TwigBridge] The form engine passes the Twig environment to unwrap()
  * [DoctrineBridge] DoctrineOrmTypeGuesser reads association mappings as objects
  * [HttpFoundation] The session handlers work with PHP 8.6 and remove an empty session there
