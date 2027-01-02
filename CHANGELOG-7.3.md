@@ -7,6 +7,26 @@ in 7.3 minor versions.
 To get the diff for a specific change, go to https://github.com/symfony/symfony/commit/XXX where XXX is the change hash
 To get the diff between two versions, go to https://github.com/symfony/symfony/compare/v7.3.0...v7.3.1
 
+* 7.3.13 (se7enxweb/synergy, 2027-01-01)
+
+ * [FrameworkBundle] The kernel starts in an application that requires se7enxweb/synergy. 7.3.12 stopped with
+   "Requiring the "symfony/symfony" package is unsupported", in production and in dev mode
+ * [FrameworkBundle] Register the debug processor of the Monolog bridge only when monolog/monolog is installed
+ * [Mailer][Mime] Require egulias/email-validator, which Symfony\Component\Mime\Address uses to check every address
+ * [DependencyInjection] ContainerBuilder::willBeAvailable() knows se7enxweb/synergy as the root package of the framework
+ * [HtmlSanitizer] UrlSanitizer drops a relative URL with a colon in its first path segment with every league/uri version
+ * [Form] A choice list with an object is not mixed up with a list of numbers
+ * [Uid] Uuid and Ulid work with version 2 of ext-ds
+ * [Cache] The lazy Redis connections know phpredis 6.4
+ * [TwigBridge] The form engine passes the Twig environment to unwrap()
+ * [DoctrineBridge] DoctrineOrmTypeGuesser reads association mappings as objects
+ * [HttpFoundation] The session handlers work with PHP 8.6 and remove an empty session there
+ * [PropertyAccess] Uninitialized properties and type errors of anonymous classes are read correctly, also with PHP 8.6
+ * [BrowserKit][HttpClient][Routing][Translation][VarDumper] No more calls that PHP 8.6 deprecates
+ * The support dates in Kernel.php are 12/2036, and CI checks them
+ * CI runs an application that requires only se7enxweb/synergy: one command, one page and one mail, in production
+   and in dev mode
+
 * 7.3.12 (se7enxweb/synergy, 2026-12-19)
 
  The first 7x Synergy release of the 7.3 line: Symfony 7.3 up to upstream's 7.3.11 and the fixes on the 7.3 branch since,
