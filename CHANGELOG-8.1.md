@@ -7,6 +7,26 @@ in 8.1 minor versions.
 To get the diff for a specific change, go to https://github.com/symfony/symfony/commit/XXX where XXX is the change hash
 To get the diff between two versions, go to https://github.com/symfony/symfony/compare/v8.1.0...v8.1.1
 
+## 8.1.18 (se7enxweb/synergy, 2027-01-01)
+
+### Mailer and Mime
+ * Require egulias/email-validator, which Symfony\Component\Mime\Address uses to check every address:
+   an application that requires only se7enxweb/synergy did not get an address checker
+
+### Cache
+ * The lazy Redis connections know phpredis 6.4
+
+### DependencyInjection
+ * ContainerBuilder::willBeAvailable() knows se7enxweb/synergy as the root package of the framework
+
+### Synergy
+ * The support dates in Kernel.php are 12/2036, and CI checks them
+ * CI runs an application that requires only se7enxweb/synergy: one command, one page and one mail, in production
+   and in dev mode
+ * CI checks that everything a replaced component requires is provided for
+ * CI tests the components of this tree with the highest versions of all other packages
+ * CI checks the version in Kernel.php and the changelog
+
 ## 8.1.17 (se7enxweb/synergy, 2026-12-19)
 
 ### FrameworkBundle
