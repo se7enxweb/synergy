@@ -12,6 +12,7 @@
 namespace Symfony\Component\Cache\Tests;
 
 use Cache\IntegrationTests\SimpleCacheTest;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\SimpleCache\CacheInterface;
@@ -200,9 +201,7 @@ class Psr16CacheTest extends SimpleCacheTest
         $this->assertSame(['foo' => 'foo-val', 'bar' => 'bar-val'], $cache->getMultiple(['foo', 'bar']));
     }
 
-    /**
-     * @dataProvider providePools
-     */
+    #[DataProvider('providePools')]
     public function testGetMultipleWithNumericStringKeys(CacheItemPoolInterface $pool)
     {
         $cache = new Psr16Cache($pool);
@@ -216,9 +215,7 @@ class Psr16CacheTest extends SimpleCacheTest
         $this->assertSame([['123', 'foo-val'], ['456', null]], $values);
     }
 
-    /**
-     * @dataProvider providePools
-     */
+    #[DataProvider('providePools')]
     public function testGetMultipleReturnsUsableKeys(CacheItemPoolInterface $pool)
     {
         $cache = new Psr16Cache($pool);
